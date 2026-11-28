@@ -274,7 +274,7 @@ fn load_capture(
         );
     }
     let image_path = evidence.resolve(&image.path)?;
-    capture_witness::verify_known_platform(&capture, &observation.cell)?;
+    capture_witness::verify_known_scope(&capture, &observation.cell, run)?;
     match (
         observation.cell.platform_id.as_str(),
         observation.cell.case_id.as_str(),

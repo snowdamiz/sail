@@ -141,6 +141,48 @@ impl Fixture {
         artifact["sha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
     }
 
+    fn relabel_visual_case(&mut self, case_id: &str, state: &str) {
+        self.catalog["cases"][0]["id"] = json!(case_id);
+        self.catalog["cases"][0]["states"] = json!([state]);
+        self.catalog["observations"][0]["caseId"] = json!(case_id);
+        self.catalog["observations"][0]["state"] = json!(state);
+        let mut receipts = Vec::new();
+        for run in 0..2 {
+            self.catalog["observations"][0]["runs"][run]["fixtureId"] = json!(case_id);
+            self.edit_process_json(run, "capture-receipt", |capture| {
+                capture["fixtureId"] = json!(case_id);
+                capture["coverage"]["caseId"] = json!(case_id);
+                capture["coverage"]["state"] = json!(state);
+            });
+            receipts.push(
+                self.catalog["observations"][0]["runs"][run]["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|artifact| artifact["kind"] == "capture-receipt")
+                    .unwrap()["sha256"]
+                    .clone(),
+            );
+        }
+        let artifact = self.catalog["observations"][0]["comparisonArtifacts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|artifact| artifact["kind"] == "action-and-state")
+            .unwrap();
+        let path = self
+            .directory
+            .path()
+            .join(artifact["path"].as_str().unwrap());
+        let mut comparison: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        comparison["fixtureId"] = json!(case_id);
+        comparison["artifactSha256"]["baselineReceipt"] = receipts[0].clone();
+        comparison["artifactSha256"]["candidateReceipt"] = receipts[1].clone();
+        let bytes = serde_json::to_vec(&comparison).unwrap();
+        fs::write(path, &bytes).unwrap();
+        artifact["sha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    }
+
     fn refresh_cli_terminal(&mut self, run: usize) {
         let image = self.catalog["observations"][0]["runs"][run]["artifacts"]
             .as_array_mut()
@@ -607,47 +649,22 @@ fn rejects_a_rehashed_version_trace_with_a_different_required_protocol() {
 }
 
 #[test]
+fn rejects_relabeling_witnessed_display_as_a_streaming_turn() {
+    let mut fixture = Fixture::visual("chat-display", "compact", "served-chromium-linux");
+    fixture.relabel_visual_case("chat-turn", "streaming");
+    fixture.rejects("observed capture witness belongs to a different case");
+
+    fixture.edit_process_json(0, "capture-receipt", |capture| {
+        capture["captureRunId"] = json!("invented-streaming-capture");
+    });
+    fixture.relabel_visual_case("chat-turn", "streaming");
+    fixture.rejects("observed capture witness belongs to a different case");
+}
+
+#[test]
 fn uses_generic_visual_checks_for_non_linux_display_references() {
     let mut fixture = Fixture::visual("chat-turn", "settled", "electron-macos-arm64");
-    fixture.catalog["cases"][0]["id"] = json!("chat-display");
-    fixture.catalog["cases"][0]["states"] = json!(["dark"]);
-    fixture.catalog["observations"][0]["caseId"] = json!("chat-display");
-    fixture.catalog["observations"][0]["state"] = json!("dark");
-    let mut receipts = Vec::new();
-    for run in 0..2 {
-        fixture.catalog["observations"][0]["runs"][run]["fixtureId"] = json!("chat-display");
-        fixture.edit_process_json(run, "capture-receipt", |capture| {
-            capture["fixtureId"] = json!("chat-display");
-            capture["coverage"]["caseId"] = json!("chat-display");
-            capture["coverage"]["state"] = json!("dark");
-        });
-        receipts.push(
-            fixture.catalog["observations"][0]["runs"][run]["artifacts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|artifact| artifact["kind"] == "capture-receipt")
-                .unwrap()["sha256"]
-                .clone(),
-        );
-    }
-    let artifact = fixture.catalog["observations"][0]["comparisonArtifacts"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|artifact| artifact["kind"] == "action-and-state")
-        .unwrap();
-    let path = fixture
-        .directory
-        .path()
-        .join(artifact["path"].as_str().unwrap());
-    let mut comparison: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    comparison["fixtureId"] = json!("chat-display");
-    comparison["artifactSha256"]["baselineReceipt"] = receipts[0].clone();
-    comparison["artifactSha256"]["candidateReceipt"] = receipts[1].clone();
-    let bytes = serde_json::to_vec(&comparison).unwrap();
-    fs::write(path, &bytes).unwrap();
-    artifact["sha256"] = json!(format!("{:x}", Sha256::digest(bytes)));
+    fixture.relabel_visual_case("chat-display", "dark");
     let output = fixture.run();
     assert!(
         output.status.success(),

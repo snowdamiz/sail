@@ -14,14 +14,32 @@ const WITNESSES: &str = include_str!("../../../incumbent/runtime/linux-capture-w
 struct Witness {
     platform_id: String,
     state_sha256: String,
+    case_ids: Vec<String>,
 }
 
-pub(super) fn verify_known_platform(capture: &Capture, cell: &Cell) -> Result<()> {
+pub(super) fn verify_known_scope(capture: &Capture, cell: &Cell, run: &Run) -> Result<()> {
     let witnesses: BTreeMap<String, Witness> = serde_json::from_str(WITNESSES)?;
-    if let Some(witness) = witnesses.get(&capture.capture_run_id) {
+    let known = witnesses
+        .get_key_value(&capture.capture_run_id)
+        .or_else(|| {
+            witnesses.iter().find(|(_, witness)| {
+                run.artifacts.iter().any(|artifact| {
+                    artifact.kind == "state-receipt" && artifact.sha256 == witness.state_sha256
+                })
+            })
+        });
+    if let Some((id, witness)) = known {
         ensure!(
             witness.platform_id == cell.platform_id,
             "observed capture witness belongs to a different platform"
+        );
+        ensure!(
+            witness.case_ids.contains(&cell.case_id),
+            "observed capture witness belongs to a different case"
+        );
+        ensure!(
+            id == &capture.capture_run_id,
+            "observed state witness belongs to a different capture"
         );
     }
     Ok(())
