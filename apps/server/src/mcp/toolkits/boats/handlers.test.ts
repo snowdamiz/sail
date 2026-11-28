@@ -22,6 +22,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -156,6 +157,9 @@ function makeBoatsHarness(options?: {
   readonly preflightHandler?: (
     input: SessionTransferPreflightInput,
   ) => Effect.Effect<SessionTransferPreflightResult, SessionTransferError>;
+  readonly startHandler?: (
+    input: SessionTransferStartInput,
+  ) => Effect.Effect<SessionTransferRecord, SessionTransferError>;
   readonly clientAccess?: AuthMcpClientAccess;
   readonly callerRuntimeMode?: RuntimeMode;
   readonly callerInteractionMode?: ProviderInteractionMode;
@@ -261,6 +265,9 @@ function makeBoatsHarness(options?: {
         },
         start: (input) => {
           startCalls.push(input);
+          if (options?.startHandler !== undefined) {
+            return options.startHandler(input);
+          }
           if (input.transferId !== undefined) {
             const existing = records.get(input.transferId);
             if (existing !== undefined) {
@@ -1226,4 +1233,345 @@ it.effect(
         expect(spyStartCount).toBe(0);
       }).pipe(Effect.provide(fullDeps));
     }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect(
+  "fails closed for restricted callers when a local_to_boat source thread shell is missing or soft-deleted",
+  () =>
+    Effect.gen(function* () {
+      const missingThreadId = ThreadId.make("thread-missing-local-mcp");
+      const deletedThreadId = ThreadId.make("thread-deleted-local-mcp");
+      const deletedShell: OrchestrationV2ThreadShell = {
+        ...liveThreadShell(deletedThreadId, {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        }),
+        deletedAt: DateTime.makeUnsafe("2026-11-28T05:00:00.000Z"),
+      };
+
+      const missingTransfer = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-missing-source-thread"),
+          direction: "local_to_boat",
+          sourceEnvironmentId: LOCAL_ENV_ID,
+          sourceThreadId: missingThreadId,
+          target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+        },
+        1,
+      );
+      const deletedTransfer = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-deleted-source-thread"),
+          direction: "local_to_boat",
+          sourceEnvironmentId: LOCAL_ENV_ID,
+          sourceThreadId: deletedThreadId,
+          target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+        },
+        2,
+      );
+
+      // Restricted callers (below broadest runtime mode or in plan mode) are refused BEFORE replay or cancel.
+      const restrictedConfigs: ReadonlyArray<{
+        readonly callerRuntimeMode: RuntimeMode;
+        readonly callerInteractionMode: ProviderInteractionMode;
+      }> = [
+        { callerRuntimeMode: "approval-required", callerInteractionMode: "default" },
+        { callerRuntimeMode: "auto-accept-edits", callerInteractionMode: "default" },
+        { callerRuntimeMode: "full-access", callerInteractionMode: "plan" },
+      ];
+
+      for (const config of restrictedConfigs) {
+        const harness = yield* makeBoatsHarness({
+          ...config,
+          extraThreads: new Map([[deletedThreadId, deletedShell]]),
+          initialRecords: [missingTransfer, deletedTransfer],
+        });
+
+        for (const transfer of [missingTransfer, deletedTransfer]) {
+          const replay = yield* harness.call<{ readonly code: string; readonly message: string }>(
+            "t3_session_transfer",
+            { transferId: transfer.transferId },
+          );
+          expect(replay.isFailure).toBe(true);
+          expect(replay.result.code).toBe("capability_denied");
+
+          const cancel = yield* harness.call<{ readonly code: string; readonly message: string }>(
+            "t3_session_transfer",
+            { action: "cancel", transferId: transfer.transferId },
+          );
+          expect(cancel.isFailure).toBe(true);
+          expect(cancel.result.code).toBe("capability_denied");
+        }
+        expect(harness.cancelCalls).toHaveLength(0);
+      }
+
+      // Broadest-access callers (default full-access and admin-ceiling broadest) are allowed through.
+      const broadestConfigs: ReadonlyArray<{
+        readonly callerRuntimeMode: RuntimeMode;
+        readonly runtimeModeCeiling?: RuntimeMode;
+      }> = [
+        { callerRuntimeMode: "full-access" },
+        { callerRuntimeMode: "auto", runtimeModeCeiling: "auto" },
+      ];
+
+      for (const config of broadestConfigs) {
+        const harness = yield* makeBoatsHarness({
+          callerRuntimeMode: config.callerRuntimeMode,
+          callerInteractionMode: "default",
+          ...(config.runtimeModeCeiling !== undefined
+            ? { runtimeModeCeiling: config.runtimeModeCeiling }
+            : {}),
+          extraThreads: new Map([[deletedThreadId, deletedShell]]),
+          initialRecords: [missingTransfer, deletedTransfer],
+        });
+
+        for (const transfer of [missingTransfer, deletedTransfer]) {
+          const replay = yield* harness.call<{
+            readonly transferId: SessionTransferId;
+            readonly replayed: boolean;
+          }>("t3_session_transfer", { transferId: transfer.transferId });
+          expect(replay.isFailure).toBe(false);
+          expect(replay.result.replayed).toBe(true);
+          expect(replay.result.transferId).toBe(transfer.transferId);
+
+          const cancel = yield* harness.call<{
+            readonly transferId: SessionTransferId;
+            readonly status: string;
+          }>("t3_session_transfer", { action: "cancel", transferId: transfer.transferId });
+          expect(cancel.isFailure).toBe(false);
+          expect(cancel.result.status).toBe("cancelled");
+        }
+        expect(harness.cancelCalls).toEqual([
+          missingTransfer.transferId,
+          deletedTransfer.transferId,
+        ]);
+      }
+    }),
+);
+
+it.effect(
+  "re-checks access ceiling and coordinates when concurrent coordinator.start returns another winning record",
+  () =>
+    Effect.gen(function* () {
+      // 1. Restricted caller misses coordinator.get, then concurrent start resolves to a boat_to_local winner.
+      const boatWinnerHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "auto-accept-edits",
+        callerInteractionMode: "default",
+        startHandler: (input) =>
+          Effect.succeed(
+            makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "boat_to_local",
+                sourceEnvironmentId: BOAT_ENV_ID,
+                sourceThreadId: BOAT_THREAD_ID,
+                target: { kind: "local" },
+              },
+              1,
+            ),
+          ),
+      });
+
+      const racedBoatWinner = yield* boatWinnerHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: SUPERVISED_PLAN_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "raced-key-boat",
+      });
+      expect(racedBoatWinner.isFailure).toBe(true);
+      expect(racedBoatWinner.result.code).toBe("capability_denied");
+      expect(boatWinnerHarness.startCalls).toHaveLength(1);
+
+      // 2. Restricted caller misses coordinator.get, then concurrent start resolves to a higher-mode local thread winner.
+      const higherModeWinnerHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "auto-accept-edits",
+        callerInteractionMode: "default",
+        startHandler: (input) =>
+          Effect.succeed(
+            makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: FULL_ACCESS_THREAD_ID,
+                target: { kind: "boat", machineId: "machine-1" },
+              },
+              2,
+            ),
+          ),
+      });
+
+      const racedHigherMode = yield* higherModeWinnerHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: SUPERVISED_PLAN_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "raced-key-higher-mode",
+      });
+      expect(racedHigherMode.isFailure).toBe(true);
+      expect(racedHigherMode.result.code).toBe("runtime_mode_escalation_denied");
+      expect(higherModeWinnerHarness.startCalls).toHaveLength(1);
+
+      // 3. Plan-mode caller misses coordinator.get, then concurrent start resolves to a default-mode local thread winner.
+      const planRaceHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "full-access",
+        callerInteractionMode: "plan",
+        startHandler: (input) =>
+          Effect.succeed(
+            makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: FULL_ACCESS_THREAD_ID,
+                target: { kind: "boat", machineId: "machine-1" },
+              },
+              3,
+            ),
+          ),
+      });
+
+      const racedPlan = yield* planRaceHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: SUPERVISED_PLAN_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "raced-key-plan",
+      });
+      expect(racedPlan.isFailure).toBe(true);
+      expect(racedPlan.result.code).toBe("interaction_mode_escalation_denied");
+
+      // 4. Broadest-access caller whose concurrent start resolves to mismatched coordinates is refused with invalid_request.
+      const coordMismatchHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "full-access",
+        callerInteractionMode: "default",
+        startHandler: (input) =>
+          Effect.succeed(
+            makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: FULL_ACCESS_THREAD_ID,
+                target: { kind: "boat", machineId: "machine-1" },
+              },
+              4,
+            ),
+          ),
+      });
+
+      const racedMismatch = yield* coordMismatchHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: SUPERVISED_PLAN_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "raced-key-mismatch",
+      });
+      expect(racedMismatch.isFailure).toBe(true);
+      expect(racedMismatch.result.code).toBe("invalid_request");
+    }),
+);
+
+it.effect(
+  "validates supplied coordinate arguments before returning an already-persisted keyed replay",
+  () =>
+    Effect.gen(function* () {
+      const harness = yield* makeBoatsHarness();
+
+      const created = yield* harness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "persisted-validation-key",
+      });
+      expect(created.isFailure).toBe(false);
+      expect(created.result.replayed).toBe(false);
+
+      // Replaying by requestId with mismatched local_to_boat sourceEnvironmentId must fail with invalid_request.
+      const badEnvByRequestId = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceEnvironmentId: EnvironmentId.make("different-environment"),
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "persisted-validation-key",
+      });
+      expect(badEnvByRequestId.isFailure).toBe(true);
+      expect(badEnvByRequestId.result.code).toBe("invalid_request");
+      expect(badEnvByRequestId.result.message).toContain("different-environment");
+
+      // Replaying by explicit transferId with mismatched local_to_boat sourceEnvironmentId must fail with invalid_request.
+      const badEnvByTransferId = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceEnvironmentId: EnvironmentId.make("different-environment"),
+        transferId: created.result.transferId,
+      });
+      expect(badEnvByTransferId.isFailure).toBe(true);
+      expect(badEnvByTransferId.result.code).toBe("invalid_request");
+      expect(badEnvByTransferId.result.message).toContain("different-environment");
+
+      // Direction/target inconsistency on an already-persisted key must fail with invalid_request.
+      const badTargetKind = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "local" },
+        transferId: created.result.transferId,
+      });
+      expect(badTargetKind.isFailure).toBe(true);
+      expect(badTargetKind.result.code).toBe("invalid_request");
+
+      // Direction conflict against the persisted record must fail with invalid_request.
+      const conflictingDirection = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        transferId: created.result.transferId,
+      });
+      expect(conflictingDirection.isFailure).toBe(true);
+      expect(conflictingDirection.result.code).toBe("invalid_request");
+
+      // Minimal keyed replay and matching-coordinate replay still succeed cleanly.
+      const minimalReplay = yield* harness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        requestId: "persisted-validation-key",
+      });
+      expect(minimalReplay.isFailure).toBe(false);
+      expect(minimalReplay.result.replayed).toBe(true);
+      expect(minimalReplay.result.transferId).toBe(created.result.transferId);
+
+      const matchingReplay = yield* harness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceEnvironmentId: LOCAL_ENV_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "persisted-validation-key",
+      });
+      expect(matchingReplay.isFailure).toBe(false);
+      expect(matchingReplay.result.replayed).toBe(true);
+      expect(matchingReplay.result.transferId).toBe(created.result.transferId);
+      expect(harness.startCalls).toHaveLength(1);
+    }),
 );

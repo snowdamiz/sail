@@ -815,16 +815,42 @@ async function startBoatDaemonProxy(options: {
     });
   });
 
+  const closeProxy = async () => {
+    for (const ws of activeWsClients) {
+      try {
+        ws.terminate();
+      } catch {
+        // ignore
+      }
+    }
+    activeWsClients.clear();
+    await new Promise<void>((resolve) => {
+      wss.close(() => {
+        if (!server.listening) {
+          resolve();
+          return;
+        }
+        server.close(() => resolve());
+      });
+    });
+  };
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => resolve());
   });
 
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Proxy failed to bind TCP port");
+  let localUrl: string;
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Proxy failed to bind TCP port");
+    }
+    localUrl = `http://127.0.0.1:${address.port}`;
+  } catch (error) {
+    await closeProxy();
+    throw error;
   }
-  const localUrl = `http://127.0.0.1:${address.port}`;
 
   return {
     localUrl,
@@ -842,21 +868,7 @@ async function startBoatDaemonProxy(options: {
       machineState = "idle";
     },
     isListening: () => server.listening,
-    close: async () => {
-      for (const ws of activeWsClients) {
-        try {
-          ws.terminate();
-        } catch {
-          // ignore
-        }
-      }
-      activeWsClients.clear();
-      await new Promise<void>((resolve) => {
-        wss.close(() => {
-          server.close(() => resolve());
-        });
-      });
-    },
+    close: closeProxy,
   };
 }
 
@@ -877,674 +889,680 @@ function startSailServerNode(options: {
     readonly title?: string;
     readonly repoKey?: string | null;
   }>;
+  readonly afterBind?: (baseUrl: string) => Effect.Effect<void>;
 }): Effect.Effect<SailServerNode> {
   return Effect.gen(function* () {
     const nodeScope = yield* Scope.make();
-    const newProjectsRoot = NodePath.join(options.stateDir, "managed-projects");
-    NodeFS.mkdirSync(newProjectsRoot, { recursive: true });
+    return yield* Effect.gen(function* () {
+      const newProjectsRoot = NodePath.join(options.stateDir, "managed-projects");
+      NodeFS.mkdirSync(newProjectsRoot, { recursive: true });
 
-    const recorder: NodeRecorder = {
-      dispatches: [],
-      detachedSessions: [],
-      sentMessages: [],
-    };
-    const projects = new Map<ProjectId, ManagedProjectEntry>();
-    const validWsTickets = new Set<string>();
-    const threadIds = new Set<ThreadId>();
+      const recorder: NodeRecorder = {
+        dispatches: [],
+        detachedSessions: [],
+        sentMessages: [],
+      };
+      const projects = new Map<ProjectId, ManagedProjectEntry>();
+      const validWsTickets = new Set<string>();
+      const threadIds = new Set<ThreadId>();
 
-    const registerProject = (input: {
-      readonly id: ProjectId;
-      readonly title: string;
-      readonly workspaceRoot: string;
-      readonly repositoryIdentity?: RepositoryIdentity | null;
-    }) => {
-      const now = NOW_ISO;
-      projects.set(input.id, {
-        project: {
-          id: input.id,
-          title: input.title,
-          workspaceRoot: input.workspaceRoot,
-          defaultModelSelection: null,
-          scripts: [],
-          createdAt: now,
-          updatedAt: now,
-          deletedAt: null,
-        },
-        repositoryIdentity: input.repositoryIdentity ?? null,
-      });
-    };
-
-    const configLayer = ServerConfig.layerTest(options.stateDir, options.stateDir).pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
-    );
-
-    const sqliteLayer = Layer.fresh(SqlitePersistence.layerConfig).pipe(
-      Layer.provideMerge(configLayer),
-    );
-    const eventStoreLayer = EventStore.layer.pipe(Layer.provideMerge(sqliteLayer));
-    const projectionStoreLayer = ProjectionStore.layer.pipe(Layer.provideMerge(eventStoreLayer));
-    const eventSinkLayer = EventSink.layer.pipe(Layer.provideMerge(projectionStoreLayer));
-    const baseDataLayer = eventSinkLayer;
-
-    const sessionTransferRepoLayer = SessionTransferRepository.layer;
-    const secretLayer = ServerSecretStore.layer;
-    const signerLayer = AssetSigner.layer.pipe(Layer.provideMerge(secretLayer));
-    const settingsLayer = ServerSettings.layer.pipe(
-      Layer.provide(Layer.merge(secretLayer, ManagedPolicy.layerTest())),
-    );
-    const keybindingsLayer = Keybindings.layer;
-    const documentTextLayer = DocumentText.layer;
-    const vcsProcessLayer = VcsProcess.layer;
-    const workspaceBundleLayer = WorkspaceBundle.layer.pipe(Layer.provideMerge(vcsProcessLayer));
-    const workspacePreviewRevisionsLayer = WorkspacePreviewRevisions.layer;
-
-    const envIdentityLayer = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-      getEnvironmentId: Effect.succeed(options.environmentId),
-    });
-    const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
-      getDescriptor: Effect.succeed({
-        environmentId: options.environmentId,
-        label: TrimmedNonEmptyString.make(options.label),
-        platform: { os: "darwin", arch: "arm64" },
-        serverVersion: TrimmedNonEmptyString.make("0.0.0-e2e"),
-        capabilities: { localSessions: true },
-      } as never),
-    });
-
-    const projectServiceLayer = Layer.mock(ProjectService.ProjectService)({
-      getById: (id) => Effect.succeed(Option.fromNullishOr(projects.get(id)?.project)),
-      getByWorkspaceRoot: (workspaceRoot) => {
-        const match = [...projects.values()].find(
-          (entry) => entry.project.workspaceRoot === workspaceRoot,
-        );
-        return Effect.succeed(Option.fromNullishOr(match?.project));
-      },
-      listPage: (input) => {
-        const all = [...projects.values()].map((entry) => ({
-          ...entry.project,
-          repositoryIdentity: entry.repositoryIdentity,
-        }));
-        const cursor = input.cursor ?? 0;
-        const limit = input.limit ?? 200;
-        const slice = all.slice(cursor, cursor + limit);
-        return Effect.succeed({
-          projects: slice,
-          nextCursor: cursor + slice.length < all.length ? cursor + slice.length : null,
-        } as never);
-      },
-      create: (input) =>
-        Effect.sync(() => {
-          const project: Project = {
-            id: input.projectId,
+      const registerProject = (input: {
+        readonly id: ProjectId;
+        readonly title: string;
+        readonly workspaceRoot: string;
+        readonly repositoryIdentity?: RepositoryIdentity | null;
+      }) => {
+        const now = NOW_ISO;
+        projects.set(input.id, {
+          project: {
+            id: input.id,
             title: input.title,
             workspaceRoot: input.workspaceRoot,
             defaultModelSelection: null,
             scripts: [],
-            createdAt: NOW_ISO,
-            updatedAt: NOW_ISO,
+            createdAt: now,
+            updatedAt: now,
             deletedAt: null,
-          };
-          projects.set(project.id, { project, repositoryIdentity: null });
-          return project;
-        }),
-    });
+          },
+          repositoryIdentity: input.repositoryIdentity ?? null,
+        });
+      };
 
-    const managedFoldersLayer = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-      namedProjectsRoot: newProjectsRoot,
-      scratchRoot: Effect.succeedNone,
-      createNamedProject: (input) =>
-        Effect.sync(() => {
-          const slug = input.name.replace(/[^a-zA-Z0-9._-]/g, "-") || "project";
-          const workspaceRoot = NodePath.join(
-            newProjectsRoot,
-            `${slug}-${NodeCrypto.randomBytes(4).toString("hex")}`,
+      const configLayer = ServerConfig.layerTest(options.stateDir, options.stateDir).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, PlatformNodeCrypto.layer)),
+      );
+
+      const sqliteLayer = Layer.fresh(SqlitePersistence.layerConfig).pipe(
+        Layer.provideMerge(configLayer),
+      );
+      const eventStoreLayer = EventStore.layer.pipe(Layer.provideMerge(sqliteLayer));
+      const projectionStoreLayer = ProjectionStore.layer.pipe(Layer.provideMerge(eventStoreLayer));
+      const eventSinkLayer = EventSink.layer.pipe(Layer.provideMerge(projectionStoreLayer));
+      const baseDataLayer = eventSinkLayer;
+
+      const sessionTransferRepoLayer = SessionTransferRepository.layer;
+      const secretLayer = ServerSecretStore.layer;
+      const signerLayer = AssetSigner.layer.pipe(Layer.provideMerge(secretLayer));
+      const settingsLayer = ServerSettings.layer.pipe(
+        Layer.provide(Layer.merge(secretLayer, ManagedPolicy.layerTest())),
+      );
+      const keybindingsLayer = Keybindings.layer;
+      const documentTextLayer = DocumentText.layer;
+      const vcsProcessLayer = VcsProcess.layer;
+      const workspaceBundleLayer = WorkspaceBundle.layer.pipe(Layer.provideMerge(vcsProcessLayer));
+      const workspacePreviewRevisionsLayer = WorkspacePreviewRevisions.layer;
+
+      const envIdentityLayer = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(options.environmentId),
+      });
+      const envLayer = Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: options.environmentId,
+          label: TrimmedNonEmptyString.make(options.label),
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: TrimmedNonEmptyString.make("0.0.0-e2e"),
+          capabilities: { localSessions: true },
+        } as never),
+      });
+
+      const projectServiceLayer = Layer.mock(ProjectService.ProjectService)({
+        getById: (id) => Effect.succeed(Option.fromNullishOr(projects.get(id)?.project)),
+        getByWorkspaceRoot: (workspaceRoot) => {
+          const match = [...projects.values()].find(
+            (entry) => entry.project.workspaceRoot === workspaceRoot,
           );
-          NodeFS.mkdirSync(workspaceRoot, { recursive: true });
-          git(workspaceRoot, ["init", "-b", "main"]);
-          git(workspaceRoot, ["config", "user.name", "Boat E2E"]);
-          git(workspaceRoot, ["config", "user.email", "boat-e2e@example.com"]);
-          const projectId = ProjectId.make(
-            `boat-proj-${NodeCrypto.randomBytes(4).toString("hex")}`,
-          );
-          const project: Project = {
-            id: projectId,
-            title: input.name,
-            workspaceRoot,
-            defaultModelSelection: null,
-            scripts: [],
-            createdAt: NOW_ISO,
-            updatedAt: NOW_ISO,
-            deletedAt: null,
-          };
-          projects.set(projectId, { project, repositoryIdentity: null });
-          return { projectId, workspaceRoot };
-        }),
-    });
-
-    const repoIdentityResolverLayer = Layer.mock(
-      RepositoryIdentityResolver.RepositoryIdentityResolver,
-    )({
-      resolve: (cwd) =>
-        Effect.sync(() => {
-          for (const entry of projects.values()) {
-            if (
-              cwd === entry.project.workspaceRoot ||
-              cwd.startsWith(`${entry.project.workspaceRoot}${NodePath.sep}`)
-            ) {
-              return entry.repositoryIdentity;
-            }
-          }
-          return null;
-        }),
-    });
-
-    const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
-      getProviders: Effect.succeed(options.providers),
-    });
-
-    const providerMetaMap = new Map(
-      options.providers.map((p) => [
-        p.instanceId,
-        {
-          driver: p.driver,
-          continuationKey: String(p.instanceId),
-          enabled: p.enabled,
-          capabilities: CodexProviderCapabilitiesV2,
+          return Effect.succeed(Option.fromNullishOr(match?.project));
         },
-      ]),
-    );
-    const providerAdapterRegistryLayer = Layer.mock(
-      ProviderAdapterRegistry.ProviderAdapterRegistryV2,
-    )({
-      list: () => Effect.succeed(options.providers.map((p) => p.instanceId)),
-      getMetadata: (id) => {
-        const meta = providerMetaMap.get(id);
-        return meta
-          ? Effect.succeed(meta)
-          : Effect.fail(
-              new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId: id }),
-            );
-      },
-    });
+        listPage: (input) => {
+          const all = [...projects.values()].map((entry) => ({
+            ...entry.project,
+            repositoryIdentity: entry.repositoryIdentity,
+          }));
+          const cursor = input.cursor ?? 0;
+          const limit = input.limit ?? 200;
+          const slice = all.slice(cursor, cursor + limit);
+          return Effect.succeed({
+            projects: slice,
+            nextCursor: cursor + slice.length < all.length ? cursor + slice.length : null,
+          } as never);
+        },
+        create: (input) =>
+          Effect.sync(() => {
+            const project: Project = {
+              id: input.projectId,
+              title: input.title,
+              workspaceRoot: input.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: NOW_ISO,
+              updatedAt: NOW_ISO,
+              deletedAt: null,
+            };
+            projects.set(project.id, { project, repositoryIdentity: null });
+            return project;
+          }),
+      });
 
-    const providerSessionManagerLayer = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)(
-      {
+      const managedFoldersLayer = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: newProjectsRoot,
+        scratchRoot: Effect.succeedNone,
+        createNamedProject: (input) =>
+          Effect.sync(() => {
+            const slug = input.name.replace(/[^a-zA-Z0-9._-]/g, "-") || "project";
+            const workspaceRoot = NodePath.join(
+              newProjectsRoot,
+              `${slug}-${NodeCrypto.randomBytes(4).toString("hex")}`,
+            );
+            NodeFS.mkdirSync(workspaceRoot, { recursive: true });
+            git(workspaceRoot, ["init", "-b", "main"]);
+            git(workspaceRoot, ["config", "user.name", "Boat E2E"]);
+            git(workspaceRoot, ["config", "user.email", "boat-e2e@example.com"]);
+            const projectId = ProjectId.make(
+              `boat-proj-${NodeCrypto.randomBytes(4).toString("hex")}`,
+            );
+            const project: Project = {
+              id: projectId,
+              title: input.name,
+              workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              createdAt: NOW_ISO,
+              updatedAt: NOW_ISO,
+              deletedAt: null,
+            };
+            projects.set(projectId, { project, repositoryIdentity: null });
+            return { projectId, workspaceRoot };
+          }),
+      });
+
+      const repoIdentityResolverLayer = Layer.mock(
+        RepositoryIdentityResolver.RepositoryIdentityResolver,
+      )({
+        resolve: (cwd) =>
+          Effect.sync(() => {
+            for (const entry of projects.values()) {
+              if (
+                cwd === entry.project.workspaceRoot ||
+                cwd.startsWith(`${entry.project.workspaceRoot}${NodePath.sep}`)
+              ) {
+                return entry.repositoryIdentity;
+              }
+            }
+            return null;
+          }),
+      });
+
+      const providerRegistryLayer = Layer.mock(ProviderRegistry.ProviderRegistry)({
+        getProviders: Effect.succeed(options.providers),
+      });
+
+      const providerMetaMap = new Map(
+        options.providers.map((p) => [
+          p.instanceId,
+          {
+            driver: p.driver,
+            continuationKey: String(p.instanceId),
+            enabled: p.enabled,
+            capabilities: CodexProviderCapabilitiesV2,
+          },
+        ]),
+      );
+      const providerAdapterRegistryLayer = Layer.mock(
+        ProviderAdapterRegistry.ProviderAdapterRegistryV2,
+      )({
+        list: () => Effect.succeed(options.providers.map((p) => p.instanceId)),
+        getMetadata: (id) => {
+          const meta = providerMetaMap.get(id);
+          return meta
+            ? Effect.succeed(meta)
+            : Effect.fail(
+                new ProviderAdapterRegistry.ProviderAdapterRegistryLookupError({ instanceId: id }),
+              );
+        },
+      });
+
+      const providerSessionManagerLayer = Layer.mock(
+        ProviderSessionManager.ProviderSessionManagerV2,
+      )({
         detach: (input) =>
           Effect.sync(() => {
             recorder.detachedSessions.push(input.providerSessionId);
           }),
-      },
-    );
+      });
 
-    const threadManagementLayer = Layer.effect(
-      ThreadManagementService.ThreadManagementService,
-      Effect.gen(function* () {
-        const sink = yield* EventSink.EventSinkV2;
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        return {
-          dispatch: (command: Record<string, unknown>) =>
-            Effect.gen(function* () {
-              recorder.dispatches.push(command);
-              const now = yield* DateTime.now;
-              if (command.type === "thread.stop") {
-                const threadId = command.threadId as ThreadId;
-                const records = yield* store.getThreadRecords(threadId, ["runs"]);
-                const events: OrchestrationV2DomainEvent[] = [];
-                for (const run of records.runs) {
-                  if (
-                    run.status === "running" ||
-                    run.status === "starting" ||
-                    run.status === "preparing" ||
-                    run.status === "waiting"
-                  ) {
-                    events.push({
-                      id: EventId.make(`stop:${run.id}:${DateTime.toEpochMillis(now)}`),
-                      type: "run.updated",
-                      threadId,
-                      runId: run.id,
-                      occurredAt: now,
-                      payload: {
-                        ...run,
-                        status: "interrupted",
-                        completedAt: now,
-                      },
-                    });
+      const threadManagementLayer = Layer.effect(
+        ThreadManagementService.ThreadManagementService,
+        Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          return {
+            dispatch: (command: Record<string, unknown>) =>
+              Effect.gen(function* () {
+                recorder.dispatches.push(command);
+                const now = yield* DateTime.now;
+                if (command.type === "thread.stop") {
+                  const threadId = command.threadId as ThreadId;
+                  const records = yield* store.getThreadRecords(threadId, ["runs"]);
+                  const events: OrchestrationV2DomainEvent[] = [];
+                  for (const run of records.runs) {
+                    if (
+                      run.status === "running" ||
+                      run.status === "starting" ||
+                      run.status === "preparing" ||
+                      run.status === "waiting"
+                    ) {
+                      events.push({
+                        id: EventId.make(`stop:${run.id}:${DateTime.toEpochMillis(now)}`),
+                        type: "run.updated",
+                        threadId,
+                        runId: run.id,
+                        occurredAt: now,
+                        payload: {
+                          ...run,
+                          status: "interrupted",
+                          completedAt: now,
+                        },
+                      });
+                    }
                   }
+                  if (events.length > 0) {
+                    yield* sink.write({ events });
+                  }
+                } else if (command.type === "thread.archive") {
+                  const threadId = command.threadId as ThreadId;
+                  const records = yield* store.getThreadRecords(threadId, []);
+                  yield* sink.write({
+                    events: [
+                      {
+                        id: EventId.make(`archive:${threadId}:${DateTime.toEpochMillis(now)}`),
+                        type: "thread.archived",
+                        threadId,
+                        occurredAt: now,
+                        payload: {
+                          ...records.thread,
+                          archivedAt: now,
+                          updatedAt: now,
+                        },
+                      },
+                    ],
+                  });
                 }
-                if (events.length > 0) {
-                  yield* sink.write({ events });
-                }
-              } else if (command.type === "thread.archive") {
-                const threadId = command.threadId as ThreadId;
-                const records = yield* store.getThreadRecords(threadId, []);
+                return { sequence: 1, events: [] };
+              }),
+            forceStopThread: (threadId: ThreadId) =>
+              Effect.sync(() => {
+                recorder.dispatches.push({ type: "forceStopThread", threadId });
+              }),
+            sendToThread: (input: {
+              readonly threadId: ThreadId;
+              readonly messageId: MessageId;
+              readonly text: string;
+              readonly mode?: string;
+              readonly createdBy?: "user" | "system";
+              readonly attachments?: ReadonlyArray<{ readonly id: ChatAttachmentId }>;
+              readonly modelSelection: ModelSelection;
+            }) =>
+              Effect.gen(function* () {
+                recorder.sentMessages.push({
+                  threadId: input.threadId,
+                  text: input.text,
+                  mode: input.mode,
+                  createdBy: input.createdBy,
+                  attachmentIds: (input.attachments ?? []).map((att) => att.id),
+                });
+                const now = yield* DateTime.now;
+                const runId = RunId.make(`send-run:${NodeCrypto.randomBytes(4).toString("hex")}`);
+                const existing = yield* store.getThreadRecords(input.threadId, ["runs"]);
+                const nextOrdinal = existing.runs.length + 1;
                 yield* sink.write({
                   events: [
                     {
-                      id: EventId.make(`archive:${threadId}:${DateTime.toEpochMillis(now)}`),
-                      type: "thread.archived",
-                      threadId,
+                      id: EventId.make(`send-msg:${input.messageId}`),
+                      type: "message.updated",
+                      threadId: input.threadId,
+                      runId,
                       occurredAt: now,
                       payload: {
-                        ...records.thread,
-                        archivedAt: now,
+                        createdBy: input.createdBy ?? "user",
+                        creationSource: "server",
+                        id: input.messageId,
+                        threadId: input.threadId,
+                        runId,
+                        nodeId: null,
+                        role: "user",
+                        text: input.text,
+                        attachments: [],
+                        streaming: false,
+                        createdAt: now,
                         updatedAt: now,
+                      },
+                    },
+                    {
+                      id: EventId.make(`send-run:${runId}`),
+                      type: "run.created",
+                      threadId: input.threadId,
+                      runId,
+                      providerInstanceId: input.modelSelection.instanceId,
+                      occurredAt: now,
+                      payload: {
+                        id: runId,
+                        threadId: input.threadId,
+                        ordinal: nextOrdinal,
+                        providerInstanceId: input.modelSelection.instanceId,
+                        modelSelection: input.modelSelection,
+                        providerThreadId: null,
+                        userMessageId: input.messageId,
+                        rootNodeId: null,
+                        activeAttemptId: null,
+                        status: input.mode === "queue" ? "queued" : "running",
+                        queuePosition: input.mode === "queue" ? nextOrdinal : null,
+                        queueHeld: false,
+                        requestedAt: now,
+                        startedAt: input.mode === "queue" ? null : now,
+                        completedAt: null,
+                        checkpointId: null,
+                        contextHandoffId: null,
                       },
                     },
                   ],
                 });
-              }
-              return { sequence: 1, events: [] };
-            }),
-          forceStopThread: (threadId: ThreadId) =>
-            Effect.sync(() => {
-              recorder.dispatches.push({ type: "forceStopThread", threadId });
-            }),
-          sendToThread: (input: {
-            readonly threadId: ThreadId;
-            readonly messageId: MessageId;
-            readonly text: string;
-            readonly mode?: string;
-            readonly createdBy?: "user" | "system";
-            readonly attachments?: ReadonlyArray<{ readonly id: ChatAttachmentId }>;
-            readonly modelSelection: ModelSelection;
-          }) =>
-            Effect.gen(function* () {
-              recorder.sentMessages.push({
-                threadId: input.threadId,
-                text: input.text,
-                mode: input.mode,
-                createdBy: input.createdBy,
-                attachmentIds: (input.attachments ?? []).map((att) => att.id),
-              });
-              const now = yield* DateTime.now;
-              const runId = RunId.make(`send-run:${NodeCrypto.randomBytes(4).toString("hex")}`);
-              const existing = yield* store.getThreadRecords(input.threadId, ["runs"]);
-              const nextOrdinal = existing.runs.length + 1;
-              yield* sink.write({
-                events: [
-                  {
-                    id: EventId.make(`send-msg:${input.messageId}`),
-                    type: "message.updated",
-                    threadId: input.threadId,
-                    runId,
-                    occurredAt: now,
-                    payload: {
-                      createdBy: input.createdBy ?? "user",
-                      creationSource: "server",
-                      id: input.messageId,
-                      threadId: input.threadId,
-                      runId,
-                      nodeId: null,
-                      role: "user",
-                      text: input.text,
-                      attachments: [],
-                      streaming: false,
-                      createdAt: now,
-                      updatedAt: now,
-                    },
-                  },
-                  {
-                    id: EventId.make(`send-run:${runId}`),
-                    type: "run.created",
-                    threadId: input.threadId,
-                    runId,
-                    providerInstanceId: input.modelSelection.instanceId,
-                    occurredAt: now,
-                    payload: {
-                      id: runId,
-                      threadId: input.threadId,
-                      ordinal: nextOrdinal,
-                      providerInstanceId: input.modelSelection.instanceId,
-                      modelSelection: input.modelSelection,
-                      providerThreadId: null,
-                      userMessageId: input.messageId,
-                      rootNodeId: null,
-                      activeAttemptId: null,
-                      status: input.mode === "queue" ? "queued" : "running",
-                      queuePosition: input.mode === "queue" ? nextOrdinal : null,
-                      queueHeld: false,
-                      requestedAt: now,
-                      startedAt: input.mode === "queue" ? null : now,
-                      completedAt: null,
-                      checkpointId: null,
-                      contextHandoffId: null,
-                    },
-                  },
-                ],
-              });
-              return { sequence: 1, events: [] };
-            }),
-        } as never;
-      }),
-    );
-
-    const boatSupervisorLayer =
-      options.role === "local" && options.boatProxy !== undefined
-        ? Layer.mock(BoatSupervisor.BoatSupervisor)({
-            hasConfiguredBoats: Effect.succeed(true),
-            currentState: Effect.sync(() =>
-              Option.some({
-                machines: [
-                  {
-                    id: options.boatMachineId ?? "machine-1",
-                    environmentId: options.boatEnvironmentId,
-                    name: options.boatMachineName ?? "dev-boat",
-                    state: options.boatProxy!.getState(),
-                    projects: options.daemonProjects?.() ?? [],
-                  },
-                ],
+                return { sequence: 1, events: [] };
               }),
-            ),
-            getMachineProxyAccess: () =>
-              Effect.sync(() => ({
-                machineId: options.boatMachineId ?? "machine-1",
-                environmentId: options.boatEnvironmentId!,
-                machineName: options.boatMachineName ?? "dev-boat",
-                state: options.boatProxy!.getState(),
-                localUrl: options.boatProxy!.localUrl,
-                bearerToken: options.boatProxy!.proxyBearerToken,
-              })),
-            invoke: (command) =>
-              Effect.sync(() => {
-                if (command.command === "wake_machine") {
-                  options.boatProxy!.wake();
-                  return { data: { ok: true } };
-                }
-                if (command.command === "keep_awake") {
-                  return { data: { ok: true } };
-                }
-                return {
-                  data: {
-                    machines: [
-                      {
-                        id: options.boatMachineId ?? "machine-1",
-                        environmentId: options.boatEnvironmentId,
-                        name: options.boatMachineName ?? "dev-boat",
-                        state: options.boatProxy!.getState(),
-                        projects: options.daemonProjects?.() ?? [],
-                      },
-                    ],
-                  },
-                };
-              }),
-          })
-        : Layer.mock(BoatSupervisor.BoatSupervisor)({
-            hasConfiguredBoats: Effect.succeed(false),
-          });
-
-    const authLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
-      getDescriptor: () =>
-        Effect.succeed({
-          policy: "loopback-browser",
-          bootstrapMethods: ["one-time-token"],
-          sessionMethods: ["bearer-access-token"],
-          sessionCookieName: TrimmedNonEmptyString.make("t3-e2e"),
-        } as never),
-      authenticateWebSocketUpgrade: (input) => {
-        const reqUrl = new URL(input.url, "http://127.0.0.1");
-        const ticket = reqUrl.searchParams.get("wsTicket");
-        if (options.upstreamBearerToken !== undefined) {
-          if (!ticket || !validWsTickets.delete(ticket)) {
-            return Effect.fail(new Error("Invalid or missing Boat WS ticket") as never);
-          }
-        }
-        return Effect.succeed({
-          sessionId: AuthSessionId.make(`${options.role}-ws-session`),
-          subject: "one-time-token",
-          method: "bearer-access-token",
-          scopes: [
-            AuthAccessReadScope,
-            AuthOrchestrationReadScope,
-            AuthOrchestrationOperateScope,
-            AuthSourceControlWriteScope,
-          ],
-        });
-      },
-    });
-
-    const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
-      cookieName: `t3-${options.role}`,
-      legacyCookieName: undefined,
-      markConnected: () => Effect.void,
-      markDisconnected: () => Effect.void,
-      awaitInvalidation: () => Effect.never,
-    });
-
-    const endpointServiceLayer = SessionTransferEndpointService.layer.pipe(
-      Layer.provideMerge(workspaceBundleLayer),
-      Layer.provideMerge(providerAdapterRegistryLayer),
-      Layer.provideMerge(providerSessionManagerLayer),
-      Layer.provideMerge(threadManagementLayer),
-      Layer.provideMerge(projectServiceLayer),
-      Layer.provideMerge(repoIdentityResolverLayer),
-      Layer.provideMerge(documentTextLayer),
-      Layer.provideMerge(signerLayer),
-      Layer.provideMerge(envIdentityLayer),
-      Layer.provideMerge(envLayer),
-    );
-
-    const httpServerLayer = NodeHttpServer.layer(NodeHttp.createServer, {
-      host: "127.0.0.1",
-      port: 0,
-    });
-
-    const coreServicesLayer = Layer.mergeAll(
-      makeUnusedWsServicesLayer(),
-      endpointServiceLayer,
-      sessionTransferRepoLayer,
-      settingsLayer,
-      keybindingsLayer,
-      workspacePreviewRevisionsLayer,
-      managedFoldersLayer,
-      providerRegistryLayer,
-      boatSupervisorLayer,
-      authLayer,
-      sessionStoreLayer,
-      Layer.mock(NativeAppIconResolver.NativeAppIconResolver)({}),
-      Layer.succeed(SourceControlBuiltInDrivers.SourceControlDrivers, []),
-      FetchHttpClient.layer,
-    ).pipe(Layer.provideMerge(baseDataLayer));
-
-    const coordinatorLayer =
-      options.role === "local"
-        ? SessionTransferCoordinator.layer.pipe(
-            Layer.provideMerge(httpServerLayer),
-            Layer.provideMerge(coreServicesLayer),
-          )
-        : Layer.empty.pipe(
-            Layer.provideMerge(httpServerLayer),
-            Layer.provideMerge(coreServicesLayer),
-          );
-
-    // Extra Boat HTTP routes matching real Sail server routes used by BoatRemoteClient.
-    const checkBoatBearer = (
-      request: HttpServerRequest.HttpServerRequest,
-    ): HttpServerResponse.HttpServerResponse | null => {
-      if (options.upstreamBearerToken === undefined) return null;
-      if (request.headers.authorization !== `Bearer ${options.upstreamBearerToken}`) {
-        return HttpServerResponse.text("Unauthorized", { status: 401 });
-      }
-      return null;
-    };
-
-    const layerBoatTicketRoute = HttpRouter.add(
-      "POST",
-      "/api/auth/websocket-ticket/rpc",
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const unauthorized = checkBoatBearer(request);
-        if (unauthorized !== null) return unauthorized;
-        const ticket = `boat-ticket-${NodeCrypto.randomBytes(12).toString("hex")}`;
-        validWsTickets.add(ticket);
-        return HttpServerResponse.jsonUnsafe({ ticket }, { status: 200 });
-      }),
-    );
-
-    const layerBoatShellRoute = HttpRouter.add(
-      "GET",
-      "/api/orchestration/shell",
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const unauthorized = checkBoatBearer(request);
-        if (unauthorized !== null) return unauthorized;
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql<{
-          readonly id: string;
-        }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads`;
-        const threads: Array<Record<string, unknown>> = [];
-        for (const row of rows) {
-          const rec = yield* store.getThread(ThreadId.make(row.id)).pipe(Effect.option);
-          if (Option.isSome(rec) && rec.value.deletedAt === null) {
-            threads.push({
-              id: rec.value.id,
-              projectId: rec.value.projectId,
-              title: rec.value.title,
-              branch: rec.value.branch,
-              worktreePath: rec.value.worktreePath,
-            });
-          }
-        }
-        return HttpServerResponse.jsonUnsafe(
-          {
-            projects: [...projects.values()].map((entry) => ({
-              id: entry.project.id,
-              title: entry.project.title,
-              workspaceRoot: entry.project.workspaceRoot,
-              repositoryIdentity: entry.repositoryIdentity,
-            })),
-            threads,
-          },
-          { status: 200 },
-        );
-      }),
-    );
-
-    const layerBoatBoundedThreadRoute = HttpRouter.add(
-      "GET",
-      "/api/orchestration/threads/:threadId/bounded",
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const unauthorized = checkBoatBearer(request);
-        if (unauthorized !== null) return unauthorized;
-        const url = new URL(request.url, "http://127.0.0.1");
-        const match = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/.exec(url.pathname);
-        if (!match?.[1]) {
-          return HttpServerResponse.text("Not Found", { status: 404 });
-        }
-        const threadId = ThreadId.make(decodeURIComponent(match[1]));
-        const store = yield* ProjectionStore.ProjectionStoreV2;
-        const records = yield* store
-          .getThreadRecords(threadId, ["runs", "runtimeRequests", "subagents"])
-          .pipe(Effect.option);
-        if (Option.isNone(records)) {
-          return HttpServerResponse.text("Not Found", { status: 404 });
-        }
-        return HttpServerResponse.jsonUnsafe(
-          {
-            thread: {
-              id: records.value.thread.id,
-              projectId: records.value.thread.projectId,
-              title: records.value.thread.title,
-              modelSelection: records.value.thread.modelSelection,
-              providerInstanceId: records.value.thread.providerInstanceId,
-              branch: records.value.thread.branch,
-              worktreePath: records.value.thread.worktreePath,
-              transferOrigin: records.value.thread.transferOrigin,
-            },
-            runs: records.value.runs.map((run) => ({ status: run.status })),
-            runtimeRequests: records.value.runtimeRequests.map((req) => ({
-              id: req.id,
-              kind: req.kind,
-              status: req.status,
-              createdAt: DateTime.formatIso(req.createdAt),
-            })),
-            subagents: records.value.subagents.map((sub) => ({ status: sub.status })),
-          },
-          { status: 200 },
-        );
-      }),
-    );
-
-    const routesLayer = Layer.mergeAll(
-      ServerHttp.layerAssetRoute,
-      ServerHttp.layerAttachmentUploadRoute,
-      ServerHttp.layerSessionTransferBundleDownloadRoute,
-      ServerHttp.layerSessionTransferBundleUploadRoute,
-      Ws.layer,
-      layerBoatTicketRoute,
-      layerBoatShellRoute,
-      layerBoatBoundedThreadRoute,
-    );
-
-    const fullLayer = HttpRouter.serve(routesLayer, { disableListenLog: true }).pipe(
-      Layer.provideMerge(coordinatorLayer),
-    );
-
-    const ctx = yield* Layer.buildWithScope(fullLayer, nodeScope).pipe(Effect.orDie);
-    const httpServer = Context.get(ctx, HttpServer.HttpServer);
-    const serverConfig = Context.get(ctx, ServerConfig.ServerConfig);
-    const effectPath = Context.get(ctx, Path.Path);
-    const projectionStore = Context.get(ctx, ProjectionStore.ProjectionStoreV2);
-    const eventSink = Context.get(ctx, EventSink.EventSinkV2);
-    const endpoints = Context.get(
-      ctx,
-      SessionTransferEndpointService.SessionTransferEndpointService,
-    );
-    const repository = Context.get(ctx, SessionTransferRepository.SessionTransferRepository);
-    const sql = Context.get(ctx, SqlClient.SqlClient);
-    const coordinator = Option.getOrUndefined(
-      Context.getOption(ctx, SessionTransferCoordinator.SessionTransferCoordinator),
-    );
-
-    const baseUrl = HttpServer.formatAddress(httpServer.address);
-
-    const writeAttachmentFile = (
-      threadId: ThreadId,
-      fileName: string,
-      bytes: Uint8Array,
-    ): ChatAttachmentId => {
-      const id = createAttachmentId(threadId);
-      if (id === null) {
-        throw new Error(`Failed to create attachment id for ${threadId}`);
-      }
-      const ext = NodePath.extname(fileName) || ".bin";
-      const target = NodePath.join(serverConfig.attachmentsDir, `${id}${ext}`);
-      NodeFS.mkdirSync(serverConfig.attachmentsDir, { recursive: true });
-      NodeFS.writeFileSync(target, bytes);
-      return id;
-    };
-
-    const listThreadIds = (): Effect.Effect<ReadonlyArray<ThreadId>> =>
-      sql<{
-        readonly id: string;
-      }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads ORDER BY created_at ASC`.pipe(
-        Effect.map((rows) => rows.map((row) => ThreadId.make(row.id))),
-        Effect.orDie,
+          } as never;
+        }),
       );
 
-    void threadIds;
+      const boatSupervisorLayer =
+        options.role === "local" && options.boatProxy !== undefined
+          ? Layer.mock(BoatSupervisor.BoatSupervisor)({
+              hasConfiguredBoats: Effect.succeed(true),
+              currentState: Effect.sync(() =>
+                Option.some({
+                  machines: [
+                    {
+                      id: options.boatMachineId ?? "machine-1",
+                      environmentId: options.boatEnvironmentId,
+                      name: options.boatMachineName ?? "dev-boat",
+                      state: options.boatProxy!.getState(),
+                      projects: options.daemonProjects?.() ?? [],
+                    },
+                  ],
+                }),
+              ),
+              getMachineProxyAccess: () =>
+                Effect.sync(() => ({
+                  machineId: options.boatMachineId ?? "machine-1",
+                  environmentId: options.boatEnvironmentId!,
+                  machineName: options.boatMachineName ?? "dev-boat",
+                  state: options.boatProxy!.getState(),
+                  localUrl: options.boatProxy!.localUrl,
+                  bearerToken: options.boatProxy!.proxyBearerToken,
+                })),
+              invoke: (command) =>
+                Effect.sync(() => {
+                  if (command.command === "wake_machine") {
+                    options.boatProxy!.wake();
+                    return { data: { ok: true } };
+                  }
+                  if (command.command === "keep_awake") {
+                    return { data: { ok: true } };
+                  }
+                  return {
+                    data: {
+                      machines: [
+                        {
+                          id: options.boatMachineId ?? "machine-1",
+                          environmentId: options.boatEnvironmentId,
+                          name: options.boatMachineName ?? "dev-boat",
+                          state: options.boatProxy!.getState(),
+                          projects: options.daemonProjects?.() ?? [],
+                        },
+                      ],
+                    },
+                  };
+                }),
+            })
+          : Layer.mock(BoatSupervisor.BoatSupervisor)({
+              hasConfiguredBoats: Effect.succeed(false),
+            });
 
-    return {
-      environmentId: options.environmentId,
-      label: options.label,
-      stateDir: serverConfig.stateDir,
-      path: effectPath,
-      attachmentsDir: serverConfig.attachmentsDir,
-      newProjectsRoot,
-      baseUrl,
-      projectionStore,
-      eventSink,
-      endpoints,
-      repository,
-      ...(coordinator !== undefined ? { coordinator } : {}),
-      recorder,
-      projects,
-      registerProject,
-      writeAttachmentFile,
-      listThreadIds,
-      close: () => Scope.close(nodeScope, Exit.void),
-    };
+      const authLayer = Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        getDescriptor: () =>
+          Effect.succeed({
+            policy: "loopback-browser",
+            bootstrapMethods: ["one-time-token"],
+            sessionMethods: ["bearer-access-token"],
+            sessionCookieName: TrimmedNonEmptyString.make("t3-e2e"),
+          } as never),
+        authenticateWebSocketUpgrade: (input) => {
+          const reqUrl = new URL(input.url, "http://127.0.0.1");
+          const ticket = reqUrl.searchParams.get("wsTicket");
+          if (options.upstreamBearerToken !== undefined) {
+            if (!ticket || !validWsTickets.delete(ticket)) {
+              return Effect.fail(new Error("Invalid or missing Boat WS ticket") as never);
+            }
+          }
+          return Effect.succeed({
+            sessionId: AuthSessionId.make(`${options.role}-ws-session`),
+            subject: "one-time-token",
+            method: "bearer-access-token",
+            scopes: [
+              AuthAccessReadScope,
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthSourceControlWriteScope,
+            ],
+          });
+        },
+      });
+
+      const sessionStoreLayer = Layer.mock(SessionStore.SessionStore)({
+        cookieName: `t3-${options.role}`,
+        legacyCookieName: undefined,
+        markConnected: () => Effect.void,
+        markDisconnected: () => Effect.void,
+        awaitInvalidation: () => Effect.never,
+      });
+
+      const endpointServiceLayer = SessionTransferEndpointService.layer.pipe(
+        Layer.provideMerge(workspaceBundleLayer),
+        Layer.provideMerge(providerAdapterRegistryLayer),
+        Layer.provideMerge(providerSessionManagerLayer),
+        Layer.provideMerge(threadManagementLayer),
+        Layer.provideMerge(projectServiceLayer),
+        Layer.provideMerge(repoIdentityResolverLayer),
+        Layer.provideMerge(documentTextLayer),
+        Layer.provideMerge(signerLayer),
+        Layer.provideMerge(envIdentityLayer),
+        Layer.provideMerge(envLayer),
+      );
+
+      const httpServerLayer = NodeHttpServer.layer(NodeHttp.createServer, {
+        host: "127.0.0.1",
+        port: 0,
+      });
+
+      const coreServicesLayer = Layer.mergeAll(
+        makeUnusedWsServicesLayer(),
+        endpointServiceLayer,
+        sessionTransferRepoLayer,
+        settingsLayer,
+        keybindingsLayer,
+        workspacePreviewRevisionsLayer,
+        managedFoldersLayer,
+        providerRegistryLayer,
+        boatSupervisorLayer,
+        authLayer,
+        sessionStoreLayer,
+        Layer.mock(NativeAppIconResolver.NativeAppIconResolver)({}),
+        Layer.succeed(SourceControlBuiltInDrivers.SourceControlDrivers, []),
+        FetchHttpClient.layer,
+      ).pipe(Layer.provideMerge(baseDataLayer));
+
+      const coordinatorLayer =
+        options.role === "local"
+          ? SessionTransferCoordinator.layer.pipe(
+              Layer.provideMerge(httpServerLayer),
+              Layer.provideMerge(coreServicesLayer),
+            )
+          : Layer.empty.pipe(
+              Layer.provideMerge(httpServerLayer),
+              Layer.provideMerge(coreServicesLayer),
+            );
+
+      // Extra Boat HTTP routes matching real Sail server routes used by BoatRemoteClient.
+      const checkBoatBearer = (
+        request: HttpServerRequest.HttpServerRequest,
+      ): HttpServerResponse.HttpServerResponse | null => {
+        if (options.upstreamBearerToken === undefined) return null;
+        if (request.headers.authorization !== `Bearer ${options.upstreamBearerToken}`) {
+          return HttpServerResponse.text("Unauthorized", { status: 401 });
+        }
+        return null;
+      };
+
+      const layerBoatTicketRoute = HttpRouter.add(
+        "POST",
+        "/api/auth/websocket-ticket/rpc",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const unauthorized = checkBoatBearer(request);
+          if (unauthorized !== null) return unauthorized;
+          const ticket = `boat-ticket-${NodeCrypto.randomBytes(12).toString("hex")}`;
+          validWsTickets.add(ticket);
+          return HttpServerResponse.jsonUnsafe({ ticket }, { status: 200 });
+        }),
+      );
+
+      const layerBoatShellRoute = HttpRouter.add(
+        "GET",
+        "/api/orchestration/shell",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const unauthorized = checkBoatBearer(request);
+          if (unauthorized !== null) return unauthorized;
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const sql = yield* SqlClient.SqlClient;
+          const rows = yield* sql<{
+            readonly id: string;
+          }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads`;
+          const threads: Array<Record<string, unknown>> = [];
+          for (const row of rows) {
+            const rec = yield* store.getThread(ThreadId.make(row.id)).pipe(Effect.option);
+            if (Option.isSome(rec) && rec.value.deletedAt === null) {
+              threads.push({
+                id: rec.value.id,
+                projectId: rec.value.projectId,
+                title: rec.value.title,
+                branch: rec.value.branch,
+                worktreePath: rec.value.worktreePath,
+              });
+            }
+          }
+          return HttpServerResponse.jsonUnsafe(
+            {
+              projects: [...projects.values()].map((entry) => ({
+                id: entry.project.id,
+                title: entry.project.title,
+                workspaceRoot: entry.project.workspaceRoot,
+                repositoryIdentity: entry.repositoryIdentity,
+              })),
+              threads,
+            },
+            { status: 200 },
+          );
+        }),
+      );
+
+      const layerBoatBoundedThreadRoute = HttpRouter.add(
+        "GET",
+        "/api/orchestration/threads/:threadId/bounded",
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const unauthorized = checkBoatBearer(request);
+          if (unauthorized !== null) return unauthorized;
+          const url = new URL(request.url, "http://127.0.0.1");
+          const match = /^\/api\/orchestration\/threads\/([^/]+)\/bounded$/.exec(url.pathname);
+          if (!match?.[1]) {
+            return HttpServerResponse.text("Not Found", { status: 404 });
+          }
+          const threadId = ThreadId.make(decodeURIComponent(match[1]));
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const records = yield* store
+            .getThreadRecords(threadId, ["runs", "runtimeRequests", "subagents"])
+            .pipe(Effect.option);
+          if (Option.isNone(records)) {
+            return HttpServerResponse.text("Not Found", { status: 404 });
+          }
+          return HttpServerResponse.jsonUnsafe(
+            {
+              thread: {
+                id: records.value.thread.id,
+                projectId: records.value.thread.projectId,
+                title: records.value.thread.title,
+                modelSelection: records.value.thread.modelSelection,
+                providerInstanceId: records.value.thread.providerInstanceId,
+                branch: records.value.thread.branch,
+                worktreePath: records.value.thread.worktreePath,
+                transferOrigin: records.value.thread.transferOrigin,
+              },
+              runs: records.value.runs.map((run) => ({ status: run.status })),
+              runtimeRequests: records.value.runtimeRequests.map((req) => ({
+                id: req.id,
+                kind: req.kind,
+                status: req.status,
+                createdAt: DateTime.formatIso(req.createdAt),
+              })),
+              subagents: records.value.subagents.map((sub) => ({ status: sub.status })),
+            },
+            { status: 200 },
+          );
+        }),
+      );
+
+      const routesLayer = Layer.mergeAll(
+        ServerHttp.layerAssetRoute,
+        ServerHttp.layerAttachmentUploadRoute,
+        ServerHttp.layerSessionTransferBundleDownloadRoute,
+        ServerHttp.layerSessionTransferBundleUploadRoute,
+        Ws.layer,
+        layerBoatTicketRoute,
+        layerBoatShellRoute,
+        layerBoatBoundedThreadRoute,
+      );
+
+      const fullLayer = HttpRouter.serve(routesLayer, { disableListenLog: true }).pipe(
+        Layer.provideMerge(coordinatorLayer),
+      );
+
+      const ctx = yield* Layer.buildWithScope(fullLayer, nodeScope).pipe(Effect.orDie);
+      const httpServer = Context.get(ctx, HttpServer.HttpServer);
+      const serverConfig = Context.get(ctx, ServerConfig.ServerConfig);
+      const effectPath = Context.get(ctx, Path.Path);
+      const projectionStore = Context.get(ctx, ProjectionStore.ProjectionStoreV2);
+      const eventSink = Context.get(ctx, EventSink.EventSinkV2);
+      const endpoints = Context.get(
+        ctx,
+        SessionTransferEndpointService.SessionTransferEndpointService,
+      );
+      const repository = Context.get(ctx, SessionTransferRepository.SessionTransferRepository);
+      const sql = Context.get(ctx, SqlClient.SqlClient);
+      const coordinator = Option.getOrUndefined(
+        Context.getOption(ctx, SessionTransferCoordinator.SessionTransferCoordinator),
+      );
+
+      const baseUrl = HttpServer.formatAddress(httpServer.address);
+      if (options.afterBind !== undefined) {
+        yield* options.afterBind(baseUrl);
+      }
+
+      const writeAttachmentFile = (
+        threadId: ThreadId,
+        fileName: string,
+        bytes: Uint8Array,
+      ): ChatAttachmentId => {
+        const id = createAttachmentId(threadId);
+        if (id === null) {
+          throw new Error(`Failed to create attachment id for ${threadId}`);
+        }
+        const ext = NodePath.extname(fileName) || ".bin";
+        const target = NodePath.join(serverConfig.attachmentsDir, `${id}${ext}`);
+        NodeFS.mkdirSync(serverConfig.attachmentsDir, { recursive: true });
+        NodeFS.writeFileSync(target, bytes);
+        return id;
+      };
+
+      const listThreadIds = (): Effect.Effect<ReadonlyArray<ThreadId>> =>
+        sql<{
+          readonly id: string;
+        }>`SELECT thread_id AS id FROM orchestration_v2_projection_threads ORDER BY created_at ASC`.pipe(
+          Effect.map((rows) => rows.map((row) => ThreadId.make(row.id))),
+          Effect.orDie,
+        );
+
+      void threadIds;
+
+      return {
+        environmentId: options.environmentId,
+        label: options.label,
+        stateDir: serverConfig.stateDir,
+        path: effectPath,
+        attachmentsDir: serverConfig.attachmentsDir,
+        newProjectsRoot,
+        baseUrl,
+        projectionStore,
+        eventSink,
+        endpoints,
+        repository,
+        ...(coordinator !== undefined ? { coordinator } : {}),
+        recorder,
+        projects,
+        registerProject,
+        writeAttachmentFile,
+        listThreadIds,
+        close: () => Scope.close(nodeScope, Exit.void),
+      };
+    }).pipe(Effect.onError(() => Scope.close(nodeScope, Exit.void)));
   });
 }
 
@@ -3052,5 +3070,54 @@ describe("SessionTransfer multi-server end-to-end integration", () => {
           env.teardown(),
         );
       }),
+  );
+
+  it.live("startSailServerNode closes its HTTP listener if setup fails after binding", () =>
+    Effect.gen(function* () {
+      const stateDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-xfer-node-leak-"));
+      let boundBaseUrl: string | null = null;
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          const exit = yield* startSailServerNode({
+            role: "boat",
+            environmentId: EnvironmentId.make("env-leak-check"),
+            label: "leak-check-boat",
+            stateDir,
+            providers: [makeServerProvider("claudeAgent", "claudeAgent", ["claude-sonnet-4-6"])],
+            afterBind: (baseUrl) =>
+              Effect.gen(function* () {
+                boundBaseUrl = baseUrl;
+                // Confirm the HTTP listener is actively answering requests before the injected error.
+                const probe = yield* Effect.promise(() =>
+                  fetch(`${baseUrl}/api/orchestration/shell`, {
+                    headers: { connection: "close" },
+                  }),
+                );
+                expect(probe.status).toBe(200);
+                yield* Effect.promise(() => probe.text());
+                return yield* Effect.die(new Error("Injected post-bind setup failure"));
+              }),
+          }).pipe(Effect.exit);
+
+          expect(Exit.isFailure(exit)).toBe(true);
+          expect(boundBaseUrl).not.toBeNull();
+
+          // After startSailServerNode fails, its nodeScope must already be closed so the port refuses connections.
+          const stillAcceptingConnections = yield* Effect.promise(() =>
+            fetch(`${boundBaseUrl!}/api/orchestration/shell`, {
+              headers: { connection: "close" },
+            }).then(
+              () => true,
+              () => false,
+            ),
+          );
+          expect(stillAcceptingConnections).toBe(false);
+        }),
+        Effect.sync(() => {
+          NodeFS.rmSync(stateDir, { recursive: true, force: true });
+        }),
+      );
+    }),
   );
 });

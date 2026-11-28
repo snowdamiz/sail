@@ -7,6 +7,7 @@ import {
   type SessionTransferError,
   SessionTransferId,
   type SessionTransferPreflightResult,
+  type SessionTransferRecord,
   type SessionTransferTarget,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -86,6 +87,115 @@ interface SessionTransferToolInput {
   readonly activeOnly?: boolean | undefined;
 }
 
+const validateSuppliedTransferCoordinates = Effect.fn(
+  "mcp.validateSuppliedSessionTransferCoordinates",
+)(function* (input: SessionTransferToolInput) {
+  if (
+    input.direction === "local_to_boat" &&
+    input.target !== undefined &&
+    input.target.kind !== "boat"
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "local_to_boat transfer requires target { kind: 'boat', machineId: '...' }.",
+    });
+  }
+  if (
+    input.direction === "boat_to_local" &&
+    input.target !== undefined &&
+    input.target.kind !== "local"
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "boat_to_local transfer requires target { kind: 'local' }.",
+    });
+  }
+  const effectiveDirection =
+    input.direction ??
+    (input.target?.kind === "boat"
+      ? "local_to_boat"
+      : input.target?.kind === "local"
+        ? "boat_to_local"
+        : undefined);
+  if (effectiveDirection === "local_to_boat" && input.sourceEnvironmentId !== undefined) {
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const descriptor = yield* serverEnvironment.getDescriptor;
+    if (input.sourceEnvironmentId !== descriptor.environmentId) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${descriptor.environmentId}).`,
+      });
+    }
+  }
+});
+
+function assertRecordMatchesSuppliedCoordinates(
+  record: SessionTransferRecord,
+  input: Pick<
+    SessionTransferToolInput,
+    "direction" | "sourceEnvironmentId" | "sourceThreadId" | "target"
+  >,
+): Effect.Effect<void, OrchestratorMcpFailure> {
+  if (input.direction !== undefined && record.direction !== input.direction) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Session transfer '${record.transferId}' already exists with direction '${record.direction}', not '${input.direction}'.`,
+      }),
+    );
+  }
+  if (
+    input.sourceEnvironmentId !== undefined &&
+    record.sourceEnvironmentId !== input.sourceEnvironmentId
+  ) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Session transfer '${record.transferId}' already exists for source environment '${record.sourceEnvironmentId}', not '${input.sourceEnvironmentId}'.`,
+      }),
+    );
+  }
+  if (input.sourceThreadId !== undefined && record.sourceThreadId !== input.sourceThreadId) {
+    return Effect.fail(
+      new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Session transfer '${record.transferId}' already exists for source thread '${record.sourceThreadId}', not '${input.sourceThreadId}'.`,
+      }),
+    );
+  }
+  if (input.target !== undefined) {
+    if (record.direction === "local_to_boat" && input.target.kind !== "boat") {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Session transfer '${record.transferId}' targets a Boat machine, not local.`,
+        }),
+      );
+    }
+    if (record.direction === "boat_to_local" && input.target.kind !== "local") {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Session transfer '${record.transferId}' targets local, not a Boat machine.`,
+        }),
+      );
+    }
+    if (
+      input.target.kind === "boat" &&
+      record.destinationMachineId !== null &&
+      record.destinationMachineId !== input.target.machineId
+    ) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Session transfer '${record.transferId}' already exists for target machine '${record.destinationMachineId}', not '${input.target.machineId}'.`,
+        }),
+      );
+    }
+  }
+  return Effect.void;
+}
+
 const resolveTransferCoordinates = Effect.fn("mcp.resolveSessionTransferCoordinates")(function* (
   input: SessionTransferToolInput,
 ) {
@@ -97,21 +207,14 @@ const resolveTransferCoordinates = Effect.fn("mcp.resolveSessionTransferCoordina
     });
   }
 
+  yield* validateSuppliedTransferCoordinates(input);
+
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
 
   let sourceEnvironmentId: EnvironmentId;
   if (direction === "local_to_boat") {
     const descriptor = yield* serverEnvironment.getDescriptor;
-    if (
-      input.sourceEnvironmentId !== undefined &&
-      input.sourceEnvironmentId !== descriptor.environmentId
-    ) {
-      return yield* new OrchestratorMcpFailure({
-        code: "invalid_request",
-        message: `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${descriptor.environmentId}).`,
-      });
-    }
     sourceEnvironmentId = descriptor.environmentId;
   } else {
     if (input.sourceEnvironmentId === undefined) {
@@ -142,19 +245,6 @@ const resolveTransferCoordinates = Effect.fn("mcp.resolveSessionTransferCoordina
     });
   }
 
-  if (direction === "local_to_boat" && target.kind !== "boat") {
-    return yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message: "local_to_boat transfer requires target { kind: 'boat', machineId: '...' }.",
-    });
-  }
-  if (direction === "boat_to_local" && target.kind !== "local") {
-    return yield* new OrchestratorMcpFailure({
-      code: "invalid_request",
-      message: "boat_to_local transfer requires target { kind: 'local' }.",
-    });
-  }
-
   return { direction, sourceEnvironmentId, sourceThreadId, target };
 });
 
@@ -182,9 +272,16 @@ const assertSessionTransferAccess = Effect.fn("mcp.assertSessionTransferAccess")
       : yield* caller.threads
           .getThreadShell(target.sourceThreadId)
           .pipe(Effect.mapError(unavailable));
-  if (sourceThread !== null && sourceThread.deletedAt === null) {
-    yield* assertTargetWithinLimits(caller.limits, sourceThread);
+  if (sourceThread === null || sourceThread.deletedAt !== null) {
+    yield* assertBroadestAccess(
+      caller,
+      target.action === "cancel"
+        ? "cancel a Local-to-Boat session transfer whose source thread is unavailable"
+        : "transfer a Local session whose source thread is unavailable",
+    );
+    return;
   }
+  yield* assertTargetWithinLimits(caller.limits, sourceThread);
 });
 
 function formatPreflightBlockerFailure(
@@ -378,8 +475,9 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
     };
   }
 
-  // Direct lookup by requestId or explicit transferId before running preflight/start.
+  // Validate explicit IDs and supplied coordinate arguments before persisted replay lookup.
   const effectiveTransferId = yield* resolveExplicitTransferId(input);
+  yield* validateSuppliedTransferCoordinates(input);
   if (effectiveTransferId !== undefined) {
     const existingOption = yield* coordinator
       .get(effectiveTransferId)
@@ -391,6 +489,7 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
         sourceThreadId: existing.sourceThreadId,
         action: "transfer",
       });
+      yield* assertRecordMatchesSuppliedCoordinates(existing, input);
       return {
         transferId: existing.transferId,
         status: existing.phase,
@@ -446,6 +545,15 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
         : {}),
     })
     .pipe(Effect.mapError(mapSessionTransferError));
+
+  // Re-check access ceiling and coordinate alignment on the actual returned record in case a
+  // concurrent caller won the same key between coordinator.get and coordinator.start.
+  yield* assertSessionTransferAccess(caller, {
+    direction: record.direction,
+    sourceThreadId: record.sourceThreadId,
+    action: "transfer",
+  });
+  yield* assertRecordMatchesSuppliedCoordinates(record, coords);
 
   return {
     transferId: record.transferId,

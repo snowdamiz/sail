@@ -4993,10 +4993,20 @@ const make = Effect.gen(function* () {
         "boat_to_local transfer requires a local target.",
       );
     }
+    if (input.direction === "local_to_boat") {
+      const localEnv = yield* serverEnvironment.getDescriptor;
+      if (input.sourceEnvironmentId !== localEnv.environmentId) {
+        return yield* toSessionTransferError(
+          "invalid_request",
+          `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${localEnv.environmentId}).`,
+          input.transferId,
+        );
+      }
+    }
 
     if (input.transferId !== undefined) {
-      // Synchronous deduplication BEFORE any yield* so concurrent callers with the same
-      // transferId wait for the single winning creator instead of racing to launch two workers.
+      // Atomic check-and-insert deduplication after request validation so valid concurrent callers
+      // with the same transferId wait for the single winning creator instead of racing two workers.
       const transferId = input.transferId;
       const inFlightStart = startingTransfers.get(transferId);
       if (inFlightStart !== undefined) {

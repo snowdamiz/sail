@@ -4252,6 +4252,87 @@ describe("SessionTransferCoordinator", () => {
   );
 
   it.effect(
+    "rejects mismatched local_to_boat sourceEnvironmentId before joining an in-flight keyed start",
+    () =>
+      Effect.gen(function* () {
+        const getConfigEntered = Deferred.makeUnsafe<void>();
+        const releaseGetConfig = Deferred.makeUnsafe<void>();
+        const transferId = SessionTransferId.make("tx-concurrent-mismatch");
+        const mismatchedEnvId = EnvironmentId.make("different-environment");
+
+        const harness = makeHarness({
+          onRemoteGetServerConfig: () =>
+            Deferred.succeed(getConfigEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseGetConfig)),
+              Effect.as({
+                environmentId: BOAT_ENV_ID,
+                environmentLabel: "dev-boat",
+                sessionTransferSupported: true,
+                providers: [
+                  makeServerProvider("claudeAgent", "claudeAgent", ["claude-sonnet-4-6"]),
+                ],
+              }),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+          const firstFiber = yield* Effect.forkChild(
+            collectTransferEventsUntilTerminal(
+              coordinator,
+              coordinator.start({
+                transferId,
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: LOCAL_THREAD_ID,
+                target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+              }),
+            ),
+          );
+
+          // Wait until the valid start holds the key in-flight inside remoteClient.getServerConfig.
+          yield* Deferred.await(getConfigEntered);
+
+          // A concurrent start with the same transferId and a mismatched sourceEnvironmentId must
+          // fail immediately with invalid_request instead of awaiting/joining the in-flight start.
+          const concurrentError = yield* Effect.flip(
+            coordinator.start({
+              transferId,
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            }),
+          );
+          expect(concurrentError).toBeInstanceOf(SessionTransferError);
+          expect(concurrentError.code).toBe("invalid_request");
+          expect(concurrentError.message).toContain("different-environment");
+
+          // Release the first valid start and verify it still completes cleanly.
+          yield* Deferred.succeed(releaseGetConfig, undefined);
+          const firstResult = yield* Fiber.join(firstFiber);
+          expect(firstResult.initial.transferId).toBe(transferId);
+          expect(firstResult.final.phase).toBe("completed");
+
+          // Even after persistence, mismatched sourceEnvironmentId is rejected before replay.
+          const persistedError = yield* Effect.flip(
+            coordinator.start({
+              transferId,
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            }),
+          );
+          expect(persistedError).toBeInstanceOf(SessionTransferError);
+          expect(persistedError.code).toBe("invalid_request");
+          expect(persistedError.message).toContain("different-environment");
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
     "get(transferId) retrieves the oldest record directly even after 50 newer terminal records",
     () =>
       Effect.gen(function* () {
