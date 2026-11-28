@@ -1,18 +1,26 @@
 //! Thin wrapper over the user's own Boat CLI. Uses its existing login; never stores Boat credentials.
 
+mod manager;
+
+pub use manager::{
+    BoatCliManagement, BoatCliStatus, BoatCliUpdateState, BoatForward, UpdateError, UpdateOutcome,
+};
+
 use crate::process::command;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::watch;
 
 /// Boat's longest lifetime on a free trial, which refuses `--no-auto-stop`.
 const TRIAL_TTL_SECS: u64 = 7200;
 
 #[derive(Clone, Debug)]
 pub struct Boat {
-    bin: PathBuf,
+    manager: Arc<manager::Manager>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -79,31 +87,76 @@ pub struct Starts {
 }
 
 impl Boat {
-    /// Uses an explicit CLI override, then the Boat installer path, then PATH.
-    pub fn locate() -> Option<Self> {
-        if let Some(bin) = std::env::var_os("SAIL_BOAT_BIN").filter(|bin| !bin.is_empty()) {
-            return which::which(bin).ok().map(|bin| Self { bin });
-        }
-        let exe = if cfg!(windows) { "boat.exe" } else { "boat" };
-        let installed = dirs::home_dir().map(|h| h.join(".ascii").join("bin").join(exe));
-        installed
-            .filter(|p| p.is_file())
-            .or_else(|| which::which("boat").ok())
-            .map(|bin| Self { bin })
+    pub fn discover(data_dir: &Path, on_change: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self { manager: manager::Manager::discover(data_dir, on_change) }
     }
 
     #[cfg(test)]
-    pub fn at(bin: PathBuf) -> Self {
-        Self { bin }
+    pub fn at(bin: std::path::PathBuf) -> Self {
+        Self { manager: manager::Manager::fixed(bin) }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        data_dir: &Path,
+        override_bin: Option<std::ffi::OsString>,
+        ascii_bin: Option<std::path::PathBuf>,
+        path_bin: Option<std::path::PathBuf>,
+        download_base_url: String,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        let discovery = manager::DiscoveryConfig {
+            override_bin,
+            ascii_bin,
+            path_bin,
+            download_base_url,
+            platform: None,
+        };
+        let clock = Arc::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0)
+        });
+        Self { manager: manager::Manager::new_for_test(data_dir, discovery, clock, on_change) }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.manager.is_available()
+    }
+
+    pub fn status(&self) -> BoatCliStatus {
+        self.manager.status()
+    }
+
+    pub async fn ensure_available(&self) -> Result<()> {
+        self.manager.ensure_available().await
+    }
+
+    pub async fn update_now(&self) -> std::result::Result<UpdateOutcome, UpdateError> {
+        self.manager.update_now().await
+    }
+
+    pub async fn run_maintenance(
+        &self,
+        interval: Option<Duration>,
+        shutdown: watch::Receiver<bool>,
+    ) {
+        self.manager.run_maintenance(interval, shutdown).await
     }
 
     /// Runs the CLI; returns whether it succeeded, stdout and stderr.
     async fn output(&self, args: &[&str], timeout: Duration) -> Result<(bool, String, String)> {
         // Only the subcommand goes into errors: arguments can hold scripts.
         let sub = args.first().copied().unwrap_or_default();
+        let lease = self.manager.acquire_lease()?;
         let deadline = tokio::time::Instant::now() + timeout;
+        let busy_deadline = std::cmp::min(
+            deadline,
+            tokio::time::Instant::now() + manager::SPAWN_BUSY_RETRY_CAP,
+        );
         let out = loop {
-            let mut cmd = command(&self.bin);
+            let mut cmd = command(lease.path());
             // `--json` first: anything after `--` belongs to the remote command, and a nested
             // subcommand (`snapshot rm`) is only read as one with no option before it.
             cmd.arg("--json")
@@ -113,8 +166,8 @@ impl Boat {
             match tokio::time::timeout_at(deadline, cmd.output()).await {
                 Ok(Ok(out)) => break out,
                 Ok(Err(err))
-                    if err.kind() == std::io::ErrorKind::ExecutableFileBusy
-                        && tokio::time::Instant::now() < deadline =>
+                    if manager::is_spawn_busy(&err)
+                        && tokio::time::Instant::now() < busy_deadline =>
                 {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
@@ -342,26 +395,39 @@ impl Boat {
 
     /// Forwards `port` on this computer to the same port in the sandbox, for as long as the
     /// returned process lives.
-    pub async fn forward(&self, id: &str, port: u16) -> Result<tokio::process::Child> {
+    pub async fn forward(&self, id: &str, port: u16) -> Result<BoatForward> {
         // Else another listener on the port would pass the readiness check below.
         if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
             bail!("port {port} is in use on this computer; finish or close the other sign-in first");
         }
+        let lease = self.manager.acquire_lease()?;
         let p = port.to_string();
-        let mut child = command(&self.bin)
-            .args(["forward", id, "--remote", &p, "--local", &p])
-            .env("BOAT_NO_UPDATE", "1")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .context("running boat forward")?;
+        let busy_deadline = tokio::time::Instant::now() + manager::SPAWN_BUSY_RETRY_CAP;
+        let mut child = loop {
+            match command(lease.path())
+                .args(["forward", id, "--remote", &p, "--local", &p])
+                .env("BOAT_NO_UPDATE", "1")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+            {
+                Ok(child) => break child,
+                Err(err)
+                    if manager::is_spawn_busy(&err)
+                        && tokio::time::Instant::now() < busy_deadline =>
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(err) => return Err(err).context("running boat forward"),
+            }
+        };
         for _ in 0..100 {
             if let Some(status) = child.try_wait()? {
                 bail!("boat forward exited ({status}); is port {port} free on this computer?");
             }
             if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
-                return Ok(child);
+                return Ok(BoatForward::new(child, lease));
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }

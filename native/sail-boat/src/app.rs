@@ -36,13 +36,15 @@ pub enum Setup {
     InstallT3,
 }
 
-pub async fn check_setup() -> (Setup, Option<Boat>, Option<T3Desktop>) {
-    let Some(boat) = Boat::locate() else { return (Setup::SignInBoat, None, None) };
-    if !boat.account().await.is_ok_and(|a| a.signed_in) {
-        return (Setup::SignInBoat, Some(boat), None);
+pub async fn check_setup(boat: &Boat) -> (Setup, Option<T3Desktop>) {
+    if !boat.is_available() {
+        return (Setup::SignInBoat, None);
     }
-    let Some(t3) = T3Desktop::locate() else { return (Setup::InstallT3, Some(boat), None) };
-    (Setup::Ready, Some(boat), Some(t3))
+    if !boat.account().await.is_ok_and(|a| a.signed_in) {
+        return (Setup::SignInBoat, None);
+    }
+    let Some(t3) = T3Desktop::locate() else { return (Setup::InstallT3, None) };
+    (Setup::Ready, Some(t3))
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
