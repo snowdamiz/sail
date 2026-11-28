@@ -1527,6 +1527,88 @@ const make = Effect.gen(function* () {
     return path.resolve(worktreePath, resolvedGitDir);
   });
 
+  const checkWorktreeIndexExists = (
+    indexPath: string,
+  ): Effect.Effect<boolean, WorkspaceBundleError> =>
+    Effect.tryPromise({
+      try: async () => {
+        try {
+          await NodeFSP.lstat(indexPath);
+          return true;
+        } catch (cause) {
+          if (isEnoentError(cause)) {
+            return false;
+          }
+          throw cause;
+        }
+      },
+      catch: (cause) =>
+        new WorkspaceBundleError({
+          code: "git_error",
+          message: `Failed to inspect Git worktree index '${indexPath}': ${cause instanceof Error ? cause.message : String(cause)}`,
+          cause,
+        }),
+    });
+
+  const verifyCleanWorktreeIndex = Effect.fn("WorkspaceBundle.verifyCleanWorktreeIndex")(function* (
+    wtGitDir: string,
+    repoCwd: string,
+    worktreePath: string,
+  ): Effect.fn.Return<void, WorkspaceBundleError> {
+    const indexPath = path.join(wtGitDir, "index");
+    const indexExists = yield* checkWorktreeIndexExists(indexPath);
+    if (!indexExists) {
+      return;
+    }
+
+    const diffIndexResult = yield* runReadOnlyGit(
+      "WorkspaceBundle.checkCleanWorktreeIndexDiff",
+      wtGitDir,
+      ["--git-dir", wtGitDir, "diff-index", "--quiet", "--cached", "HEAD", "--"],
+      {
+        env: { GIT_INDEX_FILE: indexPath },
+        allowNonZeroExit: true,
+      },
+    );
+    if (diffIndexResult.exitCode !== 0) {
+      return yield* new WorkspaceBundleError({
+        code: "git_error",
+        message: `Refusing to remove worktree '${worktreePath}' in '${repoCwd}' because its Git index has staged changes or could not be verified against HEAD.`,
+      });
+    }
+
+    const lsFilesResult = yield* runReadOnlyGit(
+      "WorkspaceBundle.checkWorktreeIndexFlags",
+      wtGitDir,
+      ["--git-dir", wtGitDir, "ls-files", "-v", "-z"],
+      {
+        env: { GIT_INDEX_FILE: indexPath },
+        maxOutputBytes: STATUS_MAX_OUTPUT_BYTES,
+        outputMode: "error",
+      },
+    );
+    if (lsFilesResult.stdoutTruncated) {
+      return yield* new WorkspaceBundleError({
+        code: "git_error",
+        message: `Refusing to remove worktree '${worktreePath}' in '${repoCwd}' because git ls-files output was truncated while checking index flags.`,
+      });
+    }
+    for (const entry of lsFilesResult.stdout.split("\0")) {
+      if (entry.length === 0) {
+        continue;
+      }
+      // In `git ls-files -v -z`, normal tracked index entries start with `H `.
+      // Lowercase tags (e.g. `h `) mark `--assume-unchanged` entries and `S ` / `s ` marks
+      // `--skip-worktree` entries whose edits are hidden from `git status --porcelain`.
+      if (!entry.startsWith("H ")) {
+        return yield* new WorkspaceBundleError({
+          code: "git_error",
+          message: `Refusing to remove worktree '${worktreePath}' in '${repoCwd}' because its Git index contains assume-unchanged, skip-worktree, or non-standard tracked entries.`,
+        });
+      }
+    }
+  });
+
   const detectActiveWorktreeOperation = Effect.fn("WorkspaceBundle.detectActiveWorktreeOperation")(
     function* (wtGitDir: string): Effect.fn.Return<string | null, WorkspaceBundleError> {
       const markerOperation = yield* Effect.tryPromise({
@@ -1559,25 +1641,7 @@ const make = Effect.gen(function* () {
       // still exists on disk (e.g. if the worktree directory was moved or renamed), so a
       // conflicted index such as single-commit `git cherry-pick --no-commit` always blocks removal.
       const indexPath = path.join(wtGitDir, "index");
-      const indexExists = yield* Effect.tryPromise({
-        try: async () => {
-          try {
-            await NodeFSP.stat(indexPath);
-            return true;
-          } catch (cause) {
-            if (isEnoentError(cause)) {
-              return false;
-            }
-            throw cause;
-          }
-        },
-        catch: (cause) =>
-          new WorkspaceBundleError({
-            code: "git_error",
-            message: `Failed to inspect Git worktree index '${indexPath}': ${cause instanceof Error ? cause.message : String(cause)}`,
-            cause,
-          }),
-      });
+      const indexExists = yield* checkWorktreeIndexExists(indexPath);
       if (indexExists) {
         const unmergedResult = yield* runReadOnlyGit(
           "WorkspaceBundle.checkUnmergedWorktreeIndex",
@@ -1726,34 +1790,41 @@ const make = Effect.gen(function* () {
     }
 
     const pathStateBeforeRemove = yield* inspectPathWithLstat(worktreePath);
-    if (input.requireCleanWorktree === true && pathStateBeforeRemove === "exists") {
+    if (input.requireCleanWorktree === true) {
       if (wtGitDir === null) {
         return yield* new WorkspaceBundleError({
           code: "git_error",
           message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because its git directory could not be resolved to verify clean status.`,
         });
       }
-      const statusResult = yield* runReadOnlyGit(
-        "WorkspaceBundle.checkCleanWorktree",
-        input.repoCwd,
-        [
-          "--git-dir",
-          wtGitDir,
-          "--work-tree",
-          worktreePath,
-          "status",
-          "--porcelain",
-          "--untracked-files=all",
-          "--ignored=matching",
-        ],
-        { outputMode: "error" },
-      );
-      if (statusResult.stdoutTruncated || statusResult.stdout.length > 0) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because it contains uncommitted, untracked, or ignored files.`,
-        });
+      if (pathStateBeforeRemove === "exists") {
+        const statusResult = yield* runReadOnlyGit(
+          "WorkspaceBundle.checkCleanWorktree",
+          input.repoCwd,
+          [
+            "--git-dir",
+            wtGitDir,
+            "--work-tree",
+            worktreePath,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+          ],
+          { outputMode: "error" },
+        );
+        if (statusResult.stdoutTruncated || statusResult.stdout.length > 0) {
+          return yield* new WorkspaceBundleError({
+            code: "git_error",
+            message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because it contains uncommitted, untracked, or ignored files.`,
+          });
+        }
       }
+      // Verify `<wtGitDir>/index` whether or not `worktreePath` exists on disk:
+      // 1) catches `--assume-unchanged` / `--skip-worktree` tracked edits hidden from `git status`,
+      // 2) catches staged changes on a moved/absent worktree before `worktree remove` or `prune`
+      //    would delete `<wtGitDir>/index`.
+      yield* verifyCleanWorktreeIndex(wtGitDir, input.repoCwd, worktreePath);
     }
 
     // When requireCleanWorktree is true, invoke git worktree remove WITHOUT --force so Git itself
@@ -1790,6 +1861,17 @@ const make = Effect.gen(function* () {
           code: "git_error",
           message: `Failed to remove worktree '${worktreePath}' in '${input.repoCwd}': ${gitRemoveDetail}`,
         });
+      }
+      // Directory is already ENOENT on disk; re-verify index cleanliness under requireCleanWorktree
+      // before pruning so a concurrent move + stage cannot lose `<wtGitDir>/index`.
+      if (input.requireCleanWorktree === true) {
+        if (wtGitDir === null) {
+          return yield* new WorkspaceBundleError({
+            code: "git_error",
+            message: `Refusing to prune worktree '${worktreePath}' in '${input.repoCwd}' because its git directory could not be resolved to verify clean status.`,
+          });
+        }
+        yield* verifyCleanWorktreeIndex(wtGitDir, input.repoCwd, worktreePath);
       }
       // Directory is already ENOENT on disk; prune the stale Git worktree admin entry and
       // confirm the worktree is no longer registered.

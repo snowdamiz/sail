@@ -4929,4 +4929,285 @@ describe("WorkspaceBundle", () => {
         expect(yield* fs.exists(detachedWt)).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "Round 21 Finding 1: requireCleanWorktree: true catches --assume-unchanged and --skip-worktree tracked file edits hidden from git status",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r21-f1-index-flags-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f1.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "tracked.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const branchName = "feat/r21-f1-index-flags";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "tracked.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* bundleService.exportWorkspaceBundle({
+          transferId: "xfer-r21-f1",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+        const imported = yield* bundleService.importWorkspaceBundle({
+          transferId: "xfer-r21-f1",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+
+        const trackedFile = path.join(imported.worktreePath, "tracked.txt");
+
+        // Subcase A: --assume-unchanged hides tracked file edit from `git status --porcelain`.
+        yield* git(imported.worktreePath, ["update-index", "--assume-unchanged", "tracked.txt"]);
+        yield* fs.writeFileString(trackedFile, "hidden assume-unchanged edit\n");
+        expect(
+          yield* git(imported.worktreePath, [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+          ]),
+        ).toBe("");
+
+        const assumeUnchangedRes = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(assumeUnchangedRes)).toBe(true);
+        if (Result.isFailure(assumeUnchangedRes)) {
+          expect(assumeUnchangedRes.failure.code).toBe("git_error");
+        }
+        expect(yield* fs.exists(imported.worktreePath)).toBe(true);
+        expect(yield* fs.readFileString(trackedFile)).toBe("hidden assume-unchanged edit\n");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+
+        // Subcase B: --skip-worktree also hides tracked file edit from `git status --porcelain`.
+        yield* git(imported.worktreePath, ["update-index", "--no-assume-unchanged", "tracked.txt"]);
+        yield* git(imported.worktreePath, ["update-index", "--skip-worktree", "tracked.txt"]);
+        yield* fs.writeFileString(trackedFile, "hidden skip-worktree edit\n");
+        expect(
+          yield* git(imported.worktreePath, [
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored=matching",
+          ]),
+        ).toBe("");
+
+        const skipWorktreeRes = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(skipWorktreeRes)).toBe(true);
+        if (Result.isFailure(skipWorktreeRes)) {
+          expect(skipWorktreeRes.failure.code).toBe("git_error");
+        }
+        expect(yield* fs.exists(imported.worktreePath)).toBe(true);
+        expect(yield* fs.readFileString(trackedFile)).toBe("hidden skip-worktree edit\n");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+
+        // Clearing the flag and restoring the tracked file allows clean removal to succeed.
+        yield* git(imported.worktreePath, ["update-index", "--no-skip-worktree", "tracked.txt"]);
+        yield* git(imported.worktreePath, ["checkout", "--", "tracked.txt"]);
+        yield* bundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: imported.gitCommonDir,
+          expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+          worktreePath: imported.worktreePath,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
+          requireCleanWorktree: true,
+        });
+        expect(yield* fs.exists(imported.worktreePath)).toBe(false);
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "Round 21 Finding 4: requireCleanWorktree: true refuses to prune a moved/absent worktree when <wtGitDir>/index holds staged changes or assume-unchanged flags",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r21-f4-absent-staged-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f4.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const branchName = "feat/r21-f4-absent-staged";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* bundleService.exportWorkspaceBundle({
+          transferId: "xfer-r21-f4",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+        const imported = yield* bundleService.importWorkspaceBundle({
+          transferId: "xfer-r21-f4",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+
+        const wtGitDir = (yield* git(imported.worktreePath, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-dir",
+        ])).trim();
+        const wtIndexPath = path.join(wtGitDir, "index");
+
+        // Stage one version of file.txt, overwrite the working copy with another, then rename
+        // the worktree directory outside Git so the old path is absent (prunable).
+        const worktreeFile = path.join(imported.worktreePath, "file.txt");
+        yield* fs.writeFileString(worktreeFile, "staged-version\n");
+        yield* git(imported.worktreePath, ["add", "file.txt"]);
+        yield* fs.writeFileString(worktreeFile, "working-copy-version\n");
+
+        const movedPath = `${imported.worktreePath}-moved`;
+        yield* fs.rename(imported.worktreePath, movedPath);
+        expect(yield* fs.exists(imported.worktreePath)).toBe(false);
+        expect(yield* fs.exists(movedPath)).toBe(true);
+
+        // Calling removeWorktree on the absent old path with requireCleanWorktree: true MUST
+        // FAIL CLOSED and preserve <wtGitDir>/index (with the staged diff), movedPath, and branch!
+        const removeStagedAbsentRes = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(removeStagedAbsentRes)).toBe(true);
+        if (Result.isFailure(removeStagedAbsentRes)) {
+          expect(removeStagedAbsentRes.failure.code).toBe("git_error");
+        }
+
+        // Verify <wtGitDir>/index still exists and still holds the staged diff against HEAD!
+        expect(yield* fs.exists(wtIndexPath)).toBe(true);
+        const stagedDiffAfter = yield* vcsProcess.run({
+          operation: "WorkspaceBundle.test.verifyAbsentStagedDiff",
+          command: "git",
+          args: ["--git-dir", wtGitDir, "diff-index", "--cached", "HEAD", "--"],
+          cwd: wtGitDir,
+          env: { ...GIT_TEST_ENV, GIT_INDEX_FILE: wtIndexPath },
+          timeoutMs: 15_000,
+        });
+        expect(stagedDiffAfter.stdout).toContain("file.txt");
+        expect(
+          yield* bundleService.findRegisteredWorktree(dstRepo, imported.worktreePath),
+        ).not.toBeNull();
+        expect(yield* fs.exists(movedPath)).toBe(true);
+        expect(yield* fs.readFileString(path.join(movedPath, "file.txt"))).toBe(
+          "working-copy-version\n",
+        );
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+
+        // Subcase B: Even with a clean staged diff, an absent worktree whose index marks a file
+        // --assume-unchanged must also fail closed and preserve <wtGitDir>/index.
+        yield* fs.rename(movedPath, imported.worktreePath);
+        yield* git(imported.worktreePath, ["reset", "HEAD", "--", "file.txt"]);
+        yield* git(imported.worktreePath, ["update-index", "--assume-unchanged", "file.txt"]);
+        yield* fs.rename(imported.worktreePath, movedPath);
+
+        const removeFlaggedAbsentRes = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(removeFlaggedAbsentRes)).toBe(true);
+        if (Result.isFailure(removeFlaggedAbsentRes)) {
+          expect(removeFlaggedAbsentRes.failure.code).toBe("git_error");
+        }
+        expect(yield* fs.exists(wtIndexPath)).toBe(true);
+        expect(
+          yield* bundleService.findRegisteredWorktree(dstRepo, imported.worktreePath),
+        ).not.toBeNull();
+
+        // Once the index is clean and unflagged, pruning the moved worktree succeeds while
+        // preserving movedPath and the branch.
+        yield* fs.rename(movedPath, imported.worktreePath);
+        yield* git(imported.worktreePath, ["update-index", "--no-assume-unchanged", "file.txt"]);
+        yield* fs.rename(imported.worktreePath, movedPath);
+        yield* bundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: imported.gitCommonDir,
+          expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+          worktreePath: imported.worktreePath,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
+          requireCleanWorktree: true,
+        });
+        expect(
+          yield* bundleService.findRegisteredWorktree(dstRepo, imported.worktreePath),
+        ).toBeNull();
+        expect(yield* fs.exists(movedPath)).toBe(true);
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

@@ -10486,4 +10486,100 @@ describe("SessionTransferEndpointService", () => {
         }
       }),
   );
+
+  it.effect(
+    "Round 21 Finding 1: destination abort with persisted worktreeCreated: false catches --assume-unchanged tracked file edit and fails closed",
+    () =>
+      Effect.gen(function* () {
+        const tmpRoot = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3-xfer-r21-f1-assume-unchanged-"),
+        );
+        try {
+          const dstRepo = NodePath.join(tmpRoot, "dst-repo");
+          const sharedBaseDir = NodePath.join(tmpRoot, "state-base");
+          initGitRepo(dstRepo);
+          const headSha = git(dstRepo, ["rev-parse", "HEAD"]);
+
+          const dstProjectId = ProjectId.make("proj-r21-f1-dst");
+          const expectedBranch = "feat/r21-f1-assume-unchanged";
+          const transferId = SessionTransferId.make("xfer-r21-f1-assume-unchanged");
+          const allocatedWt = NodePath.join(tmpRoot, "r21-f1-wt");
+
+          git(dstRepo, ["worktree", "add", "-b", expectedBranch, allocatedWt, headSha]);
+          const trackedFile = NodePath.join(allocatedWt, "README.md");
+          git(allocatedWt, ["update-index", "--assume-unchanged", "README.md"]);
+          NodeFS.writeFileSync(trackedFile, "edited under assume-unchanged\n");
+          expect(
+            git(allocatedWt, [
+              "status",
+              "--porcelain",
+              "--untracked-files=all",
+              "--ignored=matching",
+            ]),
+          ).toBe("");
+
+          const layer = makeEndpointTestLayer({
+            environmentId: "env-r21-f1",
+            environmentLabel: "R21 F1 Env",
+            sharedBaseDir,
+            projects: [{ id: dstProjectId, title: "dst", workspaceRoot: dstRepo }],
+            providers: [{ instanceId: ProviderInstanceId.make("codex"), driver: "codex" }],
+            recorder: { dispatches: [], forceStops: [], detachedSessions: [], sentMessages: [] },
+          });
+
+          yield* Effect.gen(function* () {
+            const svc = yield* SessionTransferEndpointService.SessionTransferEndpointService;
+            const config = yield* ServerConfig.ServerConfig;
+            const path = yield* Path.Path;
+
+            const ownershipPath = resolveWorktreeOwnershipPath(config.stateDir, transferId, path)!;
+            NodeFS.mkdirSync(NodePath.dirname(ownershipPath), { recursive: true });
+            NodeFS.writeFileSync(
+              ownershipPath,
+              JSON.stringify({
+                schemaVersion: 1,
+                transferId,
+                destinationProjectId: dstProjectId,
+                projectWorkspaceRoot: dstRepo,
+                repoRoot: dstRepo,
+                gitCommonDir: NodeFS.realpathSync(NodePath.join(dstRepo, ".git")),
+                gitCommonDirIdentity: readGitCommonDirIdentitySync(dstRepo),
+                destinationThreadId: ThreadId.make("thread-r21-f1-dst"),
+                worktreePath: allocatedWt,
+                branch: expectedBranch,
+                baseCommitSha: headSha,
+                branchHeadSha: null,
+                allowedBranchHeadShas: [headSha],
+                createdBranch: true,
+                worktreeCreated: false,
+                importCompleted: false,
+              }),
+            );
+
+            const abortRes = yield* Effect.result(
+              svc.abort({
+                transferId,
+                role: "destination",
+              }),
+            );
+            expect(Result.isFailure(abortRes)).toBe(true);
+            if (Result.isFailure(abortRes)) {
+              expect(abortRes.failure.code).toBe("workspace_error");
+            }
+            expect(NodeFS.existsSync(allocatedWt)).toBe(true);
+            expect(NodeFS.readFileSync(trackedFile, "utf8")).toBe(
+              "edited under assume-unchanged\n",
+            );
+            expect(git(dstRepo, ["rev-parse", `refs/heads/${expectedBranch}`])).toBe(headSha);
+            expect(NodeFS.existsSync(ownershipPath)).toBe(true);
+            const ownershipAfter = JSON.parse(NodeFS.readFileSync(ownershipPath, "utf8")) as {
+              readonly worktreeCreated: boolean;
+            };
+            expect(ownershipAfter.worktreeCreated).toBe(false);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+  );
 });
