@@ -36,14 +36,14 @@ pub enum Setup {
     InstallT3,
 }
 
-pub async fn check_setup(boat: &Boat) -> (Setup, Option<T3Desktop>) {
+pub async fn check_setup(boat: &Boat, locate_desktop: impl FnOnce() -> Option<T3Desktop>) -> (Setup, Option<T3Desktop>) {
     if !boat.is_available() {
         return (Setup::SignInBoat, None);
     }
     if !boat.account().await.is_ok_and(|a| a.signed_in) {
         return (Setup::SignInBoat, None);
     }
-    let Some(t3) = T3Desktop::locate() else { return (Setup::InstallT3, None) };
+    let Some(t3) = locate_desktop() else { return (Setup::InstallT3, None) };
     (Setup::Ready, Some(t3))
 }
 

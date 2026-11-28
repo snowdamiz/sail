@@ -26,7 +26,8 @@ type FileSlot =
   | { readonly kind: "download" };
 
 /** The FAKE_ variables the relay takes from a caller. */
-const CALLER_ENV = /^(FAKE_AUTH_[A-Z_]+|FAKE_BOAT_PLAN|FAKE_BOAT_HOST_SCHEME)$/;
+const CALLER_ENV =
+  /^(FAKE_AUTH_[A-Z_]+|FAKE_BOAT_(PLAN|HOST_SCHEME|VERSION|UPDATE_TO|UPDATE_UNSUPPORTED|UPDATE_ERROR))$/;
 const REMOTE_PATH = /^bx-[0-9a-f]{12}:./;
 
 function fail(code: string, error: string): never {

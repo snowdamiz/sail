@@ -1967,6 +1967,46 @@ it("shows Boat CLI status in settings and triggers manual updates", async () => 
     .toBeVisible();
 });
 
+it("shows disabled automatic Boat CLI updates without disabling manual updates", async () => {
+  setup({
+    state: uiState({
+      boatCli: {
+        version: "1.0.110",
+        management: "managed",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+        autoUpdate: false,
+      },
+    }),
+  });
+  await using screen = await mount();
+  await userEvent.click(screen.getByRole("button", { name: "Boat settings" }));
+  await expect.element(screen.getByText("Automatic updates are off.")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Update now" })).toBeEnabled();
+});
+
+it("diagnoses an invalid Boat CLI override during setup", async () => {
+  setup({
+    state: uiState({
+      setup: "signInBoat",
+      boatCli: {
+        version: null,
+        management: "invalidOverride",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+        autoUpdate: false,
+      },
+    }),
+  });
+  await using screen = await mount();
+  await expect
+    .element(screen.getByText("SAIL_BOAT_BIN does not point to an executable Boat CLI."))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Done it already? Check again" }))
+    .toBeEnabled();
+});
+
 it("gates Boat CLI update button by maintain scope, hides it for non-updatable modes, and tolerates missing boatCli", async () => {
   setup({
     state: uiState({

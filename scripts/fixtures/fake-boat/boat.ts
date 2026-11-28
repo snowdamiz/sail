@@ -1573,7 +1573,6 @@ async function main(argv: ReadonlyArray<string>): Promise<{ code: number; mutati
   }
 }
 
-/** What `Boat::locate` (`native/sail-boat/src/boat.rs`) runs before any `boat` on PATH. */
 function installedBoat(): string | undefined {
   const home = process.env.HOME || NodeOS.userInfo().homedir;
   const path = NodePath.join(home, ".ascii", "bin", "boat");
@@ -1610,7 +1609,7 @@ if (internal) {
   const installed = result.code === 0 ? installedBoat() : undefined;
   if (installed) {
     console.error(
-      `fake boat: warning: Sail Boat runs ${installed} before any boat on PATH, so it would use the real Boat CLI instead of this fake`,
+      `fake boat: warning: Sail Boat may prefer ${installed} to the fake on PATH; pin the fake with SAIL_BOAT_BIN and BOAT_NO_UPDATE=1`,
     );
   }
   process.exitCode = result.code;

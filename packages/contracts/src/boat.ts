@@ -45,7 +45,7 @@ export type BoatCommand = typeof BoatCommand.Type;
 
 /**
  * Machine commands start, stop, and bill Boat sandboxes. `setup_action` installs the Boat CLI
- * with its own installer and `add_mcp` edits the agent CLIs' configs on this server's computer.
+ * into Sail's managed installation and `add_mcp` edits the agent CLIs' configs on this server's computer.
  */
 export const BOAT_COMMAND_SCOPES = {
   get_state: AuthOrchestrationReadScope,

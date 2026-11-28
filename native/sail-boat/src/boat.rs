@@ -1,10 +1,13 @@
-//! Thin wrapper over the user's own Boat CLI. Uses its existing login; never stores Boat credentials.
+//! Boat CLI commands and managed installation. Uses Boat's existing login.
 
 mod manager;
+mod release;
+mod store;
 
 pub use manager::{
-    BoatCliManagement, BoatCliStatus, BoatCliUpdateState, BoatForward, UpdateError, UpdateOutcome,
+    BoatCliManagement, BoatCliStatus, BoatCliUpdateState, UpdateError, UpdateOutcome,
 };
+pub use store::BoatForward;
 
 use crate::process::command;
 use anyhow::{anyhow, bail, Context, Result};
@@ -105,19 +108,13 @@ impl Boat {
         download_base_url: String,
         on_change: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let discovery = manager::DiscoveryConfig {
+        let discovery = store::DiscoveryConfig {
             override_bin,
             ascii_bin,
             path_bin,
             download_base_url,
-            platform: None,
         };
-        let clock = Arc::new(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0)
-        });
+        let clock = Arc::new(store::now_ms);
         Self { manager: manager::Manager::new_for_test(data_dir, discovery, clock, on_change) }
     }
 
@@ -145,41 +142,24 @@ impl Boat {
         self.manager.run_maintenance(interval, shutdown).await
     }
 
+    pub async fn refresh_discovery(&self) {
+        self.manager.refresh_discovery().await;
+        self.manager.probe_initial_version().await;
+    }
+
+    pub async fn shutdown(&self) {
+        self.manager.shutdown().await;
+    }
+
     /// Runs the CLI; returns whether it succeeded, stdout and stderr.
     async fn output(&self, args: &[&str], timeout: Duration) -> Result<(bool, String, String)> {
         // Only the subcommand goes into errors: arguments can hold scripts.
         let sub = args.first().copied().unwrap_or_default();
         let lease = self.manager.acquire_lease()?;
-        let deadline = tokio::time::Instant::now() + timeout;
-        let busy_deadline = std::cmp::min(
-            deadline,
-            tokio::time::Instant::now() + manager::SPAWN_BUSY_RETRY_CAP,
-        );
-        let out = loop {
-            let mut cmd = command(lease.path());
-            // `--json` first: anything after `--` belongs to the remote command, and a nested
-            // subcommand (`snapshot rm`) is only read as one with no option before it.
-            cmd.arg("--json")
-                .args(args)
-                .env("BOAT_NO_UPDATE", "1")
-                .kill_on_drop(true);
-            match tokio::time::timeout_at(deadline, cmd.output()).await {
-                Ok(Ok(out)) => break out,
-                Ok(Err(err))
-                    if manager::is_spawn_busy(&err)
-                        && tokio::time::Instant::now() < busy_deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Ok(Err(err)) => return Err(err).with_context(|| format!("running boat {sub}")),
-                Err(_) => return Err(anyhow!("boat {sub} timed out")),
-            }
-        };
-        Ok((
-            out.status.success(),
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ))
+        let mut cmd = command(lease.path());
+        // `--json` first: anything after `--` belongs to the remote command.
+        cmd.arg("--json").args(args).env("BOAT_NO_UPDATE", "1").kill_on_drop(true);
+        release::output_with_timeout(&mut cmd, timeout, &format!("boat {sub}")).await
     }
 
     /// Free-trial accounts refuse `--no-auto-stop`; they get Boat's longest trial lifetime instead.
@@ -402,26 +382,14 @@ impl Boat {
         }
         let lease = self.manager.acquire_lease()?;
         let p = port.to_string();
-        let busy_deadline = tokio::time::Instant::now() + manager::SPAWN_BUSY_RETRY_CAP;
-        let mut child = loop {
-            match command(lease.path())
-                .args(["forward", id, "--remote", &p, "--local", &p])
-                .env("BOAT_NO_UPDATE", "1")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .spawn()
-            {
-                Ok(child) => break child,
-                Err(err)
-                    if manager::is_spawn_busy(&err)
-                        && tokio::time::Instant::now() < busy_deadline =>
-                {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-                Err(err) => return Err(err).context("running boat forward"),
-            }
-        };
+        let mut cmd = command(lease.path());
+        cmd.args(["forward", id, "--remote", &p, "--local", &p])
+            .env("BOAT_NO_UPDATE", "1")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut child = release::spawn_with_busy_retry(&mut cmd, tokio::time::Instant::now() + release::SPAWN_BUSY_RETRY_CAP)
+            .await.context("running boat forward")?;
         for _ in 0..100 {
             if let Some(status) = child.try_wait()? {
                 bail!("boat forward exited ({status}); is port {port} free on this computer?");

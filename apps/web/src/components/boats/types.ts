@@ -84,6 +84,7 @@ export interface BoatCliStatus {
   readonly management: BoatCliManagement;
   readonly update: BoatCliUpdateState;
   readonly lastCheckedAt: number | null;
+  readonly autoUpdate?: boolean;
 }
 
 export type BoatCliUpdateResult =
