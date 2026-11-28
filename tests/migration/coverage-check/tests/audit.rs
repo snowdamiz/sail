@@ -692,15 +692,45 @@ fn rejects_relabeling_witnessed_display_as_a_streaming_turn() {
 }
 
 #[test]
-fn uses_generic_visual_checks_for_non_linux_display_references() {
+fn rejects_streaming_relabel_with_invented_ids_and_reformatted_states() {
+    let mut fixture = Fixture::visual("chat-display", "compact", "served-chromium-linux");
+    for run in 0..2 {
+        fixture.edit_process_json(run, "state-receipt", |_| {});
+        let state_digest = fixture.catalog["observations"][0]["runs"][run]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|artifact| artifact["kind"] == "state-receipt")
+            .unwrap()["sha256"]
+            .clone();
+        fixture.edit_process_json(run, "capture-receipt", |capture| {
+            capture["captureRunId"] = json!(format!("invented-streaming-capture-{run}"));
+            capture["stateReceiptSha256"] = state_digest;
+        });
+    }
+    fixture.relabel_visual_case("chat-turn", "streaming");
+    fixture
+        .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
+}
+
+#[test]
+fn rejects_a_rehashed_archived_visual_state() {
+    let mut fixture = Fixture::new();
+    for run in 0..2 {
+        fixture.edit_process_json(run, "state-receipt", |state| {
+            state["fabricated"] = json!(true);
+        });
+    }
+    fixture
+        .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
+}
+
+#[test]
+fn requires_archived_proof_for_non_linux_display_references() {
     let mut fixture = Fixture::visual("chat-turn", "settled", "electron-macos-arm64");
     fixture.relabel_visual_case("chat-display", "dark");
-    let output = fixture.run();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    fixture
+        .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
 
     let state = fixture
         .repo
@@ -1105,17 +1135,11 @@ fn rejects_connection_edits_that_disagree_with_the_capture_origin() {
 }
 
 #[test]
-fn allows_a_hosted_mac_browser_to_use_a_linux_backend_package() {
+fn hosted_mac_reference_reaches_capture_proof_with_a_linux_backend_package() {
     let fixture =
         reference_with_linux_archive("hosted-chromium-macos", "hosted HTTPS fixture", "remote");
-    let report = fixture.run();
-    assert!(
-        report.status.success(),
-        "{}",
-        String::from_utf8_lossy(&report.stderr)
-    );
-    let body: Value = serde_json::from_slice(&report.stdout).unwrap();
-    assert_eq!(body["verifiedVisualReferenceObservations"], 1);
+    fixture
+        .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
 }
 
 #[test]

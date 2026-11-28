@@ -8,6 +8,8 @@ use super::{Capture, Evidence, one_artifact, read_json};
 use crate::catalog::{Cell, Observation, Run};
 
 const WITNESSES: &str = include_str!("../../../incumbent/runtime/linux-capture-witnesses.json");
+const ARCHIVED_PAIRS: &str =
+    include_str!("../../../incumbent/runtime/archived-visual-witnesses.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +17,39 @@ struct Witness {
     platform_id: String,
     state_sha256: String,
     case_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct ArchivedPair {
+    cell: Cell,
+    first: ArchivedRun,
+    repeat: ArchivedRun,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ArchivedRun {
+    capture_receipt_sha256: String,
+    state_receipt_sha256: String,
+}
+
+pub(super) fn verify_archived_pair(cell: &Cell, first: &Run, repeat: &Run) -> Result<()> {
+    let pairs: Vec<ArchivedPair> = serde_json::from_str(ARCHIVED_PAIRS)?;
+    let first_capture = one_artifact(&first.artifacts, "capture-receipt")?;
+    let first_state = one_artifact(&first.artifacts, "state-receipt")?;
+    let repeat_capture = one_artifact(&repeat.artifacts, "capture-receipt")?;
+    let repeat_state = one_artifact(&repeat.artifacts, "state-receipt")?;
+    ensure!(
+        pairs.iter().any(|pair| {
+            pair.cell == *cell
+                && pair.first.capture_receipt_sha256 == first_capture.sha256
+                && pair.first.state_receipt_sha256 == first_state.sha256
+                && pair.repeat.capture_receipt_sha256 == repeat_capture.sha256
+                && pair.repeat.state_receipt_sha256 == repeat_state.sha256
+        }),
+        "passing visual reference lacks runtime verification or a pinned archived pair"
+    );
+    Ok(())
 }
 
 pub(super) fn verify_known_scope(capture: &Capture, cell: &Cell, run: &Run) -> Result<()> {

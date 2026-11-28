@@ -13,6 +13,8 @@ cargo test --locked --manifest-path tests/migration/coverage-check/Cargo.toml
 
 The audit checks the release and source references, observation keys, and artifact SHA-256 values. For each passing incumbent visual reference, the capture receipts identify the coverage cell, configuration, origin, and installed package. Packaged and same-host served references must use a published installer for their target OS and architecture. The comparator output identifies the two capture receipts and the diff by SHA-256. The audit checks those links and verifies that the profiles, screenshot hashes, and ordered traces agree. Pass `-- --list-missing` to include every unobserved case, platform, state, and entrypoint in the JSON report. Add a catalog path after `--` to audit a scratch copy with its artifacts beside it.
 
+Passing visual references also need a case-specific runtime verifier or an exact match to the capture and state receipts in the [archived reference ledger](incumbent/runtime/archived-visual-witnesses.json). The ledger records both runs and their coverage cell.
+
 The report counts catalog observations at the case, platform, state, and entrypoint level. It lists supplemental receipts and unresolved applicability separately. Use the capture comparator below to check physical dimensions and decoded pixels. Live actions, configuration coverage, and performance retain their own qualification checks. An incomplete catalog can pass this audit when its recorded evidence is consistent.
 
 ## Record a visual and behavior capture

@@ -1,0 +1,146 @@
+[
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "served-chromium-macos",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "d0630b9594aefbf2b358b8cf0399b2b5c8f31fbd16c1b08a6c6929d5cdf14857",
+      "stateReceiptSha256": "ce2873c7365465d0a082cf08ea9101638f5766685d5a26d97ba871e7a3b4c9a4"
+    },
+    "repeat": {
+      "captureReceiptSha256": "b56e17542d224745df5d2ed511f6a63ad9b58221c98bda00dc52033920a4ae6c",
+      "stateReceiptSha256": "ce2873c7365465d0a082cf08ea9101638f5766685d5a26d97ba871e7a3b4c9a4"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "electron-macos-arm64",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "58313e949a4b3856495181c9e3f9eb1e8ff9aef7ff1cc9159660dd9482257ee5",
+      "stateReceiptSha256": "1cdcdd28ed509abfbf97cf62d756c997acd6d33e970e4266013f092d6a2c24cb"
+    },
+    "repeat": {
+      "captureReceiptSha256": "c10dbce528c7f8b93ec839b1af91b200e948b249453f93739bba52e3f1b9a8a5",
+      "stateReceiptSha256": "1cdcdd28ed509abfbf97cf62d756c997acd6d33e970e4266013f092d6a2c24cb"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "served-firefox-macos",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "8f99b43331d5c43dd28a4807d8f8fe5e1932ab1c660ef50608d58f0054e2a84d",
+      "stateReceiptSha256": "e0f1abb63342cacb118e2d9ddbe26c90cb8697763dc47f388e7ec9962a8e7336"
+    },
+    "repeat": {
+      "captureReceiptSha256": "4fdacf5b950006ad572e639c7a4ca40fa2da96e699ac30474a0fc3deafd2a63d",
+      "stateReceiptSha256": "e0f1abb63342cacb118e2d9ddbe26c90cb8697763dc47f388e7ec9962a8e7336"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "served-firefox-linux",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "a9b0ca5231fedb4e120be974db9b9ee829f19c6bba3c09f50c56b85572132f47",
+      "stateReceiptSha256": "da52274597f23bc4c3879ca275e493941ce006167856d8882068a01aeebe86aa"
+    },
+    "repeat": {
+      "captureReceiptSha256": "38b8e800a2b53ea3efdfd77c41193ed9bd8462c3f87a856c8c5f70c54b8b1b46",
+      "stateReceiptSha256": "da52274597f23bc4c3879ca275e493941ce006167856d8882068a01aeebe86aa"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "served-chromium-linux",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "73897ea4ea162ec710a2225986f5c4c92f2e759a607c616e786fd1a64f88003b",
+      "stateReceiptSha256": "f5cf233821e23fac0f460b9ec5c87ff1801b83311db3fe960e4cee7a6c2edbb6"
+    },
+    "repeat": {
+      "captureReceiptSha256": "f0a50a3c4c8640fefb48ec8b7e02076c304cdda9597e19804a3170ad1fc9609e",
+      "stateReceiptSha256": "63019b675bfcac8f61a378e0ea3e5b840817682a50bb54b09d483390dc9d82f9"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "electron-linux-arm64",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "5f8b455f95aedcb2fcede3a6b27b30150b0623569deca021f7791fbb3a8c1e82",
+      "stateReceiptSha256": "43944f1dac15736f28318eec3ef3ca535151b2c746eb7fcae524abc020699ec0"
+    },
+    "repeat": {
+      "captureReceiptSha256": "6d980a3e410fdcaf1a08a2fdf507c50dddd4a6a85a4231c923143e03d5a87ab6",
+      "stateReceiptSha256": "d5e9997a1d3aecbec01f9d272792e8a1b51d7fadcf8e53a37c0b789209878cb5"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "local-pair",
+      "platformId": "electron-linux-arm64",
+      "state": "bundled-server-paired",
+      "entrypoint": "desktop-activation"
+    },
+    "first": {
+      "captureReceiptSha256": "09fbb1619beab44416bf02adbc08a4087d740db2daba90c32a75368dcbaa4402",
+      "stateReceiptSha256": "43944f1dac15736f28318eec3ef3ca535151b2c746eb7fcae524abc020699ec0"
+    },
+    "repeat": {
+      "captureReceiptSha256": "14ea17a11e986255bf447665c8cb07c94a97c145206cc8ae094a00266721090f",
+      "stateReceiptSha256": "d5e9997a1d3aecbec01f9d272792e8a1b51d7fadcf8e53a37c0b789209878cb5"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "chat-turn",
+      "platformId": "electron-linux-x64",
+      "state": "settled",
+      "entrypoint": "chat"
+    },
+    "first": {
+      "captureReceiptSha256": "02bb3ee1ffd1bacb20c82135782f7e2babcaca1114e009df75cec430dd4cb22b",
+      "stateReceiptSha256": "5015f9486ef6de5177cb81b79045daaba9c09acdc317b1137805ad3a84f44fc7"
+    },
+    "repeat": {
+      "captureReceiptSha256": "cb34b104d8eebacf51a7ea31a116eecd351f282a5c87d8d9fd0b565349388902",
+      "stateReceiptSha256": "be841b7061e57a52a9f37d38ff5d65d9586fe2e0ef0a3d5e41b9953355cf6409"
+    }
+  },
+  {
+    "cell": {
+      "caseId": "local-pair",
+      "platformId": "electron-linux-x64",
+      "state": "bundled-server-paired",
+      "entrypoint": "desktop-activation"
+    },
+    "first": {
+      "captureReceiptSha256": "1111443dfeb659baa7f998d05e270742d049463b66df9322c1ecd1b77c1f221b",
+      "stateReceiptSha256": "5015f9486ef6de5177cb81b79045daaba9c09acdc317b1137805ad3a84f44fc7"
+    },
+    "repeat": {
+      "captureReceiptSha256": "cc2a3229d832469dcfdd157490ef51e671970b70187dccb644adc9a4f2cea5d9",
+      "stateReceiptSha256": "be841b7061e57a52a9f37d38ff5d65d9586fe2e0ef0a3d5e41b9953355cf6409"
+    }
+  }
+]

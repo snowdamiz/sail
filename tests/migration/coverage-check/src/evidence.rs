@@ -177,10 +177,39 @@ fn one_artifact<'a>(artifacts: &'a [Artifact], kind: &str) -> Result<&'a Artifac
     Ok(first)
 }
 
+#[derive(Clone, Copy)]
+enum ReferenceVerifier {
+    DesktopDisplay,
+    ChromiumDisplay,
+    Navigation,
+    ChromiumChat,
+    Archived,
+}
+
+impl ReferenceVerifier {
+    fn for_cell(cell: &Cell) -> Self {
+        match (cell.platform_id.as_str(), cell.case_id.as_str()) {
+            ("electron-linux-arm64" | "electron-linux-x64", "chat-display") => Self::DesktopDisplay,
+            ("served-chromium-linux", "chat-display") => Self::ChromiumDisplay,
+            (
+                "electron-linux-arm64" | "electron-linux-x64" | "served-chromium-linux",
+                "chat-link" | "palette-link",
+            ) => Self::Navigation,
+            (
+                "served-chromium-linux",
+                "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
+                | "version-rejection" | "stop-turn" | "session-revoked",
+            ) => Self::ChromiumChat,
+            _ => Self::Archived,
+        }
+    }
+}
+
 fn load_capture(
     evidence: &Evidence,
     observation: &Observation,
     run: &Run,
+    verifier: ReferenceVerifier,
 ) -> Result<(Capture, PathBuf, PathBuf)> {
     let image = one_artifact(&run.artifacts, "screenshot")?;
     let receipt = one_artifact(&run.artifacts, "capture-receipt")?;
@@ -275,26 +304,20 @@ fn load_capture(
     }
     let image_path = evidence.resolve(&image.path)?;
     capture_witness::verify_known_scope(&capture, &observation.cell, run)?;
-    match (
-        observation.cell.platform_id.as_str(),
-        observation.cell.case_id.as_str(),
-    ) {
-        ("electron-linux-arm64" | "electron-linux-x64", "chat-display") => {
+    match verifier {
+        ReferenceVerifier::DesktopDisplay => {
             display::verify(evidence, observation, run, &capture, &image_path)?;
         }
-        ("served-chromium-linux", "chat-display") => {
+        ReferenceVerifier::ChromiumDisplay => {
             display::verify_chromium(evidence, observation, run, &capture, &image_path)?;
         }
-        (
-            "electron-linux-arm64" | "electron-linux-x64" | "served-chromium-linux",
-            "chat-link" | "palette-link",
-        ) => navigation::verify(evidence, observation, run, &capture, &image_path)?,
-        (
-            "served-chromium-linux",
-            "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
-            | "version-rejection" | "stop-turn" | "session-revoked",
-        ) => chromium_chat::verify(evidence, observation, run, &capture, &image_path)?,
-        _ => {}
+        ReferenceVerifier::Navigation => {
+            navigation::verify(evidence, observation, run, &capture, &image_path)?;
+        }
+        ReferenceVerifier::ChromiumChat => {
+            chromium_chat::verify(evidence, observation, run, &capture, &image_path)?;
+        }
+        ReferenceVerifier::Archived => {}
     }
     Ok((capture, image_path, receipt_path))
 }
@@ -322,9 +345,11 @@ pub fn verify_reference_pair(evidence: &Evidence, observation: &Observation) -> 
             && first.server_implementation == repeat.server_implementation,
         "incumbent runs disagree on their environment, fixture or server implementation"
     );
-    let (first_capture, first_image, first_receipt) = load_capture(evidence, observation, first)?;
+    let verifier = ReferenceVerifier::for_cell(&observation.cell);
+    let (first_capture, first_image, first_receipt) =
+        load_capture(evidence, observation, first, verifier)?;
     let (repeat_capture, repeat_image, repeat_receipt) =
-        load_capture(evidence, observation, repeat)?;
+        load_capture(evidence, observation, repeat, verifier)?;
     ensure!(
         first_image != repeat_image && first_receipt != repeat_receipt,
         "incumbent repeat reuses the first run's capture paths"
@@ -372,6 +397,9 @@ pub fn verify_reference_pair(evidence: &Evidence, observation: &Observation) -> 
         "passing reference has a recorded difference: {}",
         comparison.path.display()
     );
+    if matches!(verifier, ReferenceVerifier::Archived) {
+        capture_witness::verify_archived_pair(&observation.cell, first, repeat)?;
+    }
     Ok(())
 }
 
