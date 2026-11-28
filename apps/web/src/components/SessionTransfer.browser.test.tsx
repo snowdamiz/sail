@@ -10,6 +10,8 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
   WS_METHODS,
+  type ContextMenuItem,
+  type DesktopBridge,
   type SessionTransferCancelInput,
   type SessionTransferPreflightInput,
   type SessionTransferPreflightResult,
@@ -33,6 +35,7 @@ import { connectionAtomRuntime } from "~/connection/runtime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import {
+  clearSessionTransferBoatsCache,
   dispatchSessionTransferMenuAction,
   preflightNeedsDialog,
   resolveSessionTransferMenuContext,
@@ -56,6 +59,7 @@ import { render } from "../../test/render";
 import { openSessionTransferDialog } from "./SessionTransferDialog";
 import { __setSessionTransferCatalogWaitTimeoutForTests } from "./SessionTransferToasts";
 import type { PairFromLinkOutcome } from "./desktop/DesktopWebLinkCoordinator";
+import { toastManager } from "./ui/toast";
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -195,6 +199,29 @@ function registerCatalogEnvironment(
     runtime: connectionAtomRuntime,
     environmentId,
     ...(options?.enabled === undefined ? {} : { enabled: options.enabled }),
+  });
+}
+
+async function warmBoatsCache(
+  threadId: ThreadId,
+  machines: ReadonlyArray<ReturnType<typeof makeMachine>>,
+): Promise<void> {
+  clearSessionTransferBoatsCache();
+  using _boatsInvoke = answerRpc(WS_METHODS.boatsInvoke, () =>
+    Effect.succeed({ data: { machines } }),
+  );
+  resolveSessionTransferMenuContext(
+    { environmentId: ENVIRONMENT_ID, threadId },
+    { revalidate: true },
+  );
+  await vi.waitFor(() => {
+    const resolved = resolveSessionTransferMenuContext({
+      environmentId: ENVIRONMENT_ID,
+      threadId,
+    });
+    expect(resolved?.menuState.boatTargets.map((target) => target.machineId)).toEqual(
+      machines.map((machine) => machine.id),
+    );
   });
 }
 
@@ -509,6 +536,11 @@ it("ignores stale preflight and stale start responses so older targets never tak
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
+  await warmBoatsCache(sourceThread.id, [
+    makeMachine({ id: "machine-skiff", name: "skiff", state: "idle" }),
+    makeMachine({ id: "machine-cutter", name: "cutter", state: "asleep" }),
+  ]);
+
   const threadRef = { environmentId: ENVIRONMENT_ID, threadId: sourceThread.id };
   const context: ResolvedSessionTransferMenuContext = {
     coordinatorId: ENVIRONMENT_ID,
@@ -652,6 +684,10 @@ it("opens confirmation dialog for a sleeping Boat when preflight has ready: true
   );
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await warmBoatsCache(sourceThread.id, [
+    makeMachine({ id: "machine-skiff", name: "skiff", state: "asleep" }),
+  ]);
 
   await dispatchSessionTransferMenuAction({
     action: "move-to-boat:machine-skiff",
@@ -1272,6 +1308,11 @@ it("keeps a newer preflight B alive when an older dialog A start resolves first,
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
+  await warmBoatsCache(sourceThread.id, [
+    makeMachine({ id: "machine-skiff", name: "skiff", state: "asleep" }),
+    makeMachine({ id: "machine-cutter", name: "cutter", state: "asleep" }),
+  ]);
+
   const threadRef = { environmentId: ENVIRONMENT_ID, threadId: sourceThread.id };
   const context: ResolvedSessionTransferMenuContext = {
     coordinatorId: ENVIRONMENT_ID,
@@ -1680,5 +1721,484 @@ it("waits for delayed environment catalog registration after pairing, never yank
     for (const cleanup of cleanups) {
       await cleanup();
     }
+  }
+});
+
+it("updates open Electron menus via desktopBridge.updateContextMenu on cold cache for ChatHeader and Sidebar and dispatches real machineId", async () => {
+  const sourceThread = threadWithHistory("electron-cold", 1);
+  using _environment = installFakeEnvironment([sourceThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  const preflightCalls: SessionTransferPreflightInput[] = [];
+  const getStateGate1 = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  const getStateGate2 = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  let getStateCount = 0;
+
+  using _boatsInvoke = answerRpc(WS_METHODS.boatsInvoke, () => {
+    getStateCount += 1;
+    return Effect.promise(() =>
+      getStateCount === 1 ? getStateGate1.promise : getStateGate2.promise,
+    );
+  });
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.concat(Stream.make({ _tag: "snapshot" as const, transfers: [] }), Stream.never),
+  );
+  using _preflight = answerRpc(
+    WS_METHODS.sessionTransferPreflight,
+    (input: SessionTransferPreflightInput) => {
+      preflightCalls.push(input);
+      return Effect.succeed({
+        ready: true,
+        warnings: ["Confirm Electron transfer."],
+        needsProjectSelection: false,
+        candidateProjects: [],
+        needsCloneDestination: false,
+        needsModelSelection: false,
+        availableModels: [],
+        needsRunningConfirmation: false,
+        unsupportedReason: null,
+      } satisfies SessionTransferPreflightResult);
+    },
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/electron-cold`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await expect.element(page.getByText("Thread electron-cold").first()).toBeVisible();
+
+  const previousBridge = window.desktopBridge;
+  let activeMenuChoice: ReturnType<typeof Promise.withResolvers<string | null>> | null = null;
+  const shownMenus: Array<readonly ContextMenuItem[]> = [];
+  const updatedMenus: Array<readonly ContextMenuItem[]> = [];
+
+  window.desktopBridge = {
+    showContextMenu: vi.fn(async (items: readonly ContextMenuItem[]) => {
+      shownMenus.push(items);
+      activeMenuChoice = Promise.withResolvers<string | null>();
+      return await activeMenuChoice.promise;
+    }),
+    updateContextMenu: vi.fn(async (items: readonly ContextMenuItem[]) => {
+      updatedMenus.push(items);
+    }),
+  } as unknown as DesktopBridge;
+
+  try {
+    // 1. ChatHeader with cold cache on Electron -> initial "Loading Boats…" -> updateContextMenu with real Boat.
+    clearSessionTransferBoatsCache();
+    await userEvent.click(
+      page.getByRole("button", { name: "Thread actions for Thread electron-cold" }),
+    );
+    await vi.waitFor(() => expect(shownMenus).toHaveLength(1));
+    expect(shownMenus[0]!.find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      detail: "Loading Boats\u2026",
+      disabled: true,
+    });
+
+    getStateGate1.resolve({
+      data: {
+        machines: [
+          makeMachine({
+            id: "machine-electron-skiff",
+            environmentId: "env-electron-skiff",
+            name: "Electron Skiff",
+            state: "idle",
+          }),
+        ],
+      },
+    });
+
+    await vi.waitFor(() => expect(updatedMenus).toHaveLength(1));
+    expect(updatedMenus[0]!.find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      disabled: false,
+      children: [
+        {
+          id: "move-to-boat:machine-electron-skiff",
+          label: "Electron Skiff",
+          icon: "ship",
+          detail: "Idle",
+          disabled: false,
+        },
+      ],
+    });
+
+    activeMenuChoice!.resolve("move-to-boat:machine-electron-skiff");
+    await vi.waitFor(() => expect(preflightCalls).toHaveLength(1));
+    expect(preflightCalls[0]).toMatchObject({
+      direction: "local_to_boat",
+      target: {
+        kind: "boat",
+        machineId: "machine-electron-skiff",
+        machineName: "Electron Skiff",
+        environmentId: EnvironmentId.make("env-electron-skiff"),
+      },
+    });
+    await expect
+      .element(page.getByRole("heading", { name: "Move session to Electron Skiff" }))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+
+    // 2. Sidebar with cold cache on Electron -> initial "Loading Boats…" -> updateContextMenu with real Boat.
+    clearSessionTransferBoatsCache();
+    await userEvent.click(page.getByText("Thread electron-cold").first(), { button: "right" });
+    await vi.waitFor(() => expect(shownMenus).toHaveLength(2));
+    expect(shownMenus[1]!.find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      detail: "Loading Boats\u2026",
+      disabled: true,
+    });
+
+    getStateGate2.resolve({
+      data: {
+        machines: [
+          makeMachine({
+            id: "machine-electron-cutter",
+            environmentId: "env-electron-cutter",
+            name: "Electron Cutter",
+            state: "idle",
+          }),
+        ],
+      },
+    });
+
+    await vi.waitFor(() => expect(updatedMenus).toHaveLength(2));
+    expect(updatedMenus[1]!.find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      disabled: false,
+      children: [
+        {
+          id: "move-to-boat:machine-electron-cutter",
+          label: "Electron Cutter",
+          icon: "ship",
+          detail: "Idle",
+          disabled: false,
+        },
+      ],
+    });
+
+    activeMenuChoice!.resolve("move-to-boat:machine-electron-cutter");
+    await vi.waitFor(() => expect(preflightCalls).toHaveLength(2));
+    expect(preflightCalls[1]).toMatchObject({
+      direction: "local_to_boat",
+      target: {
+        kind: "boat",
+        machineId: "machine-electron-cutter",
+        machineName: "Electron Cutter",
+        environmentId: EnvironmentId.make("env-electron-cutter"),
+      },
+    });
+  } finally {
+    if (previousBridge === undefined) {
+      Reflect.deleteProperty(window, "desktopBridge");
+    } else {
+      window.desktopBridge = previousBridge;
+    }
+  }
+});
+
+it("drops Boat B live from an open menu when hasConfiguredBoats flips false and blocks stale local_to_boat dispatches while keeping boat_to_local working", async () => {
+  const sourceThread = threadWithHistory("deleted-boat", 1);
+  using _environment = installFakeEnvironment([sourceThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  const preflightCalls: SessionTransferPreflightInput[] = [];
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.concat(Stream.make({ _tag: "snapshot" as const, transfers: [] }), Stream.never),
+  );
+  using _preflight = answerRpc(
+    WS_METHODS.sessionTransferPreflight,
+    (input: SessionTransferPreflightInput) => {
+      preflightCalls.push(input);
+      return Effect.succeed({
+        ready: true,
+        warnings: ["Confirm transfer."],
+        needsProjectSelection: false,
+        candidateProjects: [],
+        needsCloneDestination: false,
+        needsModelSelection: false,
+        availableModels: [],
+        needsRunningConfirmation: false,
+        unsupportedReason: null,
+      } satisfies SessionTransferPreflightResult);
+    },
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/deleted-boat`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await warmBoatsCache(sourceThread.id, [
+    makeMachine({
+      id: "machine-boat-b",
+      environmentId: "env-boat-b",
+      name: "Boat B",
+      state: "idle",
+    }),
+  ]);
+
+  const staleBoatBContext = resolveSessionTransferMenuContext({
+    environmentId: ENVIRONMENT_ID,
+    threadId: sourceThread.id,
+  });
+  expect(staleBoatBContext?.menuState.boatTargets).toHaveLength(1);
+
+  // Open ChatHeader menu with Boat B visible in submenu (use pending refresh so cache stays Boat B).
+  const pendingRefresh = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  using _pendingBoatsInvoke = answerRpc(WS_METHODS.boatsInvoke, () =>
+    Effect.promise(() => pendingRefresh.promise),
+  );
+
+  await userEvent.click(
+    page.getByRole("button", { name: "Thread actions for Thread deleted-boat" }),
+  );
+  const moveToBoat = page.getByRole("menuitem", { name: "Move to Boat" });
+  await expect.element(moveToBoat).toBeVisible();
+  await userEvent.click(moveToBoat);
+  await expect.element(page.getByRole("menuitem", { name: "Boat B, Idle" })).toBeVisible();
+
+  // Push hasConfiguredBoats: false while the menu is OPEN -> Boat B & Move to Boat vanish immediately!
+  emitServerConfigOverrides({ hasConfiguredBoats: false });
+  await vi.waitFor(() => {
+    expect(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(ENVIRONMENT_ID)?.hasConfiguredBoats,
+    ).toBe(false);
+    expect(page.getByRole("menuitem", { name: /Move to Boat/i }).query()).toBeNull();
+    expect(page.getByRole("menuitem", { name: /Boat B/i }).query()).toBeNull();
+  });
+  await expect.element(page.getByRole("menuitem", { name: "Archive thread" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+
+  // Direct dispatch with stale captured Boat B context while hasConfiguredBoats === false -> ZERO preflights.
+  const threadRef = { environmentId: ENVIRONMENT_ID, threadId: sourceThread.id };
+  await dispatchSessionTransferMenuAction({
+    action: "move-to-boat:machine-boat-b",
+    context: staleBoatBContext,
+    threadRef,
+    threadTitle: sourceThread.title,
+  });
+  expect(preflightCalls).toHaveLength(0);
+
+  // Flip hasConfiguredBoats back to true with only Boat A in live cache -> stale Boat B dispatch STILL sends ZERO preflights.
+  emitServerConfigOverrides({ hasConfiguredBoats: true });
+  await vi.waitFor(() => {
+    expect(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(ENVIRONMENT_ID)?.hasConfiguredBoats,
+    ).toBe(true);
+  });
+  await warmBoatsCache(sourceThread.id, [
+    makeMachine({
+      id: "machine-boat-a",
+      environmentId: "env-boat-a",
+      name: "Boat A",
+      state: "idle",
+    }),
+  ]);
+  await dispatchSessionTransferMenuAction({
+    action: "move-to-boat:machine-boat-b",
+    context: staleBoatBContext,
+    threadRef,
+    threadTitle: sourceThread.title,
+  });
+  expect(preflightCalls).toHaveLength(0);
+
+  // boat_to_local (move-to-local) stays unaffected even when hasConfiguredBoats is false and Boats cache is empty.
+  emitServerConfigOverrides({ hasConfiguredBoats: false });
+  await vi.waitFor(() => {
+    expect(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(ENVIRONMENT_ID)?.hasConfiguredBoats,
+    ).toBe(false);
+  });
+  clearSessionTransferBoatsCache();
+  await dispatchSessionTransferMenuAction({
+    action: "move-to-local",
+    context: {
+      coordinatorId: ENVIRONMENT_ID,
+      menuState: {
+        sourceIsBoat: true,
+        isTransferring: false,
+        canMoveToLocal: true,
+        boatTargets: [],
+      },
+    },
+    threadRef: {
+      environmentId: EnvironmentId.make("env-boat-b"),
+      threadId: ThreadId.make("boat-thread-1"),
+    },
+    threadTitle: "Boat thread",
+  });
+  expect(preflightCalls).toHaveLength(1);
+  expect(preflightCalls[0]).toMatchObject({
+    direction: "boat_to_local",
+    target: { kind: "local", environmentId: ENVIRONMENT_ID },
+  });
+});
+
+it("does not recreate dismissed terminal toasts on route changes after Resume here, Open session, or manual close, while still toasting subsequent retries", async () => {
+  const sourceThread = threadWithHistory("toast-src", 1);
+  const destThread = threadWithHistory("toast-dest", 1);
+  using _environment = installFakeEnvironment([sourceThread, destThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let eventQueue: Queue.Queue<SessionTransferProgressEvent> | null = null;
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<SessionTransferProgressEvent>();
+        eventQueue = queue;
+        yield* Queue.offer(queue, { _tag: "snapshot", transfers: [] });
+        return Stream.fromQueue(queue);
+      }),
+    ),
+  );
+
+  const addToastSpy = vi.spyOn(toastManager, "add");
+  try {
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/toast-src`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await vi.waitFor(() => expect(eventQueue).not.toBeNull());
+
+    const failedId = SessionTransferId.make("transfer-resume-here");
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: failedId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "failed",
+        errorMessage: "Destination disk full.",
+        updatedAt: IsoDateTime.make("2026-03-17T19:30:00.000Z"),
+      }),
+    });
+
+    await expect.element(page.getByText("Failed to move session to skiff")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Resume here" })).toBeVisible();
+    const addCountAfterFail = addToastSpy.mock.calls.length;
+
+    // Navigate to Settings while persistent failure toast is open.
+    await router.navigate({ to: "/settings" });
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"));
+    await expect.element(page.getByRole("button", { name: "Resume here" })).toBeVisible();
+    expect(addToastSpy.mock.calls.length).toBe(addCountAfterFail);
+
+    // Click "Resume here" -> navigates back to source thread and MUST NOT recreate the toast!
+    await userEvent.click(page.getByRole("button", { name: "Resume here" }));
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/toast-src`),
+    );
+    await vi.waitFor(() =>
+      expect(page.getByText("Failed to move session to skiff").query()).toBeNull(),
+    );
+    await new Promise<void>((resolve) => scheduleNextTurn(resolve));
+    expect(addToastSpy.mock.calls.length).toBe(addCountAfterFail);
+    expect(page.getByText("Failed to move session to skiff").query()).toBeNull();
+
+    // Additional route changes still must not recreate the dismissed failure toast.
+    await router.navigate({ to: "/settings" });
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"));
+    await new Promise<void>((resolve) => scheduleNextTurn(resolve));
+    expect(addToastSpy.mock.calls.length).toBe(addCountAfterFail);
+
+    // Subsequent retry (queued -> failed with new timestamp) MUST show fresh progress & failure toasts.
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: failedId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "queued",
+        updatedAt: IsoDateTime.make("2026-03-17T19:31:00.000Z"),
+      }),
+    });
+    await expect.element(page.getByText("Moving session to skiff")).toBeVisible();
+
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: failedId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "failed",
+        errorMessage: "Retry failed.",
+        updatedAt: IsoDateTime.make("2026-03-17T19:31:05.000Z"),
+      }),
+    });
+    await expect.element(page.getByText("Retry failed.")).toBeVisible();
+    const addCountAfterRetry = addToastSpy.mock.calls.length;
+    expect(addCountAfterRetry).toBeGreaterThan(addCountAfterFail);
+
+    // Manual close (onClose) + route change must not recreate the failure toast.
+    const retryToastId = addToastSpy.mock.results.at(-1)?.value as ReturnType<
+      typeof toastManager.add
+    >;
+    toastManager.close(retryToastId);
+    await vi.waitFor(() => expect(page.getByText("Retry failed.").query()).toBeNull());
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: sourceThread.id },
+    });
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/toast-src`),
+    );
+    await new Promise<void>((resolve) => scheduleNextTurn(resolve));
+    expect(addToastSpy.mock.calls.length).toBe(addCountAfterRetry);
+    expect(page.getByText("Retry failed.").query()).toBeNull();
+
+    // Clicking "Open session" on a live completed toast + route change must not recreate it.
+    await router.navigate({ to: "/settings" });
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"));
+
+    const completedId = SessionTransferId.make("transfer-open-session-dismiss");
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: completedId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "completed",
+        completedAt: IsoDateTime.make("2026-03-17T19:32:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-03-17T19:32:00.000Z"),
+      }),
+    });
+    await expect.element(page.getByText("Moved session to skiff")).toBeVisible();
+    const addCountAfterCompleted = addToastSpy.mock.calls.length;
+
+    await userEvent.click(page.getByRole("button", { name: "Open session" }));
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/toast-dest`),
+    );
+    await vi.waitFor(() => expect(page.getByText("Moved session to skiff").query()).toBeNull());
+    await new Promise<void>((resolve) => scheduleNextTurn(resolve));
+    expect(addToastSpy.mock.calls.length).toBe(addCountAfterCompleted);
+    expect(page.getByText("Moved session to skiff").query()).toBeNull();
+  } finally {
+    addToastSpy.mockRestore();
   }
 });

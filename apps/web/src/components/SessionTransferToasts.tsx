@@ -112,6 +112,10 @@ function transferRenderKey(transfer: SessionTransferRecord): string {
   return `${transfer.phase}:${transfer.phaseDetail ?? ""}:${transfer.errorMessage ?? ""}:${transfer.destinationEnvironmentId ?? ""}:${transfer.destinationThreadId ?? ""}`;
 }
 
+function transferTerminalKey(transfer: SessionTransferRecord): string {
+  return `${transfer.phase}:${transfer.completedAt ?? transfer.updatedAt}`;
+}
+
 function waitForEnvironmentCatalogEntry(
   environmentId: EnvironmentId,
   timeoutMs = environmentCatalogWaitTimeoutMs,
@@ -330,6 +334,7 @@ export function SessionTransferToasts() {
   const openTransferredThread = useOpenTransferredThread();
 
   const toastsRef = useRef(new Map<SessionTransferId, TrackedTransferToast>());
+  const handledTerminalKeyByIdRef = useRef(new Map<SessionTransferId, string>());
   const autoNavigatedIdsRef = useRef(new Set<SessionTransferId>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconciles live session transfer records with imperative toastManager toasts and auto-navigation
@@ -341,36 +346,58 @@ export function SessionTransferToasts() {
       seen.add(transfer.transferId);
       const origin = originById.get(transfer.transferId) ?? "snapshot";
       const tracked = toastsRef.current.get(transfer.transferId);
+      const isTerminal = isTerminalSessionTransferPhase(transfer.phase);
+      const terminalKey = isTerminal ? transferTerminalKey(transfer) : null;
 
       // Unseen terminal records from any snapshot (initial mount or later resubscription) are
       // historical state and must not emit toasts or auto-navigate.
-      if (isTerminalSessionTransferPhase(transfer.phase) && origin === "snapshot" && !tracked) {
+      if (isTerminal && origin === "snapshot" && !tracked) {
+        continue;
+      }
+
+      if (!isTerminal) {
+        handledTerminalKeyByIdRef.current.delete(transfer.transferId);
+      } else if (
+        terminalKey !== null &&
+        !tracked &&
+        handledTerminalKeyByIdRef.current.get(transfer.transferId) === terminalKey
+      ) {
         continue;
       }
 
       const key = transferRenderKey(transfer);
       if (tracked && tracked.renderedKey === key) continue;
       const transitionedToTerminal =
-        tracked !== undefined &&
-        !isTerminalSessionTransferPhase(tracked.phase) &&
-        isTerminalSessionTransferPhase(transfer.phase);
+        tracked !== undefined && !isTerminalSessionTransferPhase(tracked.phase) && isTerminal;
       const restartedFromTerminal =
-        tracked !== undefined &&
-        isTerminalSessionTransferPhase(tracked.phase) &&
-        !isTerminalSessionTransferPhase(transfer.phase);
-      if (tracked?.closed && !transitionedToTerminal && !restartedFromTerminal) {
+        tracked !== undefined && isTerminalSessionTransferPhase(tracked.phase) && !isTerminal;
+      const isNewTerminalOutcome =
+        terminalKey !== null &&
+        handledTerminalKeyByIdRef.current.get(transfer.transferId) !== terminalKey;
+      if (
+        tracked?.closed &&
+        !transitionedToTerminal &&
+        !restartedFromTerminal &&
+        !isNewTerminalOutcome
+      ) {
         continue;
       }
 
       const targetLabel = sessionTransferTargetLabel(transfer, m);
       const closeToast = () => {
+        if (terminalKey !== null) {
+          handledTerminalKeyByIdRef.current.set(transfer.transferId, terminalKey);
+        }
         const current = toastsRef.current.get(transfer.transferId);
         if (!current) return;
-        toastManager.close(current.toastId);
         toastsRef.current.delete(transfer.transferId);
+        toastManager.close(current.toastId);
       };
 
       const upsertToast = (options: ReturnType<typeof stackedThreadToast>) => {
+        if (terminalKey !== null) {
+          handledTerminalKeyByIdRef.current.set(transfer.transferId, terminalKey);
+        }
         const rendered = {
           renderedKey: key,
           phase: transfer.phase,
@@ -390,6 +417,9 @@ export function SessionTransferToasts() {
         const toastId = toastManager.add({
           ...options,
           onClose: () => {
+            if (terminalKey !== null) {
+              handledTerminalKeyByIdRef.current.set(transfer.transferId, terminalKey);
+            }
             const current = toastsRef.current.get(transfer.transferId);
             if (current?.toastId === toastId) {
               toastsRef.current.set(transfer.transferId, { ...current, closed: true });
@@ -399,7 +429,7 @@ export function SessionTransferToasts() {
         toastsRef.current.set(transfer.transferId, { toastId, ...rendered });
       };
 
-      if (!isTerminalSessionTransferPhase(transfer.phase)) {
+      if (!isTerminal) {
         upsertToast(
           stackedThreadToast({
             type: "loading",
@@ -548,6 +578,11 @@ export function SessionTransferToasts() {
       if (tracked.phase !== "completed") toastManager.close(tracked.toastId);
       toastsRef.current.delete(transferId);
     }
+    for (const transferId of handledTerminalKeyByIdRef.current.keys()) {
+      if (!seen.has(transferId)) {
+        handledTerminalKeyByIdRef.current.delete(transferId);
+      }
+    }
   }, [
     coordinatorId,
     openTransferredThread,
@@ -563,6 +598,7 @@ export function SessionTransferToasts() {
     () => () => {
       for (const tracked of toastsRef.current.values()) toastManager.close(tracked.toastId);
       toastsRef.current.clear();
+      handledTerminalKeyByIdRef.current.clear();
       clearSessionTransferBoatsCache();
     },
     [],

@@ -181,12 +181,11 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
-import { updateContextMenuFallback } from "../contextMenuFallback";
 import {
   dispatchSessionTransferMenuAction,
   isSessionTransferMenuAction,
   resolveSessionTransferMenuContext,
-  subscribeSessionTransferBoatsCache,
+  subscribeSessionTransferMenuUpdates,
 } from "../lib/sessionTransferMenu";
 import {
   applySidebarThreadDrop,
@@ -2764,17 +2763,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ...baseMenuState,
             sessionTransfer: sessionTransferContext?.menuState ?? null,
           });
-        const unsubscribeBoats = subscribeSessionTransferBoatsCache(() => {
+        const unsubscribeTransferMenu = subscribeSessionTransferMenuUpdates(() => {
           const nextContext = resolveSessionTransferMenuContext(threadRef, { revalidate: false });
           const nextJson = JSON.stringify(nextContext?.menuState ?? null);
           if (nextJson === lastTransferStateJson) return;
           lastTransferStateJson = nextJson;
           sessionTransferContext = nextContext;
-          updateContextMenuFallback(buildMenuItems());
+          void api.contextMenu.update(buildMenuItems());
         });
         const clicked = await settlePromise(() =>
           api.contextMenu.show(buildMenuItems(), position, source),
-        ).finally(unsubscribeBoats);
+        ).finally(unsubscribeTransferMenu);
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           threadActionRequiresOperate(clicked.value) &&

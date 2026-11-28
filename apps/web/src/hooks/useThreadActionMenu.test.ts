@@ -23,12 +23,14 @@ const state = vi.hoisted(() => ({
   effects: [] as string[],
   completed: deferred<void>(),
   sessionTransferContext: null as ResolvedSessionTransferMenuContext | null,
+  transferMenuListeners: new Set<() => void>(),
   show: vi.fn<
     (
       items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
       position: { x: number; y: number },
     ) => Promise<ThreadActionMenuId | null>
   >(),
+  update: vi.fn<(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>) => Promise<void>>(),
   dispatchTransfer:
     vi.fn<
       (input: {
@@ -45,13 +47,21 @@ function recordEffect(action: string) {
   state.completed.resolve();
 }
 
+function emitTransferMenuUpdate() {
+  for (const listener of state.transferMenuListeners) {
+    listener();
+  }
+}
+
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
-vi.mock("../contextMenuFallback", () => ({
-  updateContextMenuFallback: vi.fn(() => false),
-}));
 vi.mock("../lib/sessionTransferMenu", () => ({
   resolveSessionTransferMenuContext: () => state.sessionTransferContext,
-  useSessionTransferBoatsVersion: () => 0,
+  subscribeSessionTransferMenuUpdates: (listener: () => void) => {
+    state.transferMenuListeners.add(listener);
+    return () => {
+      state.transferMenuListeners.delete(listener);
+    };
+  },
   isSessionTransferMenuAction: (action: string) =>
     action === "move-to-local" || action.startsWith("move-to-boat:"),
   dispatchSessionTransferMenuAction: (input: {
@@ -100,7 +110,7 @@ vi.mock("../state/use-atom-command", () => ({
 }));
 vi.mock("../localApi", () => ({
   readLocalApi: () => ({
-    contextMenu: { show: state.show, close: () => {} },
+    contextMenu: { show: state.show, update: state.update, close: () => {} },
     dialogs: {
       confirm: async () => {
         recordEffect("confirm");
@@ -192,7 +202,9 @@ beforeEach(() => {
   state.effects = [];
   state.completed = deferred<void>();
   state.sessionTransferContext = null;
+  state.transferMenuListeners.clear();
   state.show.mockReset().mockResolvedValue(null);
+  state.update.mockReset().mockResolvedValue(undefined);
   state.dispatchTransfer.mockReset().mockImplementation(async (input) => {
     recordEffect(input.action);
     return true;
@@ -273,6 +285,86 @@ describe("thread menu permissions", () => {
       threadRef: target,
       threadTitle: "Thread",
     });
+  });
+
+  it("calls contextMenu.update when Boats resolve or vanish while open and unsubscribes on close", async () => {
+    state.granted.add("secondary");
+    state.sessionTransferContext = {
+      coordinatorId: EnvironmentId.make("primary"),
+      menuState: {
+        sourceIsBoat: false,
+        isTransferring: false,
+        canMoveToLocal: false,
+        boatTargets: [],
+        isLoadingBoats: true,
+      },
+    };
+    const choice = deferred<ThreadActionMenuId | null>();
+    state.show.mockReturnValue(choice.promise);
+
+    createMenu().openMenu(position);
+    expect(state.show).toHaveBeenCalledTimes(1);
+    expect(state.show.mock.calls[0]![0].find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      detail: "Loading Boats\u2026",
+      disabled: true,
+    });
+    expect(state.transferMenuListeners.size).toBe(1);
+
+    // Resolve Boats while open -> pushes updated Boat target via api.contextMenu.update.
+    const resolvedContext: ResolvedSessionTransferMenuContext = {
+      coordinatorId: EnvironmentId.make("primary"),
+      menuState: {
+        sourceIsBoat: false,
+        isTransferring: false,
+        canMoveToLocal: false,
+        boatTargets: [{ machineId: "machine-boat-b", name: "Boat B", state: "idle" }],
+      },
+    };
+    state.sessionTransferContext = resolvedContext;
+    emitTransferMenuUpdate();
+
+    expect(state.update).toHaveBeenCalledTimes(1);
+    expect(state.update.mock.calls[0]![0].find((item) => item.id === "move-session")).toMatchObject(
+      {
+        id: "move-session",
+        label: "Move to Boat",
+        disabled: false,
+        children: [
+          {
+            id: "move-to-boat:machine-boat-b",
+            label: "Boat B",
+            icon: "ship",
+            detail: "Idle",
+            disabled: false,
+          },
+        ],
+      },
+    );
+
+    // Live config drop (hasConfiguredBoats -> false) removes Move to Boat from the open menu.
+    state.sessionTransferContext = null;
+    emitTransferMenuUpdate();
+
+    expect(state.update).toHaveBeenCalledTimes(2);
+    expect(
+      state.update.mock.calls[1]![0].find((item) => item.id === "move-session"),
+    ).toBeUndefined();
+
+    // Restore Boat target and select it -> dispatches with the latest context and cleans up listener.
+    state.sessionTransferContext = resolvedContext;
+    emitTransferMenuUpdate();
+    choice.resolve("move-to-boat:machine-boat-b");
+    await state.completed.promise;
+
+    expect(state.dispatchTransfer).toHaveBeenCalledWith({
+      action: "move-to-boat:machine-boat-b",
+      context: resolvedContext,
+      threadRef: target,
+      threadTitle: "Thread",
+    });
+    expect(state.transferMenuListeners.size).toBe(0);
   });
 
   it("offers only Move to Local for a Boat thread even when another Boat exists", () => {

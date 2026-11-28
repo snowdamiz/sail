@@ -1,4 +1,8 @@
-import { type ConfirmDialogOptions, type ContextMenuItem } from "@t3tools/contracts";
+import {
+  type ConfirmDialogOptions,
+  type ContextMenuItem,
+  type DesktopBridge,
+} from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const showContextMenuFallbackMock =
@@ -8,6 +12,8 @@ const showContextMenuFallbackMock =
       position?: { x: number; y: number },
     ) => Promise<T | null>
   >();
+const updateContextMenuFallbackMock =
+  vi.fn<<T extends string>(items: readonly ContextMenuItem<T>[]) => boolean>();
 const dismissContextMenuMock = vi.fn<() => void>();
 
 const requestConfirmDialogMock =
@@ -15,6 +21,7 @@ const requestConfirmDialogMock =
 
 vi.mock("./contextMenuFallback", () => ({
   showContextMenuFallback: showContextMenuFallbackMock,
+  updateContextMenuFallback: updateContextMenuFallbackMock,
   dismissContextMenu: dismissContextMenuMock,
 }));
 
@@ -70,5 +77,33 @@ describe("LocalApi", () => {
     const { createLocalApi } = await import("./localApi");
 
     await expect(createLocalApi().dialogs.confirm("Delete this thread?")).resolves.toBe(false);
+  });
+
+  it("forwards contextMenu.update to desktopBridge.updateContextMenu when desktopBridge is present", async () => {
+    const updateContextMenu = vi.fn(async () => undefined);
+    testWindow().desktopBridge = {
+      updateContextMenu,
+    } as unknown as DesktopBridge;
+    const { createLocalApi } = await import("./localApi");
+    const items: readonly ContextMenuItem[] = [
+      { id: "move-to-boat:skiff", label: "skiff", icon: "ship" },
+    ];
+
+    await createLocalApi().contextMenu.update(items);
+
+    expect(updateContextMenu).toHaveBeenCalledExactlyOnceWith(items);
+    expect(updateContextMenuFallbackMock).not.toHaveBeenCalled();
+  });
+
+  it("forwards contextMenu.update to updateContextMenuFallback when desktopBridge is absent", async () => {
+    updateContextMenuFallbackMock.mockReturnValue(true);
+    const { createLocalApi } = await import("./localApi");
+    const items: readonly ContextMenuItem[] = [
+      { id: "move-to-boat:skiff", label: "skiff", icon: "ship" },
+    ];
+
+    await createLocalApi().contextMenu.update(items);
+
+    expect(updateContextMenuFallbackMock).toHaveBeenCalledExactlyOnceWith(items);
   });
 });

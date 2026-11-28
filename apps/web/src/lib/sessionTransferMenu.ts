@@ -14,7 +14,6 @@ import {
   type SessionTransferTarget,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
-import { useSyncExternalStore } from "react";
 
 import type { MachineState, MachineView, UiState } from "../components/boats/types";
 import {
@@ -30,7 +29,7 @@ import type {
 } from "../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
-import { appAtomRegistry } from "../rpc/atomRegistry";
+import { appAtomRegistry, subscribeAtomChanges } from "../rpc/atomRegistry";
 import { boatsEnvironment } from "../state/boats";
 import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
@@ -53,32 +52,26 @@ interface BoatsMachinesCacheEntry {
 const boatsMachinesCache = new Map<EnvironmentId, BoatsMachinesCacheEntry>();
 const boatsMachinesListeners = new Set<() => void>();
 let boatsMachinesCacheGeneration = 0;
-let boatsMachinesCacheVersion = 0;
 
 function notifyBoatsMachinesListeners(): void {
-  boatsMachinesCacheVersion += 1;
   for (const listener of boatsMachinesListeners) {
     listener();
   }
 }
 
-export function subscribeSessionTransferBoatsCache(listener: () => void): () => void {
+export function subscribeSessionTransferMenuUpdates(listener: () => void): () => void {
   boatsMachinesListeners.add(listener);
+  const unsubscribeConfigs = subscribeAtomChanges(environmentServerConfigsAtom, (configs) => {
+    const coordinatorId = readSessionTransferCoordinatorId();
+    if (coordinatorId !== null && configs.get(coordinatorId)?.hasConfiguredBoats !== true) {
+      boatsMachinesCache.delete(coordinatorId);
+    }
+    listener();
+  });
   return () => {
     boatsMachinesListeners.delete(listener);
+    unsubscribeConfigs();
   };
-}
-
-function getSessionTransferBoatsCacheVersion(): number {
-  return boatsMachinesCacheVersion;
-}
-
-export function useSessionTransferBoatsVersion(): number {
-  return useSyncExternalStore(
-    subscribeSessionTransferBoatsCache,
-    getSessionTransferBoatsCacheVersion,
-    getSessionTransferBoatsCacheVersion,
-  );
 }
 
 export function clearSessionTransferBoatsCache(): void {
@@ -168,6 +161,14 @@ function ensureBoatsStateWarm(coordinatorId: EnvironmentId, forceRefresh: boolea
       if (boatsMachinesCacheGeneration !== capturedGeneration) return;
       if (boatsMachinesCache.get(coordinatorId) !== currentEntry) return;
       currentEntry.inFlight = null;
+      if (
+        appAtomRegistry.get(environmentServerConfigsAtom).get(coordinatorId)?.hasConfiguredBoats !==
+        true
+      ) {
+        boatsMachinesCache.delete(coordinatorId);
+        notifyBoatsMachinesListeners();
+        return;
+      }
       if (stateResult._tag === "Success") {
         const previousMachines = currentEntry.machines;
         const nextMachines = extractMachinesFromUiState(stateResult.value.data);
@@ -350,10 +351,36 @@ export async function dispatchSessionTransferMenuAction(input: {
     if (boat === undefined) return true;
     const trimmedMachineId = boat.machineId.trim();
     if (trimmedMachineId.length === 0) return true;
-    const trimmedName = boat.name.trim();
+
+    // Re-check live coordinator config and live Boats cache at selection time so
+    // a stale open menu can never issue `preflight` for a deleted Boat.
+    const liveCoordinatorConfig = appAtomRegistry
+      .get(environmentServerConfigsAtom)
+      .get(context.coordinatorId);
+    if (
+      liveCoordinatorConfig?.sessionTransfer !== true ||
+      liveCoordinatorConfig.hasConfiguredBoats !== true
+    ) {
+      boatsMachinesCache.delete(context.coordinatorId);
+      return true;
+    }
+    const liveMachines = boatsMachinesCache.get(context.coordinatorId)?.machines ?? null;
+    const liveMachine = liveMachines?.find(
+      (candidate) =>
+        typeof candidate.id === "string" &&
+        candidate.id.trim() === trimmedMachineId &&
+        candidate.environmentId !== input.threadRef.environmentId,
+    );
+    if (liveMachine === undefined) return true;
+
+    const trimmedName = liveMachine.name.trim() || boat.name.trim();
+    const liveEnvId =
+      typeof liveMachine.environmentId === "string" && liveMachine.environmentId.length > 0
+        ? liveMachine.environmentId
+        : boat.environmentId;
     const envId =
-      typeof boat.environmentId === "string" && boat.environmentId.length > 0
-        ? EnvironmentId.make(boat.environmentId)
+      typeof liveEnvId === "string" && liveEnvId.length > 0
+        ? EnvironmentId.make(liveEnvId)
         : undefined;
     direction = "local_to_boat";
     target = {

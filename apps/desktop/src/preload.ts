@@ -251,6 +251,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       ...(position === undefined ? {} : { position }),
       ...(source === undefined ? {} : { source }),
     }),
+  updateContextMenu: (items) =>
+    ipcRenderer.invoke(IpcChannels.UPDATE_CONTEXT_MENU_CHANNEL, { items }),
   receiveProviderAuthCallback: (url: string) =>
     ipcRenderer.invoke(IpcChannels.RECEIVE_PROVIDER_AUTH_CALLBACK_CHANNEL, url),
   cancelProviderAuthCallback: (url: string) =>

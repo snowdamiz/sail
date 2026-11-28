@@ -8,7 +8,11 @@ import { msg } from "gt-react";
 
 import { isWebUrl } from "./browser/webUrl";
 import { requestConfirmDialog } from "./confirmDialog";
-import { dismissContextMenu, showContextMenuFallback } from "./contextMenuFallback";
+import {
+  dismissContextMenu,
+  showContextMenuFallback,
+  updateContextMenuFallback,
+} from "./contextMenuFallback";
 import { readBrowserClientSettings, writeBrowserClientSettings } from "./clientPersistenceStorage";
 import { m } from "./i18n/messages";
 
@@ -58,6 +62,13 @@ export function createLocalApi(): LocalApi {
           return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source);
+      },
+      update: async <T extends string>(items: readonly ContextMenuItem<T>[]): Promise<void> => {
+        if (window.desktopBridge) {
+          await window.desktopBridge.updateContextMenu?.(items);
+          return;
+        }
+        updateContextMenuFallback(items);
       },
       // Unlike native menus, the DOM fallback needs dismissal when underlying state disappears.
       close: async () => {

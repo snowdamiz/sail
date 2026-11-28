@@ -11,14 +11,12 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
-  type ContextMenuItem,
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
-import { useEffect, useRef } from "react";
 
 import { pickSnoozePreset, resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
@@ -30,14 +28,12 @@ import {
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
-import { updateContextMenuFallback } from "../contextMenuFallback";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import {
   dispatchSessionTransferMenuAction,
   isSessionTransferMenuAction,
   resolveSessionTransferMenuContext,
-  useSessionTransferBoatsVersion,
-  type ResolvedSessionTransferMenuContext,
+  subscribeSessionTransferMenuUpdates,
 } from "../lib/sessionTransferMenu";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -73,16 +69,6 @@ function failureToast(title: string, error: unknown) {
       description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
     }),
   );
-}
-
-interface ActiveThreadActionMenuState {
-  readonly threadRef: ScopedThreadRef;
-  readonly buildItems: (
-    sessionTransfer: ThreadActionMenuSessionTransferState | null,
-  ) => ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>;
-  sessionTransferContext: ResolvedSessionTransferMenuContext | null;
-  lastTransferStateJson: string;
-  boatsVersion: number;
 }
 
 export function useThreadActionMenu(input: {
@@ -122,8 +108,6 @@ export function useThreadActionMenu(input: {
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
-  const boatsVersion = useSessionTransferBoatsVersion();
-  const activeMenuRef = useRef<ActiveThreadActionMenuState | null>(null);
   const { copyToClipboard: copyPathToClipboard } = useCopyToClipboard<{ path: string }>({
     onError: (error) => failureToast(m(msg("Failed to copy path")), error),
   });
@@ -138,21 +122,6 @@ export function useThreadActionMenu(input: {
   const { copyToClipboard: copyThreadIdToClipboard } = useCopyToClipboard<{ threadId: ThreadId }>({
     onError: (error) => failureToast(m(msg("Failed to copy thread ID")), error),
   });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates an open in-page thread action menu in place when Boats discovery resolves
-  useEffect(() => {
-    const activeMenu = activeMenuRef.current;
-    if (activeMenu === null || activeMenu.boatsVersion === boatsVersion) return;
-    activeMenu.boatsVersion = boatsVersion;
-    const nextContext = resolveSessionTransferMenuContext(activeMenu.threadRef, {
-      revalidate: false,
-    });
-    const nextJson = JSON.stringify(nextContext?.menuState ?? null);
-    if (nextJson === activeMenu.lastTransferStateJson) return;
-    activeMenu.lastTransferStateJson = nextJson;
-    activeMenu.sessionTransferContext = nextContext;
-    updateContextMenuFallback(activeMenu.buildItems(nextContext?.menuState ?? null));
-  }, [boatsVersion]);
 
   const openMenu = (position: { x: number; y: number }, source?: ContextMenuSource) => {
     if (threadRef === null) return;
@@ -202,27 +171,27 @@ export function useThreadActionMenu(input: {
           ...baseMenuState,
           sessionTransfer,
         });
-      const initialTransferContext = resolveSessionTransferMenuContext(threadRef, {
+      let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
         revalidate: true,
       });
-      const activeMenu: ActiveThreadActionMenuState = {
-        threadRef,
-        buildItems,
-        sessionTransferContext: initialTransferContext,
-        lastTransferStateJson: JSON.stringify(initialTransferContext?.menuState ?? null),
-        boatsVersion,
-      };
-      activeMenuRef.current = activeMenu;
+      let lastTransferStateJson = JSON.stringify(sessionTransferContext?.menuState ?? null);
+      const unsubscribeTransferMenu = subscribeSessionTransferMenuUpdates(() => {
+        const nextContext = resolveSessionTransferMenuContext(threadRef, {
+          revalidate: false,
+        });
+        const nextJson = JSON.stringify(nextContext?.menuState ?? null);
+        if (nextJson === lastTransferStateJson) return;
+        lastTransferStateJson = nextJson;
+        sessionTransferContext = nextContext;
+        void api.contextMenu.update(buildItems(nextContext?.menuState ?? null));
+      });
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
-          buildItems(activeMenu.sessionTransferContext?.menuState ?? null),
+          buildItems(sessionTransferContext?.menuState ?? null),
           position,
           source,
         ),
-      );
-      if (activeMenuRef.current === activeMenu) {
-        activeMenuRef.current = null;
-      }
+      ).finally(unsubscribeTransferMenu);
       if (clicked._tag === "Failure" || clicked.value === null) return;
       const action: ThreadActionMenuId = clicked.value;
       if (
@@ -240,7 +209,7 @@ export function useThreadActionMenu(input: {
       if (isSessionTransferMenuAction(action)) {
         await dispatchSessionTransferMenuAction({
           action,
-          context: activeMenu.sessionTransferContext,
+          context: sessionTransferContext,
           threadRef,
           threadTitle: thread.title,
         });

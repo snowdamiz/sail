@@ -20,6 +20,11 @@ export interface ElectronMenuContextInput {
   readonly source: Option.Option<ContextMenuSource>;
 }
 
+export interface ElectronMenuUpdateContextInput {
+  readonly window: Electron.BrowserWindow;
+  readonly items: readonly ContextMenuItem[];
+}
+
 export interface ElectronMenuTemplateInput {
   readonly window: Electron.BrowserWindow;
   readonly template: readonly Electron.MenuItemConstructorOptions[];
@@ -30,6 +35,7 @@ const ElectronMenuOperation = Schema.Literals([
   "set-application-menu",
   "popup-template",
   "show-context-menu",
+  "update-context-menu",
 ]);
 
 export class ElectronMenuOperationError extends Schema.TaggedError<ElectronMenuOperationError>()(
@@ -58,15 +64,22 @@ export class ElectronMenu extends Context.Service<
     readonly showContextMenu: (
       input: ElectronMenuContextInput,
     ) => Effect.Effect<Option.Option<string>>;
+    readonly updateContextMenu: (input: ElectronMenuUpdateContextInput) => Effect.Effect<void>;
     readonly popupTemplate: (input: ElectronMenuTemplateInput) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/electron/ElectronMenu") {}
+
+interface ActiveContextMenu {
+  menu: Electron.Menu;
+  readonly popupOptions: Omit<Electron.PopupOptions, "callback">;
+  readonly complete: (selectedItemId: Option.Option<string>) => void;
+}
 
 // 32x32 (@2x for 16pt) monochrome PNGs rasterized from Lucide `ship` and `laptop` paths.
 // Mid-gray pixels stay legible on both light and dark menus on Windows/Linux, while
 // `setTemplateImage(true)` lets macOS tint them from the alpha channel.
 const BUILTIN_MENU_ICON_DATA_URLS: Readonly<Record<string, string>> = {
-  ship: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAABXFBMVEVMaXF/f3+AgICBgYGBgYGAgIB/f3+AgIB/f39/f3+qqqp/f3+AgICFhYWAgICAgICAgICAgICAgIB/f3+JiYl/f39/f39/f3+BgYGAgIB/f39/f3+AgICAgIB/f3+CgoKBgYGDg4N/f3+AgICAgICAgIB/f39/f39/f39/f39/f39/f3+BgYGAgIB/f3+Dg4OAgIB/f3+ZmZl/f39/f39/f3+BgYF/f3+FhYWAgIB/f39/f39/f39/f3+AgICAgICAgICBgYF/f3+CgoKAgICAgICAgIB/f39/f3+AgIB/f39/f39/f3+IiIh/f3+AgIB/f39/f3+AgIB/f39/f3+AgIB/f3+RkZGDg4N/f39/f39/f3+AgICAgIB/f3+AgICAgICAgIB/f39/f3+AgIB/f3+BgYF/f39/f39/f3+BgYGAgICBgYF/f39/f3+BgYGAgIB/f39/f3+AgIC91W5iAAAAc3RSTlMA+n9JVZGCqQSqAxDzF/3j7fmnIg3G2v5F2aS0+otILUcjfp19d6KuhDzKHD2tiB1tBgVSXAyEEijv/A7UlmfO/jdiL2l1XxQun6As4A+c5CQ6oWYy8fQHH3bm5FuXpmXJk7aKYTZBGszOTbM5kmA/owJegIZcKQAAAAlwSFlzAAALEwAACxMBAJqcGAAAAXJJREFUOMudk2VzwkAQhkMgQIO7Fy/udXd3d3dv3/8/09yRDEHKDOyXvHv7XPZud49hOjNtMqltCygBZVtABai6BJZZa49gDsBBvlY2WB+fV6DBLJPyeLApLhBrMoAFZnn5Dv4KiMh8K8DX5+SBS5mrARpPDWi6AXRFp7Oo+xewcXpyfD1nawmkckbphsZcqhlIk4jJC3hNRKXrgLEpuvHlt0x68fPqoO74kDQDAZLamMjWmpVNkHT6QHU2QoL2+8JUV4AKFWGfX1jupdoN7OrEvxk8HoModStAiKp9IN5qAhaAGSoKwEUroA9YqqozeFoBTqzX0OPm+BywKspzIN8McNIlGOboFAcbDPN45725t4trtsFRjAxX66Q0nAATmVtaPpObrJVjFuIoWFIpNcx7W5g+FBvl4gql92epbWoKiHb9UMpwLtExL9oH+s0U0EboSLtitPBu2ku8PdG6KqvN2I5Ho5s74unsnx/f+a8O3vsfSWB7hRtalSUAAAAASUVORK5CYII=",
+  ship: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAABXFBMVEVMaXF/f3+AgICBgYGBgYGAgIB/f3+AgIB/f39/f3+qqqp/f3+AgICFhYWAgICAgICAgICAgICAgIB/f3+JiYl/f39/f39/f3+BgYGAgIB/f39/f3+AgICAgIB/f3+CgoKBgYGDg4N/f3+AgICAgICAgIB/f39/f39/f39/f39/f3+BgYGAgIB/f3+Dg4OAgIB/f3+ZmZl/f39/f39/f3+BgYF/f3+FhYWAgIB/f39/f39/f39/f3+AgICAgICAgICBgYF/f3+CgoKAgICAgICAgIB/f39/f3+AgIB/f39/f39/f3+IiIh/f3+AgIB/f39/f3+AgIB/f39/f3+AgIB/f3+RkZGDg4N/f39/f39/f3+AgICAgIB/f3+AgICAgICAgIB/f39/f3+AgIB/f3+BgYF/f39/f39/f3+BgYGAgICBgYF/f39/f3+BgYGAgIB/f39/f3+AgIC91W5iAAAAc3RSTlMA+n9JVZGCqQSqAxDzF/3j7fmnIg3G2v5F2aS0+otILUcjfp19d6KuhDzKHD2tiB1tBgVSXAyEEijv/A7UlmfO/jdiL2l1XxQun6As4A+c5CQ6oWYy8fQHH3bm5FuXpmXJk7aKYTZBGszOTbM5kmA/owJegIZcKQAAAAlwSFlzAAALEwAACxMBAJqcGAAAAXJJREFUOMudk2VzwkAQhkMgQIO7Fy/udXd3d3dv3/8/09yRDEHKDOyXvHv7XPZud49hOjNtMqltCygBZVtABai6BJZZa49gDsBBvlY2WB+fV6DBLJPyeLApLhBrMoAFZnn5Dv4KiMh8K8DX5+SBS5mrARpPDWi6AXRFp7Oo+xewcXpyfD1nawmkckbphsZcqhlIk4jJC3hNRKXrgLEpuvHlt0x68fPqoO74kDQDAZLamMjWmpVNkHT6QHU2QoL2+8JUV4AKFWGfX1jupdoN7OrEvxk8HoModStAiKp9IN5qAhaAGSoKwEUroA9YqqozeFoBTqzX0OPm+BywKspzIN8McNIlGOboFAcbDPN45725t4trtsFRjAxX66Q0nAATmVtaPpObrJVjFuIoWFIpNcx7W5g+FBvl4gql92epbWoKiHb9UMpwLtExL9oH+s0U0EboSLtitPBu2ku8PdG6KqvN2I5Ho5s74unsnx/f+a8O3vsfSWB7hRtalSUAAAAASUVORK5CYII=",
   laptop:
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAMAAABEpIrGAAAAbFBMVEVMaXGZmZl/f39/f39/f39/f39/f39/f3+AgIB/f39/f3+qqqqBgYGAgIB/f39/f39/f3+AgICBgYEAAACAgICAgIB/f39/f39/f39/f3+CgoJ/f3+AgIB/f39/f3+BgYF/f3+AgICAgICAgID3PQiQAAAAI3RSTlMABQSs6Dy8qqmQ/ANFo772fLNRAdXp1Ci0Uid+f46AP8bHvRUnET8AAAAJcEhZcwAACxMAAAsTAQCanBgAAACJSURBVDjL7ZPHDsMgEAVdsDHu6b3O//+jLWKhyCyH3BIpc3rozQoObBT9DKuD0TPM8q2P9wgsYiecEOmdsEYd57fuNmzdoST135VSugyFLxTwFz4UKgJUk1CHhHoSWsi1Rw7tq8/GXvpmT7jZ0EAmCeNgY8ODTot03K1wJcjZColRcq0uyXcs3QD9qB+6hy8K7gAAAABJRU5ErkJggg==",
 };
@@ -144,6 +157,7 @@ export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   let destructiveMenuIconCache: Option.Option<Electron.NativeImage> | undefined;
   const builtInMenuIconCache = new Map<string, Option.Option<Electron.NativeImage>>();
+  const activeContextMenusByWindowId = new Map<number, ActiveContextMenu>();
 
   const getBuiltInMenuIcon = (iconName: string): Option.Option<Electron.NativeImage> => {
     const cached = builtInMenuIconCache.get(iconName);
@@ -301,12 +315,23 @@ export const make = Effect.gen(function* () {
           return;
         }
 
+        const windowId = input.window.id;
+        const previousActive = activeContextMenusByWindowId.get(windowId);
+        if (previousActive !== undefined) {
+          previousActive.menu.closePopup?.(input.window);
+          previousActive.complete(Option.none());
+        }
+
         let completed = false;
+        let active: ActiveContextMenu | null = null;
         const complete = (selectedItemId: Option.Option<string>) => {
           if (completed) {
             return;
           }
           completed = true;
+          if (active !== null && activeContextMenusByWindowId.get(windowId) === active) {
+            activeContextMenusByWindowId.delete(windowId);
+          }
           resume(Effect.succeed(selectedItemId));
         };
 
@@ -316,34 +341,49 @@ export const make = Effect.gen(function* () {
             input.position,
             input.window.webContents.getZoomFactor(),
           );
-          const popupOptions = Option.match(popupPosition, {
-            onNone: (): Electron.PopupOptions => ({
-              window: input.window,
-              callback: () => complete(Option.none()),
-            }),
-            onSome: (position): Electron.PopupOptions => ({
-              window: input.window,
-              x: position.x,
-              y: position.y,
-              callback: () => complete(Option.none()),
-            }),
-          });
-          menu.popup(
-            Option.isSome(input.source)
-              ? { ...popupOptions, sourceType: input.source.value }
-              : popupOptions,
+          const popupOptions: Omit<Electron.PopupOptions, "callback"> = Option.match(
+            popupPosition,
+            {
+              onNone: () => ({
+                window: input.window,
+                ...(Option.isSome(input.source) ? { sourceType: input.source.value } : {}),
+              }),
+              onSome: (position) => ({
+                window: input.window,
+                x: position.x,
+                y: position.y,
+                ...(Option.isSome(input.source) ? { sourceType: input.source.value } : {}),
+              }),
+            },
           );
+          const activeEntry: ActiveContextMenu = {
+            menu,
+            popupOptions,
+            complete,
+          };
+          active = activeEntry;
+          activeContextMenusByWindowId.set(windowId, activeEntry);
+          menu.popup({
+            ...popupOptions,
+            callback: () => {
+              if (activeEntry.menu !== menu) return;
+              complete(Option.none());
+            },
+          });
         } catch (cause) {
           if (completed) {
             return;
           }
           completed = true;
+          if (active !== null && activeContextMenusByWindowId.get(windowId) === active) {
+            activeContextMenusByWindowId.delete(windowId);
+          }
           resume(
             Effect.die(
               new ElectronMenuOperationError({
                 operation: "show-context-menu",
                 platform,
-                windowId: input.window.id,
+                windowId: typeof input.window.id === "number" ? input.window.id : null,
                 itemCount: normalizedItems.length,
                 cause,
               }),
@@ -351,6 +391,51 @@ export const make = Effect.gen(function* () {
           );
         }
       });
+    }),
+    updateContextMenu: Effect.fn("ElectronMenu.updateContextMenu")(function (input) {
+      return Effect.try({
+        try: () => {
+          const active = activeContextMenusByWindowId.get(input.window.id);
+          if (active === undefined) {
+            return;
+          }
+          const normalizedItems = normalizeContextMenuItems(input.items);
+          if (normalizedItems.length === 0) {
+            active.menu.closePopup(input.window);
+            active.complete(Option.none());
+            return;
+          }
+          const nextMenu = Electron.Menu.buildFromTemplate(
+            buildTemplate(normalizedItems, active.complete),
+          );
+          const previousMenu = active.menu;
+          // Swap active.menu BEFORE closing previousMenu so its dismissal callback
+          // (synchronous or asynchronous) is ignored and showContextMenu stays pending.
+          active.menu = nextMenu;
+          previousMenu.closePopup(input.window);
+          nextMenu.popup({
+            ...active.popupOptions,
+            callback: () => {
+              if (active.menu !== nextMenu) return;
+              active.complete(Option.none());
+            },
+          });
+        },
+        catch: (cause) => {
+          const active = activeContextMenusByWindowId.get(input.window.id);
+          if (active !== undefined) {
+            activeContextMenusByWindowId.delete(input.window.id);
+            active.complete(Option.none());
+          }
+          return new ElectronMenuOperationError({
+            operation: "update-context-menu",
+            platform,
+            windowId: typeof input.window.id === "number" ? input.window.id : null,
+            itemCount: input.items.length,
+            cause,
+          });
+        },
+      }).pipe(Effect.orDie);
     }),
   });
 });
