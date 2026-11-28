@@ -9,9 +9,21 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+anyhow = "1"
+futures-channel = "0.3"
+futures-util = "0.3"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 unicode-segmentation = "1"
+url = "2"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = [
@@ -27,10 +39,28 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141d
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 gpui_web = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
-futures-channel = "0.3"
+js-sys = "0.3"
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["console", "Document", "Element", "Window"] }
+web-sys = { version = "0.3", features = [
+  "console",
+  "CloseEvent",
+  "Crypto",
+  "Document",
+  "Element",
+  "ErrorEvent",
+  "Headers",
+  "History",
+  "Location",
+  "MessageEvent",
+  "Request",
+  "RequestCredentials",
+  "RequestInit",
+  "RequestMode",
+  "Response",
+  "WebSocket",
+  "Window",
+] }
 
 [profile.release]
 opt-level = "s"

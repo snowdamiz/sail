@@ -1,0 +1,983 @@
+//! Typed Sail Orchestration Protocol v2 wire framing, auth payloads, and commands.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use url::Url;
+
+pub const ORCHESTRATION_PROTOCOL_VERSION: u32 = 2;
+pub const ORCHESTRATION_PROTOCOL_QUERY_PARAM: &str = "orchestrationProtocol";
+pub const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
+
+pub const WS_RPC_PATH: &str = "/ws";
+pub const WS_TICKET_RPC_PATH: &str = "/api/auth/websocket-ticket/rpc";
+pub const WS_TICKET_LEGACY_PATH: &str = "/api/auth/websocket-ticket";
+pub const AUTH_SESSION_PATH: &str = "/api/auth/session";
+pub const AUTH_BROWSER_SESSION_PATH: &str = "/api/auth/browser-session";
+pub const OAUTH_TOKEN_PATH: &str = "/oauth/token";
+pub const SHELL_HTTP_PATH: &str = "/api/orchestration/shell";
+
+pub const AUTH_TOKEN_EXCHANGE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
+pub const AUTH_ENVIRONMENT_BOOTSTRAP_TOKEN_TYPE: &str =
+    "urn:t3:params:oauth:token-type:environment-bootstrap";
+pub const AUTH_ACCESS_TOKEN_TYPE: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+pub const SCOPE_ORCHESTRATION_READ: &str = "orchestration:read";
+pub const SCOPE_ORCHESTRATION_OPERATE: &str = "orchestration:operate";
+
+pub const METHOD_SERVER_GET_CONFIG: &str = "server.getConfig";
+pub const METHOD_SUBSCRIBE_SHELL: &str = "orchestration.subscribeShell";
+pub const METHOD_SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
+pub const METHOD_GET_THREAD_PROJECTION: &str = "orchestration.getThreadProjection";
+pub const METHOD_GET_THREAD_TITLES: &str = "orchestration.getThreadTitles";
+pub const METHOD_DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
+
+// ---------------------------------------------------------------------------
+// Effect RPC WebSocket framing (matching native/sail-boat/src/proxy/upstream.rs)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub enum ClientFrame {
+    Request {
+        id: String,
+        tag: String,
+        payload: Value,
+        #[serde(default)]
+        headers: Vec<(String, String)>,
+    },
+    Ack {
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
+    Interrupt {
+        #[serde(rename = "requestId")]
+        request_id: String,
+    },
+    Ping,
+}
+
+impl ClientFrame {
+    pub fn request(id: impl Into<String>, tag: impl Into<String>, payload: Value) -> Self {
+        Self::Request {
+            id: id.into(),
+            tag: tag.into(),
+            payload,
+            headers: Vec::new(),
+        }
+    }
+
+    pub fn ack(request_id: impl Into<String>) -> Self {
+        Self::Ack {
+            request_id: request_id.into(),
+        }
+    }
+
+    pub fn interrupt(request_id: impl Into<String>) -> Self {
+        Self::Interrupt {
+            request_id: request_id.into(),
+        }
+    }
+
+    pub fn to_json_text(&self) -> String {
+        serde_json::to_string(self).expect("ClientFrame serialization is infallible")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerFrame {
+    Pong,
+    Chunk {
+        request_id: String,
+        values: Vec<Value>,
+    },
+    Exit {
+        request_id: String,
+        exit: RpcExit,
+    },
+    Defect {
+        defect: Value,
+    },
+    Unknown(Value),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub enum RpcExit {
+    Success { value: Value },
+    Failure { cause: Vec<RpcCause> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "_tag")]
+pub enum RpcCause {
+    Fail {
+        error: Value,
+    },
+    Interrupt {
+        #[serde(rename = "fiberId", default)]
+        fiber_id: Value,
+    },
+    Die {
+        defect: Value,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+/// Normalize Effect RPC request IDs that may be encoded as JSON string or integer.
+pub fn id_key(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Decode one WebSocket text message into one or more Effect RPC server frames.
+/// Effect RPC may batch multiple frames in a single JSON array or send a single object.
+pub fn decode_server_frames(text: &str) -> Result<Vec<ServerFrame>, serde_json::Error> {
+    let parsed: Value = serde_json::from_str(text)?;
+    let items = match parsed {
+        Value::Array(items) => items,
+        single => vec![single],
+    };
+    let mut frames = Vec::with_capacity(items.len());
+    for item in items {
+        frames.push(parse_server_frame(item)?);
+    }
+    Ok(frames)
+}
+
+fn parse_server_frame(value: Value) -> Result<ServerFrame, serde_json::Error> {
+    let Some(tag) = value.get("_tag").and_then(Value::as_str) else {
+        return Ok(ServerFrame::Unknown(value));
+    };
+    match tag {
+        "Pong" => Ok(ServerFrame::Pong),
+        "Chunk" => {
+            let request_id = value.get("requestId").map(id_key).unwrap_or_default();
+            let values = value
+                .get("values")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            Ok(ServerFrame::Chunk { request_id, values })
+        }
+        "Exit" => {
+            let request_id = value.get("requestId").map(id_key).unwrap_or_default();
+            let exit_val = value.get("exit").cloned().unwrap_or(Value::Null);
+            let exit: RpcExit = serde_json::from_value(exit_val)?;
+            Ok(ServerFrame::Exit { request_id, exit })
+        }
+        "Defect" => Ok(ServerFrame::Defect {
+            defect: value.get("defect").cloned().unwrap_or(Value::Null),
+        }),
+        _ => Ok(ServerFrame::Unknown(value)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Typed failures
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RpcFailure {
+    EnvironmentAuthorization {
+        message: String,
+        required_scope: Option<String>,
+        required_permission: Option<String>,
+    },
+    GetThreadProjection {
+        thread_id: String,
+        message: String,
+        not_found: bool,
+    },
+    DispatchCommand {
+        command_id: String,
+        command_type: String,
+        message: String,
+        retryable: bool,
+        detail: Option<String>,
+    },
+    ProtocolIncompatible {
+        message: String,
+        required_version: u32,
+    },
+    Interrupted,
+    Other {
+        tag: Option<String>,
+        message: String,
+    },
+}
+
+impl RpcFailure {
+    pub fn from_exit(exit: &RpcExit) -> Option<Self> {
+        let RpcExit::Failure { cause } = exit else {
+            return None;
+        };
+        for entry in cause {
+            match entry {
+                RpcCause::Interrupt { .. } => return Some(Self::Interrupted),
+                RpcCause::Fail { error } => return Some(Self::from_error_value(error)),
+                RpcCause::Die { defect } => {
+                    let message = defect
+                        .as_str()
+                        .map(ToOwned::to_owned)
+                        .or_else(|| {
+                            defect
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .map(ToOwned::to_owned)
+                        })
+                        .unwrap_or_else(|| defect.to_string());
+                    return Some(Self::Other {
+                        tag: Some("Die".to_owned()),
+                        message,
+                    });
+                }
+                RpcCause::Unknown => {}
+            }
+        }
+        Some(Self::Other {
+            tag: None,
+            message: "The request failed.".to_owned(),
+        })
+    }
+
+    pub fn from_error_value(error: &Value) -> Self {
+        let tag = error.get("_tag").and_then(Value::as_str);
+        match tag {
+            Some("EnvironmentAuthorizationError") => Self::EnvironmentAuthorization {
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("This connection lacks the required permission.")
+                    .to_owned(),
+                required_scope: error
+                    .get("requiredScope")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                required_permission: error
+                    .get("requiredPermission")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            },
+            Some("OrchestrationV2GetThreadProjectionError") => {
+                let not_found = contains_error_name(error, "ProjectionStoreThreadNotFoundError");
+                Self::GetThreadProjection {
+                    thread_id: error
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    message: error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Failed to load thread projection.")
+                        .to_owned(),
+                    not_found,
+                }
+            }
+            Some("OrchestrationV2DispatchCommandError") => Self::DispatchCommand {
+                command_id: error
+                    .get("commandId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                command_type: error
+                    .get("commandType")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                message: error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Failed to dispatch command.")
+                    .to_owned(),
+                retryable: error
+                    .get("retryable")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                detail: error
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+            },
+            other => {
+                let message = error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .or_else(|| error.get("detail").and_then(Value::as_str))
+                    .or(other)
+                    .unwrap_or("The request failed.")
+                    .to_owned();
+                Self::Other {
+                    tag: other.map(ToOwned::to_owned),
+                    message,
+                }
+            }
+        }
+    }
+
+    pub fn from_http_status(status: u16, body: &str) -> Option<Self> {
+        if status != 426 {
+            return None;
+        }
+        let parsed: Value = serde_json::from_str(body).ok()?;
+        if parsed.get("code").and_then(Value::as_str) != Some("orchestration_protocol_incompatible")
+        {
+            return None;
+        }
+        let message = parsed
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Update this client to one that supports orchestration protocol 2.")
+            .to_owned();
+        let required_version = parsed
+            .get("orchestrationProtocolVersion")
+            .and_then(Value::as_u64)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(ORCHESTRATION_PROTOCOL_VERSION);
+        Some(Self::ProtocolIncompatible {
+            message,
+            required_version,
+        })
+    }
+
+    pub fn display_message(&self) -> String {
+        match self {
+            Self::EnvironmentAuthorization { message, .. } => message.clone(),
+            Self::GetThreadProjection { message, .. } => message.clone(),
+            Self::DispatchCommand {
+                message, detail, ..
+            } => detail.clone().unwrap_or_else(|| message.clone()),
+            Self::ProtocolIncompatible { message, .. } => message.clone(),
+            Self::Interrupted => "Request cancelled.".to_owned(),
+            Self::Other { message, .. } => message.clone(),
+        }
+    }
+}
+
+fn contains_error_name(value: &Value, expected: &str) -> bool {
+    if value.get("name").and_then(Value::as_str) == Some(expected) {
+        return true;
+    }
+    if let Some(cause) = value.get("cause") {
+        return contains_error_name(cause, expected);
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Auth & Pairing payloads
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AuthSessionState {
+    #[serde(default)]
+    pub authenticated: bool,
+    #[serde(rename = "sessionMethod", default)]
+    pub session_method: Option<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub permissions: Option<Vec<String>>,
+    #[serde(rename = "expiresAt", default)]
+    pub expires_at: Option<String>,
+}
+
+impl AuthSessionState {
+    /// Mirrors `sessionGrantsScope` in `packages/contracts/src/auth.ts`.
+    pub fn grants_scope(&self, scope: &str) -> bool {
+        if !self.authenticated {
+            return false;
+        }
+        if let Some(permissions) = &self.permissions {
+            return permissions.iter().any(|entry| entry == scope);
+        }
+        self.scopes.iter().any(|entry| entry == scope)
+    }
+
+    pub fn can_read(&self) -> bool {
+        self.grants_scope(SCOPE_ORCHESTRATION_READ)
+    }
+
+    pub fn can_operate(&self) -> bool {
+        self.grants_scope(SCOPE_ORCHESTRATION_OPERATE)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserSessionRequest {
+    pub credential: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenExchangeRequest {
+    pub grant_type: String,
+    pub subject_token: String,
+    pub subject_token_type: String,
+    pub requested_token_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_device_type: Option<String>,
+}
+
+impl TokenExchangeRequest {
+    pub fn bootstrap(credential: impl Into<String>, scopes: Option<&[String]>) -> Self {
+        Self {
+            grant_type: AUTH_TOKEN_EXCHANGE_GRANT_TYPE.to_owned(),
+            subject_token: credential.into(),
+            subject_token_type: AUTH_ENVIRONMENT_BOOTSTRAP_TOKEN_TYPE.to_owned(),
+            requested_token_type: AUTH_ACCESS_TOKEN_TYPE.to_owned(),
+            scope: scopes.filter(|s| !s.is_empty()).map(|s| s.join(" ")),
+            client_label: Some("Sail GPUI".to_owned()),
+            client_device_type: Some("desktop".to_owned()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenExchangeResponse {
+    pub access_token: String,
+    #[serde(default)]
+    pub token_type: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub expires_in: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSocketTicketResponse {
+    pub ticket: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServerEnvironmentInfo {
+    pub environment_id: Option<String>,
+    pub label: Option<String>,
+    pub supports_thread_stop: bool,
+}
+
+impl ServerEnvironmentInfo {
+    pub fn from_config_value(value: &Value) -> Self {
+        let env = value.get("environment").unwrap_or(value);
+        let environment_id = env
+            .get("environmentId")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let label = env
+            .get("label")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let supports_thread_stop = env
+            .get("capabilities")
+            .and_then(|c| c.get("threadStop"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            environment_id,
+            label,
+            supports_thread_stop,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Orchestration v2 Shell & Thread DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectShell {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "workspaceRoot", default)]
+    pub workspace_root: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelSelection {
+    #[serde(rename = "instanceId")]
+    pub instance_id: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadShell {
+    pub id: String,
+    #[serde(rename = "projectId")]
+    pub project_id: String,
+    pub title: String,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: String,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: String,
+    #[serde(rename = "archivedAt", default)]
+    pub archived_at: Option<String>,
+    #[serde(rename = "deletedAt", default)]
+    pub deleted_at: Option<String>,
+    #[serde(rename = "modelSelection", default)]
+    pub model_selection: Option<ModelSelection>,
+    #[serde(rename = "runtimeMode", default)]
+    pub runtime_mode: Option<String>,
+    #[serde(rename = "interactionMode", default)]
+    pub interaction_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ShellSnapshot {
+    #[serde(rename = "schemaVersion", default)]
+    pub schema_version: u32,
+    #[serde(rename = "snapshotSequence", default)]
+    pub snapshot_sequence: u64,
+    #[serde(default)]
+    pub projects: Vec<ProjectShell>,
+    #[serde(default)]
+    pub threads: Vec<ThreadShell>,
+    #[serde(rename = "archivedThreads", default)]
+    pub archived_threads: Vec<ThreadShell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind")]
+pub enum ShellStreamItem {
+    #[serde(rename = "synchronized")]
+    Synchronized,
+    #[serde(rename = "snapshot-required")]
+    SnapshotRequired,
+    #[serde(rename = "snapshot")]
+    Snapshot {
+        snapshot: ShellSnapshot,
+        #[serde(rename = "resolvedRepositoryIdentityRoots", default)]
+        resolved_repository_identity_roots: Option<Vec<String>>,
+    },
+    #[serde(rename = "project.updated")]
+    ProjectUpdated {
+        sequence: u64,
+        project: ProjectShell,
+    },
+    #[serde(rename = "project.removed")]
+    ProjectRemoved {
+        sequence: u64,
+        #[serde(rename = "projectId")]
+        project_id: String,
+    },
+    #[serde(rename = "thread.updated")]
+    ThreadUpdated {
+        sequence: u64,
+        location: String,
+        thread: Box<ThreadShell>,
+    },
+    #[serde(rename = "thread.removed")]
+    ThreadRemoved {
+        sequence: u64,
+        location: String,
+        #[serde(rename = "threadId")]
+        thread_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConversationMessage {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(rename = "runId", default)]
+    pub run_id: Option<String>,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: Option<String>,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestrationRun {
+    pub id: String,
+    #[serde(rename = "threadId", default)]
+    pub thread_id: String,
+    #[serde(default)]
+    pub ordinal: u64,
+    #[serde(rename = "userMessageId", default)]
+    pub user_message_id: Option<String>,
+    pub status: String,
+}
+
+impl OrchestrationRun {
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "preparing" | "starting" | "running" | "waiting"
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnItem {
+    pub id: String,
+    #[serde(rename = "threadId", default)]
+    pub thread_id: String,
+    #[serde(rename = "runId", default)]
+    pub run_id: Option<String>,
+    #[serde(default)]
+    pub ordinal: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(rename = "type")]
+    pub item_type: String,
+    #[serde(rename = "messageId", default)]
+    pub message_id: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(rename = "textOmitted", default)]
+    pub text_omitted: bool,
+    #[serde(default)]
+    pub streaming: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisibleTurnItem {
+    #[serde(default)]
+    pub position: usize,
+    #[serde(default)]
+    pub visibility: String,
+    #[serde(rename = "sourceThreadId", default)]
+    pub source_thread_id: String,
+    #[serde(rename = "sourceItemId", default)]
+    pub source_item_id: String,
+    pub item: TurnItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadProjection {
+    pub thread: ThreadShell,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub messages: Vec<ConversationMessage>,
+    #[serde(default)]
+    pub runs: Vec<OrchestrationRun>,
+    #[serde(rename = "turnItems", default)]
+    pub turn_items: Vec<TurnItem>,
+    #[serde(rename = "visibleTurnItems", default)]
+    pub visible_turn_items: Vec<VisibleTurnItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DomainEvent {
+    #[serde(default)]
+    pub id: String,
+    #[serde(rename = "threadId")]
+    pub thread_id: String,
+    #[serde(rename = "runId", default)]
+    pub run_id: Option<String>,
+    #[serde(rename = "occurredAt", default)]
+    pub occurred_at: String,
+    #[serde(rename = "type")]
+    pub event_type: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThreadStreamItem {
+    Synchronized,
+    Snapshot {
+        snapshot_sequence: u64,
+        projection: Box<ThreadProjection>,
+        history_cursor: Option<String>,
+        has_more_history: bool,
+    },
+    Event {
+        sequence: u64,
+        event: DomainEvent,
+    },
+    UnknownEvent {
+        sequence: u64,
+        event_type: String,
+    },
+}
+
+impl ThreadStreamItem {
+    pub fn from_value(value: Value) -> Result<Self, serde_json::Error> {
+        let kind = value
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match kind {
+            "synchronized" => Ok(Self::Synchronized),
+            "snapshot" => {
+                let snapshot_sequence = value
+                    .get("snapshotSequence")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                let projection_val = value.get("projection").cloned().unwrap_or(Value::Null);
+                let projection: ThreadProjection = serde_json::from_value(projection_val)?;
+                let history_cursor = value
+                    .get("historyCursor")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+                let has_more_history = value
+                    .get("hasMoreHistory")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Ok(Self::Snapshot {
+                    snapshot_sequence,
+                    projection: Box::new(projection),
+                    history_cursor,
+                    has_more_history,
+                })
+            }
+            "event" => {
+                let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
+                let event_val = value.get("event").cloned().unwrap_or(Value::Null);
+                match serde_json::from_value::<DomainEvent>(event_val.clone()) {
+                    Ok(event) => Ok(Self::Event { sequence, event }),
+                    Err(_) => {
+                        let event_type = event_val
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_owned();
+                        Ok(Self::UnknownEvent {
+                            sequence,
+                            event_type,
+                        })
+                    }
+                }
+            }
+            "unknown-event" => {
+                let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
+                let event_type = value
+                    .get("eventType")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned();
+                Ok(Self::UnknownEvent {
+                    sequence,
+                    event_type,
+                })
+            }
+            _ => {
+                // Forward-compatible fallback for unrecognized future stream items.
+                let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
+                Ok(Self::UnknownEvent {
+                    sequence,
+                    event_type: kind.to_owned(),
+                })
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Subscription & Command payload builders
+// ---------------------------------------------------------------------------
+
+pub fn subscribe_shell_payload(after_sequence: Option<u64>, http_snapshot_fallback: bool) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(seq) = after_sequence {
+        map.insert("afterSequence".to_owned(), json!(seq));
+    }
+    if http_snapshot_fallback {
+        map.insert("httpSnapshotFallback".to_owned(), json!(true));
+    }
+    map.insert("requestCompletionMarker".to_owned(), json!(true));
+    Value::Object(map)
+}
+
+pub fn subscribe_thread_payload(thread_id: &str, after_sequence: Option<u64>) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("threadId".to_owned(), json!(thread_id));
+    if let Some(seq) = after_sequence {
+        map.insert("afterSequence".to_owned(), json!(seq));
+    }
+    map.insert("requestCompletionMarker".to_owned(), json!(true));
+    Value::Object(map)
+}
+
+pub fn build_message_dispatch_command(
+    command_id: &str,
+    thread_id: &str,
+    message_id: &str,
+    text: &str,
+    creation_source: &str,
+) -> Value {
+    json!({
+        "type": "message.dispatch",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "createdBy": "user",
+        "creationSource": creation_source,
+        "messageId": message_id,
+        "text": text,
+        "attachments": [],
+        "dispatchMode": {
+            "type": "start_immediately"
+        }
+    })
+}
+
+pub fn build_thread_stop_command(command_id: &str, thread_id: &str) -> Value {
+    json!({
+        "type": "thread.stop",
+        "commandId": command_id,
+        "threadId": thread_id
+    })
+}
+
+pub fn build_run_interrupt_command(command_id: &str, thread_id: &str, run_id: &str) -> Value {
+    json!({
+        "type": "run.interrupt",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "runId": run_id,
+        "holdQueue": true
+    })
+}
+
+// ---------------------------------------------------------------------------
+// URL builders (v2 RPC socket & incumbent fallback handoff)
+// ---------------------------------------------------------------------------
+
+pub fn endpoint_url(base: &Url, path: &str) -> anyhow::Result<Url> {
+    let mut url = base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_path(path);
+    Ok(url)
+}
+
+pub fn rpc_ws_url(http_base: &Url, ws_ticket: Option<&str>) -> anyhow::Result<Url> {
+    let mut url = endpoint_url(http_base, WS_RPC_PATH)?;
+    let ws_scheme = match url.scheme() {
+        "https" | "wss" => "wss",
+        "http" | "ws" => "ws",
+        other => anyhow::bail!("Unsupported server URL scheme: {other}"),
+    };
+    url.set_scheme(ws_scheme)
+        .map_err(|()| anyhow::anyhow!("Could not set WebSocket scheme"))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair(
+            ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+            &ORCHESTRATION_PROTOCOL_VERSION.to_string(),
+        );
+        if let Some(ticket) = ws_ticket {
+            pairs.append_pair("wsTicket", ticket);
+        }
+    }
+    Ok(url)
+}
+
+/// Builds the normal incumbent web URL for unsupported workflows, preserving
+/// the destination environment and selected thread when available.
+pub fn incumbent_fallback_url(
+    incumbent_base: &Url,
+    environment_id: Option<&str>,
+    thread_id: Option<&str>,
+    feature: Option<&str>,
+) -> Option<Url> {
+    if !matches!(incumbent_base.scheme(), "http" | "https") {
+        return None;
+    }
+    let mut url = incumbent_base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    if let (Some(env_id), Some(tid)) = (environment_id, thread_id)
+        && !env_id.is_empty()
+        && !tid.is_empty()
+    {
+        url.set_path(&format!("/{env_id}/{tid}"));
+        if let Some(feat) = feature
+            && !feat.is_empty()
+        {
+            url.query_pairs_mut().append_pair("panel", feat);
+        }
+        return Some(url);
+    }
+    if let Some(feat) = feature
+        && feat == "settings"
+    {
+        url.set_path("/settings");
+        return Some(url);
+    }
+    url.set_path("/");
+    Some(url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_ws_url_forces_protocol_v2_and_optional_ticket() {
+        let http = Url::parse("http://127.0.0.1:3773").unwrap();
+        assert_eq!(
+            rpc_ws_url(&http, None).unwrap().as_str(),
+            "ws://127.0.0.1:3773/ws?orchestrationProtocol=2"
+        );
+        let https = Url::parse("https://sail.example.test/subpath").unwrap();
+        assert_eq!(
+            rpc_ws_url(&https, Some("tok-123")).unwrap().as_str(),
+            "wss://sail.example.test/ws?orchestrationProtocol=2&wsTicket=tok-123"
+        );
+    }
+
+    #[test]
+    fn decodes_http_426_protocol_incompatible() {
+        let body = r#"{"code":"orchestration_protocol_incompatible","message":"Update this client to one that supports orchestration protocol 2.","orchestrationProtocolVersion":2}"#;
+        let failure = RpcFailure::from_http_status(426, body).unwrap();
+        assert_eq!(
+            failure,
+            RpcFailure::ProtocolIncompatible {
+                message: "Update this client to one that supports orchestration protocol 2."
+                    .to_owned(),
+                required_version: 2,
+            }
+        );
+        assert!(RpcFailure::from_http_status(200, body).is_none());
+    }
+
+    #[test]
+    fn auth_session_state_respects_permissions_and_scopes() {
+        let read_only = AuthSessionState {
+            authenticated: true,
+            session_method: Some("browser-session-cookie".to_owned()),
+            scopes: vec!["orchestration:read".to_owned()],
+            permissions: Some(vec!["orchestration:read".to_owned()]),
+            expires_at: None,
+        };
+        assert!(read_only.can_read());
+        assert!(!read_only.can_operate());
+
+        let unauthenticated = AuthSessionState {
+            authenticated: false,
+            scopes: vec!["orchestration:operate".to_owned()],
+            ..Default::default()
+        };
+        assert!(!unauthenticated.can_read());
+        assert!(!unauthenticated.can_operate());
+    }
+
+    #[test]
+    fn incumbent_fallback_url_preserves_environment_and_thread() {
+        let base = Url::parse("https://sail.example.test").unwrap();
+        let url = incumbent_fallback_url(&base, Some("env-1"), Some("thread-9"), None).unwrap();
+        assert_eq!(url.as_str(), "https://sail.example.test/env-1/thread-9");
+        let diff_url =
+            incumbent_fallback_url(&base, Some("env-1"), Some("thread-9"), Some("diff")).unwrap();
+        assert_eq!(
+            diff_url.as_str(),
+            "https://sail.example.test/env-1/thread-9?panel=diff"
+        );
+    }
+}
