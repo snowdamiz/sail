@@ -1141,7 +1141,7 @@
     {
       "id": "desktop-updater-formats",
       "status": "missing",
-      "detail": "Debian full downloads through the packaged loopback feed have paired receipts. Public feeds, interactive privilege prompts, native amd64, AppImage and macOS updater configurations still need scoped repeat qualification."
+      "detail": "The packaged loopback feed has paired Debian full-download receipts and an arm64 AppImage extract-and-run fallback receipt pair. Public feeds, differential downloads, interactive privilege prompts, native amd64, x64 AppImage and macOS updater configurations still need scoped repeat qualification."
     }
   ],
   "observations": [
@@ -11715,6 +11715,261 @@
               "kind": "updater-screenshot",
               "path": "observations/electron-linux-x64/deb-update/witnessed/b/update-reopened.png",
               "sha256": "a02f9473fa62bf68545a9e044b924395daf5e8b08e44733eaed33104df342c27"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "available",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-appimage-extract-and-run-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/terminal.png",
+              "sha256": "4244a5d4346f1a3e9494c12710d81c0cdb4d8ee654d275f59b229362e0c43aea"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/state.json",
+              "sha256": "d966a0388d52493ae0a496635bde86865ef770d3ff6da13eaa4211414a1af440"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/update-available.png",
+              "sha256": "24d4bb89d2d2af25104bc2d275c6457582abff2d1a38d34014a036968dba4621"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/terminal.png",
+              "sha256": "be18ea37af0aa17993b75b9a6dabe70896612318f55bda651854a7056fb330ae"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/state.json",
+              "sha256": "9261aaec287cee38b7fe280445ee51a816d10a3d74abdb2f018d333246375c91"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/update-available.png",
+              "sha256": "33cd464208888950612e6029c0ec53de0659cc0575ef1486ded05e7b58d37856"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "failed-recovery",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-appimage-extract-and-run-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/terminal.png",
+              "sha256": "4244a5d4346f1a3e9494c12710d81c0cdb4d8ee654d275f59b229362e0c43aea"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/state.json",
+              "sha256": "d966a0388d52493ae0a496635bde86865ef770d3ff6da13eaa4211414a1af440"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/update-rejected.png",
+              "sha256": "a864a46da8da2c73be96a3e22a2b9e3d650406b513839ad5200d0126badac920"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/terminal.png",
+              "sha256": "be18ea37af0aa17993b75b9a6dabe70896612318f55bda651854a7056fb330ae"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/state.json",
+              "sha256": "9261aaec287cee38b7fe280445ee51a816d10a3d74abdb2f018d333246375c91"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/update-rejected.png",
+              "sha256": "9810e35ba6ee3a61964d0bf33aa484239164cec6398b11fa50a05fa318fe6979"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "installed",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-appimage-extract-and-run-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/terminal.png",
+              "sha256": "4244a5d4346f1a3e9494c12710d81c0cdb4d8ee654d275f59b229362e0c43aea"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/state.json",
+              "sha256": "d966a0388d52493ae0a496635bde86865ef770d3ff6da13eaa4211414a1af440"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/a/update-reopened.png",
+              "sha256": "f207c0b9da4afa80c9147af9c4970d4a76d8b946f0e8b80d269b2799560e1ed1"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-appimage-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/terminal.png",
+              "sha256": "be18ea37af0aa17993b75b9a6dabe70896612318f55bda651854a7056fb330ae"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/process.json",
+              "sha256": "bd481d72308dba0a28139f766846ebaae5ba776dff41e97485dc0d0d6bca59d2"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/state.json",
+              "sha256": "9261aaec287cee38b7fe280445ee51a816d10a3d74abdb2f018d333246375c91"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/update-reopened.png",
+              "sha256": "f207c0b9da4afa80c9147af9c4970d4a76d8b946f0e8b80d269b2799560e1ed1"
             }
           ]
         }

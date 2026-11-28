@@ -719,5 +719,10 @@
         "states": ["available", "failed-recovery", "installed"]
       }
     }
+  },
+  "arm64AppImageUpdaterWitnesses": {
+    "path": "electron-linux-arm64/appimage-update/witnessed",
+    "scope": "Two isolated native arm64 containers on Debian 13.8 under Xvfb upgraded the published v0.1.17 AppImage to v0.1.18 with APPIMAGE_EXTRACT_AND_RUN=1. The mirror rejected byte ranges and the app downloaded the full archive in both phases. The corrupt manifest kept the original executable and completed Replay payloads. The published retry replaced the executable, relaunched on the same host and reopened the saved Replay thread.",
+    "states": ["available", "failed-recovery", "installed"]
   }
 }

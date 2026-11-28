@@ -127,6 +127,8 @@ Replace both AppImage SHA-512 entries in a scratch copy of the manifest. In **Se
 
 The [AppImage update receipt](../observations/electron-linux-arm64/appimage-update/receipt.json) records both archive digests, the failed and successful downloads, and the restarted app. This run covers the loopback full-download path. The public network feed, differential downloads, and the x64 AppImage updater need separate runs.
 
+The paired arm64 captures under [witnessed](../observations/electron-linux-arm64/appimage-update/witnessed) keep the original AppImage digest through checksum rejection and match the published successor digest after relaunch. Both runs receive a range rejection before each full download. Pass `--appimage` to the Linux updater retention command below to verify this fixture.
+
 ## Published Debian package update
 
 Install the architecture's v0.1.17 Debian package in a disposable Debian 13.8 container. Include `/usr/share/doc/sail/*` in dpkg's path filters. Launch the installed desktop as an unprivileged fixture user under Xvfb with `--no-sandbox`. This fixture grants the user passwordless root access through `sudo /bin/bash` inside the container, which runs with external networking disabled and the package inputs mounted read-only. Verify the package with `dpkg --verify sail` as root.
@@ -137,7 +139,7 @@ Run [the saved-thread fingerprint check](upgrade_state.py) against the fixture d
 
 The [arm64 receipt](../observations/electron-linux-arm64/deb-update/receipt.json) and [x64 receipt](../observations/electron-linux-x64/deb-update/receipt.json) record the checks for the packaged updater through sudo and dpkg. The x64 run used amd64 emulation. Interactive privilege prompts and the public network feed need separate runs.
 
-Use `python3 runtime/retain-deb-update.py ARCH BEFORE_RELEASE AFTER_RELEASE SEED FIRST REPEAT OUT THREAD` from `tests/migration/incumbent` to verify two retained capture directories. The verifier reads their container IDs, update logs, full state checkpoints, and screenshots. It also rehashes both release packages and compares each installed ASAR with the one in its package. Format the two JSON receipts in each output directory, then run `sail-migration-coverage --render-deb-update DIRECTORY` to render their terminal summary. The coverage audit binds the phase screenshot and both receipts to the witnessed installation.
+Use `python3 runtime/retain-desktop-update.py ARCH BEFORE_RELEASE AFTER_RELEASE SEED FIRST REPEAT OUT THREAD` from `tests/migration/incumbent` to verify two retained capture directories. The verifier reads their container IDs, update logs, full state checkpoints, and screenshots. It rehashes both release packages and compares the installed ASARs for Debian or the executable digests for AppImage. Format the two JSON receipts in each output directory, then run `sail-migration-coverage --render-desktop-update DIRECTORY` to render their terminal summaries. The coverage audit binds the phase screenshot and both receipts to the witnessed installation.
 
 ## Published OCI runtime
 

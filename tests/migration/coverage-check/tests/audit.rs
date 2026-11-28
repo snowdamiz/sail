@@ -83,6 +83,15 @@ impl Fixture {
     }
 
     fn process(case_id: &str, state: &str, platform: &str) -> Self {
+        Self::process_configuration(case_id, state, platform, None)
+    }
+
+    fn process_configuration(
+        case_id: &str,
+        state: &str,
+        platform: &str,
+        configuration: Option<&str>,
+    ) -> Self {
         let mut fixture = Self::new();
         let source = fixture.repo.join("tests/migration/incumbent");
         let original: Value =
@@ -102,6 +111,7 @@ impl Fixture {
                 record["caseId"] == case_id
                     && record["platformId"] == platform
                     && record["state"] == state
+                    && configuration.is_none_or(|id| record["configurationId"] == id)
             })
             .unwrap();
         fixture.catalog["cases"] = json!([case]);
@@ -277,6 +287,65 @@ fn verifies_both_published_debian_updaters() {
             assert_eq!(report["verifiedDebianUpdaterObservations"], 1);
         }
     }
+}
+
+fn appimage_update(state: &str) -> Fixture {
+    Fixture::process_configuration(
+        "updater",
+        state,
+        "electron-linux-arm64",
+        Some("debian-13.8-arm64-appimage-extract-and-run-loopback-full-download"),
+    )
+}
+
+#[test]
+fn verifies_the_arm64_appimage_updater_without_crediting_debian() {
+    for state in ["available", "failed-recovery", "installed"] {
+        let result = appimage_update(state).run();
+        assert!(
+            result.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["verifiedAppImageUpdaterObservations"], 1);
+        assert_eq!(report["verifiedDebianUpdaterObservations"], 0);
+    }
+}
+
+#[test]
+fn requires_the_appimage_range_failure_before_both_downloads() {
+    let mut fixture = appimage_update("installed");
+    fixture.edit_process_json(0, "process-transcript", |process| {
+        process["feed"]["requests"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|request| !(request[1] == 416 && request[2] == false));
+    });
+    fixture
+        .rejects("AppImage updater did not fall back to both full downloads after range rejection");
+}
+
+#[test]
+fn rejects_an_appimage_replacement_at_checksum_rejection() {
+    let mut fixture = appimage_update("failed-recovery");
+    fixture.edit_process_json(0, "process-transcript", |process| {
+        process["installedAppImage"]["afterChecksumRejection"] =
+            process["installedAppImage"]["afterInstall"].clone();
+    });
+    fixture.rejects("AppImage updater did not preserve and replace the matching executable");
+}
+
+#[test]
+fn rejects_a_debian_archive_in_the_appimage_configuration() {
+    let mut fixture = appimage_update("available");
+    let debian = Fixture::process("updater", "available", "electron-linux-arm64");
+    for run in 0..2 {
+        fixture.catalog["observations"][0]["runs"][run]["environment"]["installerAssetDigest"] =
+            debian.catalog["observations"][0]["runs"][run]["environment"]["installerAssetDigest"]
+                .clone();
+    }
+    fixture.rejects("AppImage updater run provenance disagrees with its release or configuration");
 }
 
 #[test]

@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "arch": "arm64",
+  "distribution": "Debian 13.8",
+  "artifacts": {
+    "before": {
+      "name": "Sail-arm64.AppImage",
+      "sha256": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+      "sha512": "tSQsj/hYrY6hT9xm+ScB3zwcxAR8aYiHs5m/0i+Tb7FYeckaMgDJCn0VwzCOAPbRG6mglhed4EIJ+jojRzHMcA==",
+      "size": 248762685,
+      "manifestSha256": "09549f5abac8acb095bde12908f7c5879a7866eef78185f245604b95ed4d229e"
+    },
+    "after": {
+      "name": "Sail-arm64.AppImage",
+      "sha256": "889b06160d37fb9f0ab8e0b5d5eecd15beee2565b35c5f73119264c92161bec7",
+      "sha512": "bu0DzEheoPUj5Q6kTSUIKdieMNSJUa7jNc1MJtd4yss7Y7VVgnhp57nkGHSCeKc+yZXeVWY+6e2Qs6oOGtEiEA==",
+      "size": 248999886,
+      "manifestSha256": "e92a1596b1bad044765ad787e8e204a3f120710c74c6a08a18ae3d0f99409e22"
+    }
+  },
+  "execution": "APPIMAGE_EXTRACT_AND_RUN=1",
+  "installedAppImage": {
+    "before": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+    "afterChecksumRejection": "d0e469c17aa9a5500be74c70fb0a497bb0bd4f8f8178ab9216ff4d3e5e89d09c",
+    "afterInstall": "889b06160d37fb9f0ab8e0b5d5eecd15beee2565b35c5f73119264c92161bec7"
+  },
+  "badManifestSha256": "a5285145b7c4ae29c37a4b86228718d9c4dbf5e170e219b9497436fb1fb1363e",
+  "feed": {
+    "mode": "packaged test-feed override to a loopback mirror",
+    "requests": [
+      ["/latest-linux-arm64.yml", 200, true],
+      ["/latest-linux-arm64.yml", 200, true],
+      ["/Sail-arm64.AppImage", 416, true],
+      ["/Sail-arm64.AppImage", 200, true],
+      ["/latest-linux-arm64.yml", 200, false],
+      ["/latest-linux-arm64.yml", 200, false],
+      ["/Sail-arm64.AppImage", 416, false],
+      ["/Sail-arm64.AppImage", 200, false],
+      ["/latest-linux-arm64.yml", 200, false]
+    ]
+  },
+  "before": {
+    "version": "0.1.17",
+    "migration": 118
+  },
+  "after": {
+    "version": "0.1.18",
+    "migration": 118,
+    "protocol": 2,
+    "environmentIdentityPreserved": true,
+    "sameRunAndMessages": true,
+    "runs": 1,
+    "messages": 3,
+    "automaticRelaunch": true
+  },
+  "confirmationText": "Install update 0.1.18 and restart T3 Code?",
+  "reportedStates": {
+    "offered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": null,
+      "canRetry": false
+    },
+    "failed": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "recovered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "ready": {
+      "enabled": true,
+      "status": "downloaded",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": "0.1.18",
+      "errorContext": null,
+      "canRetry": true
+    }
+  },
+  "transitions": ["checksum-mismatch", "downloaded", "appimage-relaunch", "before-quit"]
+}

@@ -12,14 +12,16 @@ use crate::catalog::{Artifact, Cell, Observation, Run};
 
 mod capture_witness;
 mod chromium_chat;
-mod deb_update;
+mod desktop_update;
 mod display;
 mod linux_cli;
 mod navigation;
 mod oci;
 mod process_terminal;
 mod service_upgrade;
-pub(crate) use deb_update::{render_deb_update_terminal, verify_deb_update};
+pub(crate) use desktop_update::{
+    DesktopUpdateKind, render_desktop_update_terminal, verify_desktop_update,
+};
 pub(crate) use linux_cli::{render_cli_terminal, verify_linux_cli_lifecycle};
 pub(crate) use oci::{oci_manifest, render_oci_terminal, verify_oci_lifecycle};
 pub(crate) use service_upgrade::{render_service_terminal, verify_service_upgrade};
