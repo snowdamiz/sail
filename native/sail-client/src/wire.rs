@@ -552,7 +552,11 @@ pub enum ShellStreamItem {
     #[serde(rename = "snapshot-required")]
     SnapshotRequired,
     #[serde(rename = "snapshot")]
-    Snapshot { snapshot: ShellSnapshot },
+    Snapshot {
+        snapshot: ShellSnapshot,
+        #[serde(rename = "resolvedRepositoryIdentityRoots", default)]
+        resolved_repository_identity_roots: Option<Vec<String>>,
+    },
     #[serde(rename = "project.updated")]
     ProjectUpdated {
         sequence: u64,
@@ -633,6 +637,8 @@ pub struct TurnItem {
     pub message_id: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
+    #[serde(rename = "textOmitted", default)]
+    pub text_omitted: bool,
     #[serde(default)]
     pub streaming: Option<bool>,
 }

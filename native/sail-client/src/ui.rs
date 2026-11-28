@@ -224,11 +224,12 @@ impl ChatApp {
         if self.state.select_thread(thread_id.clone()) {
             self.last_message_count = 0;
             self.last_text_len = 0;
+            let after_sequence = self.state.selected_thread_cursor();
             let _ = self
                 .transport_tx
                 .unbounded_send(TransportCommand::SelectThread {
                     thread_id,
-                    after_sequence: None,
+                    after_sequence,
                 });
             let title = self.state.active_thread_title();
             let label = format!("Message {title}");

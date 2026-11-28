@@ -162,9 +162,29 @@ impl RpcProtocolDriver {
         let mut step = DriverStep::default();
         step.events
             .push(TransportEvent::ThreadSelected(thread_id.clone()));
-        let cursor = after_sequence.or_else(|| self.thread_sequences.get(&thread_id).copied());
-        self.start_thread_subscription(&mut step, thread_id, cursor);
+        match after_sequence {
+            Some(seq) => {
+                self.thread_sequences.insert(thread_id.clone(), seq);
+            }
+            None => {
+                self.thread_sequences.remove(&thread_id);
+            }
+        }
+        self.start_thread_subscription(&mut step, thread_id, after_sequence);
         step
+    }
+
+    /// Records a thread selection while disconnected so reconnect subscribes to the latest thread.
+    pub fn queue_thread_selection(&mut self, thread_id: String, after_sequence: Option<u64>) {
+        self.active_thread_id = Some(thread_id.clone());
+        match after_sequence {
+            Some(seq) => {
+                self.thread_sequences.insert(thread_id, seq);
+            }
+            None => {
+                self.thread_sequences.remove(&thread_id);
+            }
+        }
     }
 
     pub fn cancel_thread_stream(&mut self) -> DriverStep {
@@ -257,19 +277,26 @@ impl RpcProtocolDriver {
                 step.saw_pong = true;
             }
             ServerFrame::Chunk { request_id, values } => {
-                // Always ack chunks immediately so Effect RPC keeps streaming.
-                step.outbound.push(ClientFrame::ack(request_id.clone()));
                 let Some(kind) = self.in_flight.get(&request_id).cloned() else {
                     return step;
                 };
+                // Ack chunks for active streams so Effect RPC keeps streaming.
+                step.outbound.push(ClientFrame::ack(request_id.clone()));
                 match kind {
                     RequestKind::ShellStream => {
                         let mut needs_full_snapshot = false;
                         for val in values {
                             if let Ok(item) = serde_json::from_value::<ShellStreamItem>(val) {
                                 match &item {
-                                    ShellStreamItem::Snapshot { snapshot } => {
-                                        self.shell_sequence = Some(snapshot.snapshot_sequence);
+                                    ShellStreamItem::Snapshot {
+                                        snapshot,
+                                        resolved_repository_identity_roots,
+                                    } => {
+                                        if resolved_repository_identity_roots.is_none()
+                                            || self.shell_sequence.is_none()
+                                        {
+                                            self.shell_sequence = Some(snapshot.snapshot_sequence);
+                                        }
                                     }
                                     ShellStreamItem::ProjectUpdated { sequence, .. }
                                     | ShellStreamItem::ProjectRemoved { sequence, .. }
@@ -436,12 +463,28 @@ impl RpcProtocolDriver {
 
     fn handle_exit(&mut self, kind: RequestKind, exit: RpcExit, step: &mut DriverStep) {
         match kind {
-            RequestKind::ServerConfig => {
-                if let RpcExit::Success { value } = exit {
+            RequestKind::ServerConfig => match exit {
+                RpcExit::Success { value } => {
                     let info = ServerEnvironmentInfo::from_config_value(&value);
                     step.events.push(TransportEvent::EnvironmentInfo(info));
                 }
-            }
+                RpcExit::Failure { .. } => {
+                    if let Some(failure) = RpcFailure::from_exit(&exit) {
+                        match failure {
+                            RpcFailure::Interrupted => {}
+                            RpcFailure::EnvironmentAuthorization { message, .. } => {
+                                step.fatal_auth_error = Some(message);
+                            }
+                            other => {
+                                step.events.push(TransportEvent::CommandFailed {
+                                    command_id: String::new(),
+                                    failure: other,
+                                });
+                            }
+                        }
+                    }
+                }
+            },
             RequestKind::DispatchCommand { command_id } => match exit {
                 RpcExit::Success { value } => {
                     if self
@@ -570,5 +613,93 @@ mod tests {
             ev,
             TransportEvent::CommandAccepted { command_id, .. } if command_id == "cmd-once"
         )));
+    }
+
+    #[test]
+    fn select_thread_without_cursor_requests_fresh_snapshot_and_queue_survives_reconnect() {
+        let mut driver = RpcProtocolDriver::new(Some("thread-a".to_owned()), "web");
+        let _ = driver.on_socket_open();
+
+        // Advance thread-a cursor to 10.
+        let chunk = serde_json::json!({
+            "_tag": "Chunk",
+            "requestId": "3",
+            "values": [{
+                "kind": "snapshot",
+                "snapshotSequence": 10,
+                "projection": {
+                    "thread": { "id": "thread-a", "projectId": "p1", "title": "A" },
+                    "updatedAt": "2026-11-28T00:00:00Z",
+                    "messages": [],
+                    "runs": [],
+                    "turnItems": [],
+                    "visibleTurnItems": []
+                }
+            }]
+        });
+        for frame in decode_server_frames(&chunk.to_string()).unwrap() {
+            let _ = driver.on_server_frame(frame);
+        }
+        assert_eq!(driver.thread_cursor("thread-a"), Some(10));
+
+        // Selecting thread-a with after_sequence = None clears stale cursor and requests a snapshot.
+        let _ = driver.select_thread("thread-b".to_owned(), None);
+        let reselect = driver.select_thread("thread-a".to_owned(), None);
+        assert_eq!(driver.thread_cursor("thread-a"), None);
+        assert!(matches!(
+            reselect.outbound.last(),
+            Some(ClientFrame::Request { tag, payload, .. })
+                if tag == METHOD_SUBSCRIBE_THREAD && payload.get("afterSequence").is_none()
+        ));
+
+        // Queueing a selection while disconnected ensures reconnect subscribes to thread-c.
+        driver.queue_thread_selection("thread-c".to_owned(), Some(25));
+        let reopened = driver.on_socket_open();
+        assert!(reopened.outbound.iter().any(|frame| matches!(
+            frame,
+            ClientFrame::Request { tag, payload, .. }
+                if tag == METHOD_SUBSCRIBE_THREAD
+                    && payload.get("threadId").and_then(Value::as_str) == Some("thread-c")
+                    && payload.get("afterSequence").and_then(Value::as_u64) == Some(25)
+        )));
+    }
+
+    #[test]
+    fn ignores_chunks_for_interrupted_streams_and_surfaces_server_config_auth_failure() {
+        let mut driver = RpcProtocolDriver::new(Some("thread-a".to_owned()), "web");
+        let _ = driver.on_socket_open();
+        let _ = driver.cancel_thread_stream();
+
+        // Late chunk arriving for interrupted requestId "3" must not be Acked.
+        let late_chunk = serde_json::json!({
+            "_tag": "Chunk",
+            "requestId": "3",
+            "values": [{ "kind": "synchronized" }]
+        });
+        for frame in decode_server_frames(&late_chunk.to_string()).unwrap() {
+            let step = driver.on_server_frame(frame);
+            assert!(step.outbound.is_empty());
+            assert!(step.events.is_empty());
+        }
+
+        // Auth failure on ServerConfig (requestId "1") must set fatal_auth_error.
+        let auth_exit = serde_json::json!({
+            "_tag": "Exit",
+            "requestId": "1",
+            "exit": {
+                "_tag": "Failure",
+                "cause": [{
+                    "_tag": "Fail",
+                    "error": {
+                        "_tag": "EnvironmentAuthorizationError",
+                        "message": "Session revoked"
+                    }
+                }]
+            }
+        });
+        for frame in decode_server_frames(&auth_exit.to_string()).unwrap() {
+            let step = driver.on_server_frame(frame);
+            assert_eq!(step.fatal_auth_error.as_deref(), Some("Session revoked"));
+        }
     }
 }

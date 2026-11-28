@@ -4,6 +4,8 @@
 //! `packages/client-runtime/src/state/threadStream.ts`, and
 //! `packages/client-runtime/src/state/orchestrationV2Projection.ts`.
 
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
 use crate::wire::{
@@ -83,6 +85,31 @@ impl ShellState {
         self.threads = snapshot.threads;
     }
 
+    pub fn apply_enrichment_snapshot(
+        &mut self,
+        snapshot: ShellSnapshot,
+        resolved_roots: &[String],
+    ) {
+        if !self.has_snapshot {
+            self.apply_snapshot(snapshot);
+            return;
+        }
+        let resolved: HashSet<&str> = resolved_roots.iter().map(String::as_str).collect();
+        let next_by_id: HashMap<&str, &ProjectShell> = snapshot
+            .projects
+            .iter()
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        for project in &mut self.projects {
+            if let Some(candidate) = next_by_id.get(project.id.as_str())
+                && candidate.workspace_root == project.workspace_root
+                && (resolved.is_empty() || resolved.contains(project.workspace_root.as_str()))
+            {
+                project.title = candidate.title.clone();
+            }
+        }
+    }
+
     pub fn mark_disconnected(&mut self) {
         self.synchronized = false;
         if self.has_snapshot {
@@ -102,8 +129,15 @@ impl ShellState {
                     self.stale = true;
                 }
             }
-            ShellStreamItem::Snapshot { snapshot } => {
-                self.apply_snapshot(snapshot);
+            ShellStreamItem::Snapshot {
+                snapshot,
+                resolved_repository_identity_roots,
+            } => {
+                if let Some(roots) = resolved_repository_identity_roots {
+                    self.apply_enrichment_snapshot(snapshot, &roots);
+                } else {
+                    self.apply_snapshot(snapshot);
+                }
             }
             ShellStreamItem::ProjectUpdated { sequence, project } => {
                 if sequence <= self.snapshot_sequence {
@@ -292,39 +326,38 @@ impl ThreadState {
         let Some(projection) = &self.projection else {
             return Vec::new();
         };
-        if !projection.messages.is_empty() {
-            return projection
-                .messages
-                .iter()
-                .map(|m| TranscriptMessage {
-                    id: m.id.clone(),
-                    role: m.role.clone(),
-                    text: m.text.clone(),
-                    streaming: m.streaming,
-                })
-                .collect();
-        }
-        projection
-            .visible_turn_items
+        let mut out: Vec<TranscriptMessage> = projection
+            .messages
             .iter()
-            .filter_map(|row| {
-                let role = match row.item.item_type.as_str() {
-                    "user_message" => "user",
-                    "assistant_message" => "assistant",
-                    _ => return None,
-                };
-                Some(TranscriptMessage {
-                    id: row
-                        .item
-                        .message_id
-                        .clone()
-                        .unwrap_or_else(|| row.item.id.clone()),
+            .map(|m| TranscriptMessage {
+                id: m.id.clone(),
+                role: m.role.clone(),
+                text: m.text.clone(),
+                streaming: m.streaming,
+            })
+            .collect();
+        let mut seen: HashSet<String> = out.iter().map(|m| m.id.clone()).collect();
+        for row in &projection.visible_turn_items {
+            let role = match row.item.item_type.as_str() {
+                "user_message" => "user",
+                "assistant_message" => "assistant",
+                _ => continue,
+            };
+            let id = row
+                .item
+                .message_id
+                .clone()
+                .unwrap_or_else(|| row.item.id.clone());
+            if seen.insert(id.clone()) {
+                out.push(TranscriptMessage {
+                    id,
                     role: role.to_owned(),
                     text: row.item.text.clone().unwrap_or_default(),
                     streaming: row.item.streaming.unwrap_or(false),
-                })
-            })
-            .collect()
+                });
+            }
+        }
+        out
     }
 }
 
@@ -382,11 +415,12 @@ fn apply_domain_event(projection: &mut ThreadProjection, event: &DomainEvent) {
         "turn-item.updated" => {
             if let Ok(mut item) = serde_json::from_value::<TurnItem>(event.payload.clone()) {
                 // Restore deduped message body if the server omitted text on a turn item.
-                if item.text.is_none()
+                if (item.text.is_none() || item.text_omitted || item.text.as_deref() == Some(""))
                     && let Some(mid) = &item.message_id
                     && let Some(msg) = projection.messages.iter().rev().find(|m| &m.id == mid)
                 {
                     item.text = Some(msg.text.clone());
+                    item.text_omitted = false;
                 }
                 upsert_by_id(&mut projection.turn_items, item.clone(), |t| t.id.as_str());
                 upsert_visible_turn_item(&mut projection.visible_turn_items, item);
@@ -457,6 +491,7 @@ pub struct ChatState {
     pub shell: ShellState,
     pub selected_thread_id: Option<String>,
     pub thread: Option<ThreadState>,
+    pub thread_cache: HashMap<String, ThreadState>,
     pub pending_dispatch: Option<PendingMessageDispatch>,
     pub stop_in_flight: bool,
     pub last_receipt_sequence: Option<u64>,
@@ -475,6 +510,7 @@ impl ChatState {
             shell: ShellState::default(),
             selected_thread_id: initial_thread_id,
             thread,
+            thread_cache: HashMap::new(),
             pending_dispatch: None,
             stop_in_flight: false,
             last_receipt_sequence: None,
@@ -521,12 +557,28 @@ impl ChatState {
         "Sail".to_owned()
     }
 
+    pub fn selected_thread_cursor(&self) -> Option<u64> {
+        self.thread
+            .as_ref()
+            .filter(|t| t.projection.is_some())
+            .map(|t| t.sequence)
+    }
+
     pub fn select_thread(&mut self, thread_id: String) -> bool {
         if self.selected_thread_id.as_deref() == Some(thread_id.as_str()) {
             return false;
         }
+        if let Some(prev) = self.thread.take()
+            && prev.projection.is_some()
+        {
+            self.thread_cache.insert(prev.thread_id.clone(), prev);
+        }
         self.selected_thread_id = Some(thread_id.clone());
-        self.thread = Some(ThreadState::new(thread_id));
+        let next = self
+            .thread_cache
+            .remove(&thread_id)
+            .unwrap_or_else(|| ThreadState::new(thread_id));
+        self.thread = Some(next);
         self.stop_in_flight = false;
         self.error_banner = None;
         true
@@ -566,6 +618,9 @@ impl ChatState {
         if let Some(thread) = &mut self.thread {
             thread.mark_disconnected();
         }
+        for cached in self.thread_cache.values_mut() {
+            cached.mark_disconnected();
+        }
         self.stop_in_flight = false;
         self.connection = ConnectionPhase::Reconnecting {
             attempt,
@@ -579,6 +634,9 @@ impl ChatState {
         self.shell.mark_disconnected();
         if let Some(thread) = &mut self.thread {
             thread.mark_disconnected();
+        }
+        for cached in self.thread_cache.values_mut() {
+            cached.mark_disconnected();
         }
         self.pending_dispatch = None;
         self.stop_in_flight = false;
@@ -850,5 +908,88 @@ mod tests {
         });
         assert!(state.connection.is_revoked());
         assert!(!state.can_send());
+    }
+
+    #[test]
+    fn enrichment_snapshot_preserves_threads_and_non_matching_projects() {
+        let mut shell = ShellState::default();
+        shell.apply_item(ShellStreamItem::Snapshot {
+            snapshot: ShellSnapshot {
+                schema_version: 2,
+                snapshot_sequence: 12,
+                projects: vec![
+                    ProjectShell {
+                        id: "p-1".to_owned(),
+                        title: "Alpha".to_owned(),
+                        workspace_root: "/repo/a".to_owned(),
+                    },
+                    ProjectShell {
+                        id: "p-2".to_owned(),
+                        title: "Beta".to_owned(),
+                        workspace_root: "/repo/b".to_owned(),
+                    },
+                ],
+                threads: vec![ThreadShell {
+                    id: "t-1".to_owned(),
+                    project_id: "p-1".to_owned(),
+                    title: "Existing thread".to_owned(),
+                    updated_at: "2026-11-28T00:00:00Z".to_owned(),
+                    created_at: "2026-11-28T00:00:00Z".to_owned(),
+                    archived_at: None,
+                    deleted_at: None,
+                    model_selection: None,
+                    runtime_mode: None,
+                    interaction_mode: None,
+                }],
+                archived_threads: vec![],
+            },
+            resolved_repository_identity_roots: None,
+        });
+
+        // Enrichment refresh carries only a subset of projects and an empty threads array.
+        shell.apply_item(ShellStreamItem::Snapshot {
+            snapshot: ShellSnapshot {
+                schema_version: 2,
+                snapshot_sequence: 0,
+                projects: vec![ProjectShell {
+                    id: "p-1".to_owned(),
+                    title: "Alpha Enriched".to_owned(),
+                    workspace_root: "/repo/a".to_owned(),
+                }],
+                threads: vec![],
+                archived_threads: vec![],
+            },
+            resolved_repository_identity_roots: Some(vec!["/repo/a".to_owned()]),
+        });
+
+        assert_eq!(shell.snapshot_sequence, 12);
+        assert_eq!(shell.threads.len(), 1);
+        assert_eq!(shell.threads[0].id, "t-1");
+        assert_eq!(shell.projects.len(), 2);
+        assert_eq!(shell.projects[0].title, "Alpha Enriched");
+        assert_eq!(shell.projects[1].title, "Beta");
+    }
+
+    #[test]
+    fn reselecting_previously_visited_thread_preserves_projection_and_cursor() {
+        let mut state = ChatState::new("Local Sail", Some("t-1".to_owned()));
+        state.apply_thread_item(
+            "t-1",
+            ThreadStreamItem::Snapshot {
+                snapshot_sequence: 7,
+                projection: Box::new(sample_projection("t-1", "Thread One")),
+                history_cursor: None,
+                has_more_history: false,
+            },
+        );
+        assert_eq!(state.selected_thread_cursor(), Some(7));
+
+        assert!(state.select_thread("t-2".to_owned()));
+        assert_eq!(state.selected_thread_cursor(), None);
+
+        // Switching back to t-1 restores its cached projection & cursor immediately.
+        assert!(state.select_thread("t-1".to_owned()));
+        assert_eq!(state.selected_thread_cursor(), Some(7));
+        assert_eq!(state.active_thread_title(), "Thread One");
     }
 }

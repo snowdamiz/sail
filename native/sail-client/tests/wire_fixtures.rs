@@ -360,8 +360,11 @@ fn replays_incumbent_replay_v2_across_disconnect_and_cursor_resume() {
     let thread = state.thread.as_ref().unwrap();
     assert_eq!(thread.sequence, 61);
     assert_eq!(thread.latest_run_status(), Some("completed"));
-    assert_eq!(thread.ordered_messages().len(), 1);
-    assert_eq!(thread.ordered_messages()[0].text, "Give me a short tour");
+    let ordered = thread.ordered_messages();
+    assert_eq!(ordered.len(), 2);
+    assert_eq!(ordered[0].text, "Give me a short tour");
+    assert_eq!(ordered[1].role, "assistant");
+    assert!(ordered[1].text.contains("single math module"));
 }
 
 #[test]
