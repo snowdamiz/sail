@@ -11,9 +11,9 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadId,
-  type ContextMenuSource,
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { msg } from "gt-react";
@@ -24,10 +24,17 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
+  type ThreadActionMenuSessionTransferState,
 } from "../components/threadActionMenu.logic";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import {
+  dispatchSessionTransferMenuAction,
+  isSessionTransferMenuAction,
+  resolveSessionTransferMenuContext,
+  subscribeSessionTransferMenuUpdates,
+} from "../lib/sessionTransferMenu";
 import { m } from "../i18n/messages";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadEnvironment } from "../state/threads";
@@ -53,6 +60,8 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+
+let nextThreadActionMenuId = 0;
 
 function failureToast(title: string, error: unknown) {
   toastManager.add(
@@ -140,7 +149,7 @@ export function useThreadActionMenu(input: {
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
-      const items = buildThreadActionMenuItems({
+      const baseMenuState = {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
@@ -158,8 +167,35 @@ export function useThreadActionMenu(input: {
         snoozePresets,
         canShareWithGuest,
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+      } as const;
+      const buildItems = (sessionTransfer: ThreadActionMenuSessionTransferState | null) =>
+        buildThreadActionMenuItems({
+          ...baseMenuState,
+          sessionTransfer,
+        });
+      const menuId = `thread-action-menu:${++nextThreadActionMenuId}`;
+      let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
+        revalidate: true,
       });
-      const clicked = await settlePromise(() => api.contextMenu.show(items, position, source));
+      let lastTransferStateJson = JSON.stringify(sessionTransferContext?.menuState ?? null);
+      const unsubscribeTransferMenu = subscribeSessionTransferMenuUpdates(() => {
+        const nextContext = resolveSessionTransferMenuContext(threadRef, {
+          revalidate: false,
+        });
+        const nextJson = JSON.stringify(nextContext?.menuState ?? null);
+        if (nextJson === lastTransferStateJson) return;
+        lastTransferStateJson = nextJson;
+        sessionTransferContext = nextContext;
+        void api.contextMenu.update(buildItems(nextContext?.menuState ?? null), menuId);
+      });
+      const clicked = await settlePromise(() =>
+        api.contextMenu.show(
+          buildItems(sessionTransferContext?.menuState ?? null),
+          position,
+          source,
+          menuId,
+        ),
+      ).finally(unsubscribeTransferMenu);
       if (clicked._tag === "Failure" || clicked.value === null) return;
       const action: ThreadActionMenuId = clicked.value;
       if (
@@ -172,6 +208,15 @@ export function useThreadActionMenu(input: {
           m(msg("Thread action unavailable")),
           new Error(m(msg("This connection cannot change threads."))),
         );
+        return;
+      }
+      if (isSessionTransferMenuAction(action)) {
+        await dispatchSessionTransferMenuAction({
+          action,
+          context: sessionTransferContext,
+          threadRef,
+          threadTitle: thread.title,
+        });
         return;
       }
       if (action.startsWith("snooze:")) {

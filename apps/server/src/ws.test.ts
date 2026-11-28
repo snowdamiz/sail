@@ -40,6 +40,7 @@ import {
   WsServerRefreshProvidersRpc,
   WsSubscribeServerConfigRpc,
   type AuthAccessStreamEvent,
+  type BoatEvent,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
@@ -1764,6 +1765,179 @@ it.effect("on-demand clients get provider config without workspace snapshots", (
       ),
     ),
   ),
+);
+
+it.effect(
+  "publishes live hasConfiguredBoats config updates from passive Boat state events without spawning sail-boatd",
+  () =>
+    Effect.gen(function* () {
+      const passiveHub = yield* PubSub.unbounded<BoatEvent>();
+      const responses = yield* Queue.unbounded<unknown>();
+      let eventsSubscribed = false;
+      let invokeCalled = false;
+
+      const configRpcServices = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(BoatSupervisor.BoatSupervisor)({
+          hasConfiguredBoats: Effect.succeed(false),
+          passiveEvents: Stream.fromPubSub(passiveHub),
+          events: Stream.unwrap(
+            Effect.sync(() => {
+              eventsSubscribed = true;
+              return Stream.empty;
+            }),
+          ),
+          invoke: () =>
+            Effect.sync(() => {
+              invokeCalled = true;
+              return { data: null };
+            }),
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({
+          resolveAvailableEditors: () => Effect.succeed([]),
+          resolveFileManagerRevealKind: () => Effect.undefined,
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          streamChanges: Stream.never,
+          refresh: () => Effect.succeed([]),
+          refreshWorkspaceSnapshot: () => Effect.succeed([]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([]),
+          getInstance: () => Effect.undefined,
+        }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          streamChanges: Stream.make([]),
+          refresh: Effect.void,
+        }),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+          resolveTargets: () => Effect.succeed([]),
+        }),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({
+          resolve: () => Effect.succeed([]),
+          resolveAvailable: () => Effect.succeed([]),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          scratchRoot: Effect.succeedNone,
+          namedProjectsRoot: process.cwd(),
+        }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: EnvironmentId.make("boats-config-test"),
+            label: "Boats config test",
+            platform: { os: "linux", arch: "x64" },
+            serverVersion: "0.0.0",
+            capabilities: { repositoryIdentity: false },
+          }),
+        }),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          getDescriptor: () =>
+            Effect.succeed({
+              policy: "loopback-browser",
+              bootstrapMethods: [],
+              sessionMethods: ["browser-session-cookie"],
+              sessionCookieName: "boats-config-test-session",
+            }),
+        }),
+      );
+
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsSubscribeServerConfigRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Chunk"
+              ? Effect.forEach(response.values, (value) => Queue.offer(responses, value), {
+                  discard: true,
+                })
+              : response._tag === "Exit" && response.exit._tag === "Success"
+                ? Queue.offer(responses, response.exit.value)
+                : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("boats-config-test"),
+              subject: "boats-config-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(configRpcServices)),
+        ),
+      );
+
+      const configRequest = RpcMessage.RequestId("config-boats");
+      yield* server.write(0, {
+        _tag: "Request",
+        id: configRequest,
+        tag: WS_METHODS.subscribeServerConfig,
+        payload: {},
+        headers: Headers.empty,
+      });
+
+      const initialSnapshot = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (initialSnapshot.type !== "snapshot") {
+        return yield* Effect.die("Expected initial config snapshot");
+      }
+      assert.equal(initialSnapshot.config.hasConfiguredBoats, false);
+      assert.equal(eventsSubscribed, false);
+      assert.equal(invokeCalled, false);
+      yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+      // Creating the first Boat publishes a passive state event and pushes hasConfiguredBoats: true.
+      yield* PubSub.publish(passiveHub, {
+        _tag: "state",
+        state: { machines: [{ id: "m-1", name: "skiff", state: "creating" }] },
+      });
+      const createdUpdate = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (createdUpdate.type !== "snapshot") {
+        return yield* Effect.die("Expected snapshot update when first Boat is created");
+      }
+      assert.equal(createdUpdate.config.hasConfiguredBoats, true);
+      yield* server.write(0, { _tag: "Ack", requestId: configRequest });
+
+      // Subsequent non-empty Boat state transitions do not re-emit; deleting the last Boat flips to false.
+      yield* PubSub.publish(passiveHub, {
+        _tag: "state",
+        state: {
+          machines: [
+            { id: "m-1", name: "skiff", state: "idle" },
+            { id: "m-2", name: "cutter", state: "idle" },
+          ],
+        },
+      });
+      yield* PubSub.publish(passiveHub, {
+        _tag: "state",
+        state: { machines: [] },
+      });
+      const deletedUpdate = (yield* Queue.take(responses)) as ServerConfigStreamEvent;
+      if (deletedUpdate.type !== "snapshot") {
+        return yield* Effect.die("Expected snapshot update when last Boat is deleted");
+      }
+      assert.equal(deletedUpdate.config.hasConfiguredBoats, false);
+      assert.equal(eventsSubscribed, false);
+      assert.equal(invokeCalled, false);
+
+      yield* server.write(0, { _tag: "Interrupt", requestId: configRequest, interruptors: [] });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );
 
 it.effect("a missing thread worktree gets its project's skills in the cwd snapshot", () =>

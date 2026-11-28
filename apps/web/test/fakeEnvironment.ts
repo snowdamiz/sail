@@ -17,6 +17,7 @@ import {
   RunId,
   RuntimeRequestId,
   ServerConfig,
+  type ServerConfigStreamEvent,
   ThreadId,
   TurnItemId,
   WS_METHODS,
@@ -33,6 +34,8 @@ import {
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
+  type SessionTransferThreadDestination,
+  type SessionTransferThreadOrigin,
   type TerminalMetadataStreamEvent,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
@@ -40,6 +43,7 @@ import type {
   ConnectionAttemptError,
   ConnectionCatalogEntry,
   EnvironmentConnectionLease,
+  EnvironmentRegistry,
   RouteCheck,
 } from "@t3tools/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
@@ -51,7 +55,9 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
+import { AtomRegistry, type Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { RpcSchema } from "effect/rpc";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
@@ -247,6 +253,9 @@ export interface FakeThread {
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly items: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly runtimeRequests?: OrchestrationV2ThreadProjection["runtimeRequests"];
+  readonly transferOrigin?: SessionTransferThreadOrigin | null;
+  readonly transferredTo?: SessionTransferThreadDestination | null;
+  readonly archived?: boolean;
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
@@ -356,7 +365,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     visibleItemCount: thread.items.length,
     createdAt: AT,
     updatedAt: AT,
-    archivedAt: null,
+    archivedAt: thread.archived ? AT : null,
     settledOverride: thread.olderSettled ? "settled" : null,
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
@@ -393,7 +402,9 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
       creationSource: shell.creationSource,
       createdAt: AT,
       updatedAt: AT,
-      archivedAt: null,
+      archivedAt: shell.archivedAt,
+      transferOrigin: thread.transferOrigin ?? null,
+      transferredTo: thread.transferredTo ?? null,
       settledOverride: shell.settledOverride,
       settledAt: shell.settledAt,
       lastVisitedAt: AT,
@@ -425,7 +436,7 @@ const json = (body: unknown, status = 200) =>
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
-let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
+const shellSubscribers = new Set<Queue.Queue<OrchestrationV2ShellStreamItem>>();
 let threads: ReadonlyArray<FakeThread> = [];
 let dispatched: OrchestrationV2Command[] = [];
 let acceptCommands = false;
@@ -438,6 +449,17 @@ let pendingDispatches: Array<{
 let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
+const serverConfigSubscribers = new Set<Queue.Queue<ServerConfigStreamEvent>>();
+const subscribeServerConfigStream = () =>
+  subscribe<ServerConfigStreamEvent>(
+    [{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }],
+    (queue) => {
+      serverConfigSubscribers.add(queue);
+      return () => {
+        serverConfigSubscribers.delete(queue);
+      };
+    },
+  );
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
   Stream.unwrap(
@@ -459,7 +481,7 @@ const handlers: Record<string, (input: never) => unknown> = {
     Effect.suspend(() => {
       dispatched.push(command);
       if (acceptCommands && !holdCommand(command)) {
-        if (command.type !== "thread.fork" || !command.sideChat || shellSubscriber === null)
+        if (command.type !== "thread.fork" || !command.sideChat || shellSubscribers.size === 0)
           return Effect.succeed({ sequence: sequence + 1 });
         const fork: FakeThread = {
           id: command.targetThreadId,
@@ -470,12 +492,16 @@ const handlers: Record<string, (input: never) => unknown> = {
         };
         threads = [...threads, fork];
         sequence += 1;
-        return Queue.offer(shellSubscriber, {
+        const event: OrchestrationV2ShellStreamItem = {
           kind: "thread.updated",
           sequence,
           location: "active",
           thread: shellOf(fork),
-        }).pipe(Effect.as({ sequence }));
+        };
+        for (const subscriber of shellSubscribers) {
+          Queue.offerUnsafe(subscriber, event);
+        }
+        return Effect.succeed({ sequence });
       }
       const reply = Deferred.makeUnsafe<never, OrchestrationV2DispatchCommandError>();
       pendingDispatches.push({ command, reply });
@@ -504,16 +530,18 @@ const handlers: Record<string, (input: never) => unknown> = {
             schemaVersion: 1,
             snapshotSequence: sequence,
             projects,
-            threads: threads.filter((thread) => !thread.olderSettled).map(shellOf),
+            threads: threads
+              .filter((thread) => !thread.olderSettled && !thread.archived)
+              .map(shellOf),
             archivedThreads: [],
           },
         },
         { kind: "synchronized" },
       ],
       (queue) => {
-        shellSubscriber = queue;
+        shellSubscribers.add(queue);
         return () => {
-          if (shellSubscriber === queue) shellSubscriber = null;
+          shellSubscribers.delete(queue);
         };
       },
     ),
@@ -552,8 +580,7 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
-  [WS_METHODS.subscribeServerConfig]: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
+  [WS_METHODS.subscribeServerConfig]: subscribeServerConfigStream,
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -569,8 +596,7 @@ const client = new Proxy(handlers, {
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
   initialConfig: Effect.sync(serverConfig),
-  subscribeServerConfig: () =>
-    subscribe([{ version: 1 as const, type: "snapshot" as const, config: serverConfig() }]),
+  subscribeServerConfig: subscribeServerConfigStream,
   ready: Effect.void,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
@@ -614,6 +640,9 @@ export function installFakeEnvironment(
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
+    readonly serverConfigOverrides?: Partial<
+      Pick<ServerConfig, "hasConfiguredBoats" | "sessionTransfer" | "portableProviderAuthSync">
+    >;
   },
 ): Disposable {
   threads = fixtures;
@@ -623,7 +652,16 @@ export function installFakeEnvironment(
       fixtures.some((thread) => (thread.issues?.length ?? 0) > 0),
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
+    ...options?.serverConfigOverrides,
   };
+  const nextConfig = serverConfig();
+  for (const queue of serverConfigSubscribers) {
+    Queue.offerUnsafe(queue, {
+      version: 1 as const,
+      type: "snapshot" as const,
+      config: nextConfig,
+    });
+  }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
   projects = [
@@ -635,6 +673,23 @@ export function installFakeEnvironment(
     })),
   ];
   holdCommand = options?.holdCommand ?? (() => false);
+  if (shellSubscribers.size > 0) {
+    sequence += 1;
+    const snapshot: OrchestrationV2ShellStreamItem = {
+      kind: "snapshot",
+      snapshot: {
+        schemaVersion: 1,
+        snapshotSequence: sequence,
+        projects,
+        threads: threads.filter((thread) => !thread.olderSettled && !thread.archived).map(shellOf),
+        archivedThreads: [],
+      },
+    };
+    for (const subscriber of shellSubscribers) {
+      Queue.offerUnsafe(subscriber, snapshot);
+      Queue.offerUnsafe(subscriber, { kind: "synchronized" });
+    }
+  }
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
     if (url.origin !== window.location.origin) return realFetch(input, init);
@@ -706,6 +761,25 @@ export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];
 
 /** Answers one RPC method with `handler` until disposed. */
+export function emitServerConfigOverrides(
+  overrides: Partial<
+    Pick<ServerConfig, "hasConfiguredBoats" | "sessionTransfer" | "portableProviderAuthSync">
+  >,
+): void {
+  baseServerConfig = {
+    ...baseServerConfig,
+    ...overrides,
+  };
+  const nextConfig = serverConfig();
+  for (const queue of serverConfigSubscribers) {
+    Queue.offerUnsafe(queue, {
+      version: 1 as const,
+      type: "snapshot" as const,
+      config: nextConfig,
+    });
+  }
+}
+
 export function answerRpc(method: string, handler: (input: never) => unknown): Disposable {
   const previous = handlers[method];
   handlers[method] = handler;
@@ -757,4 +831,59 @@ export { userItem };
 export async function emitVcsStatus(event: VcsStatusStreamEvent): Promise<void> {
   if (vcsStatusSubscriber === null) throw new Error("No VCS status subscription");
   await Effect.runPromise(Queue.offer(vcsStatusSubscriber, event));
+}
+
+/** Registers a fake catalog entry into EnvironmentRegistry for delayed-pairing browser tests. */
+export async function registerFakeCatalogEnvironment<R, E>(input: {
+  readonly atomRegistry: AtomRegistry.AtomRegistry;
+  readonly runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>;
+  readonly environmentId: EnvironmentId;
+  readonly enabled?: boolean;
+}): Promise<() => Promise<void>> {
+  const { EnvironmentRegistry } = await import("@t3tools/client-runtime/connection");
+  await Effect.runPromise(
+    AtomRegistry.getResult(input.atomRegistry, input.runtime).pipe(
+      Effect.flatMap((context) =>
+        Effect.provide(
+          EnvironmentRegistry.EnvironmentRegistry.pipe(
+            Effect.flatMap((registry) =>
+              SubscriptionRef.update(registry.entries, (entries) => {
+                const existing = entries.get(ENVIRONMENT_ID);
+                if (!existing) {
+                  throw new Error("Expected primary environment in catalog");
+                }
+                const next = new Map(entries);
+                next.set(input.environmentId, {
+                  ...existing,
+                  enabled: input.enabled ?? true,
+                });
+                return next;
+              }),
+            ),
+          ),
+          context,
+        ),
+      ),
+    ),
+  );
+  return async () => {
+    await Effect.runPromise(
+      AtomRegistry.getResult(input.atomRegistry, input.runtime).pipe(
+        Effect.flatMap((context) =>
+          Effect.provide(
+            EnvironmentRegistry.EnvironmentRegistry.pipe(
+              Effect.flatMap((registry) =>
+                SubscriptionRef.update(registry.entries, (entries) => {
+                  const next = new Map(entries);
+                  next.delete(input.environmentId);
+                  return next;
+                }),
+              ),
+            ),
+            context,
+          ),
+        ),
+      ),
+    );
+  };
 }

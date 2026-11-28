@@ -65,6 +65,12 @@ const ContextMenuInput = Schema.Struct({
   items: Schema.Array(ContextMenuItemSchema),
   position: Schema.optionalKey(ContextMenuPosition),
   source: Schema.optionalKey(ContextMenuSource),
+  menuId: Schema.optionalKey(Schema.String),
+});
+
+const UpdateContextMenuInput = Schema.Struct({
+  items: Schema.Array(ContextMenuItemSchema),
+  menuId: Schema.optionalKey(Schema.String),
 });
 
 function toWebSocketBaseUrl(httpBaseUrl: URL): string {
@@ -337,8 +343,29 @@ export const showContextMenu = DesktopIpc.makeIpcMethod({
       items: input.items,
       position: Option.fromNullishOr(input.position),
       source: Option.fromNullishOr(input.source),
+      ...(input.menuId !== undefined ? { menuId: input.menuId } : {}),
     });
     return Option.getOrNull(selectedItemId);
+  }),
+});
+
+export const updateContextMenu = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.UPDATE_CONTEXT_MENU_CHANNEL,
+  payload: UpdateContextMenuInput,
+  result: Schema.Void,
+  handler: Effect.fn("desktop.ipc.window.updateContextMenu")(function* (input) {
+    const electronMenu = yield* ElectronMenu.ElectronMenu;
+    const electronWindow = yield* ElectronWindow.ElectronWindow;
+    const window = yield* electronWindow.focusedMainOrFirst;
+    if (Option.isNone(window)) {
+      return;
+    }
+
+    yield* electronMenu.updateContextMenu({
+      window: window.value,
+      items: input.items,
+      ...(input.menuId !== undefined ? { menuId: input.menuId } : {}),
+    });
   }),
 });
 

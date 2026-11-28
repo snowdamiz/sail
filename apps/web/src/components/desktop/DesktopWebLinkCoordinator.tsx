@@ -82,6 +82,8 @@ function threadShowingBrowser(
   return surface?.kind === "preview" ? threadRef : null;
 }
 
+export type PairFromLinkOutcome = "paired" | "already_paired" | "cancelled" | "failed";
+
 /**
  * Adds the backend a pairing link names. Any page can open one, so the user confirms its origin
  * before the one-time token is spent.
@@ -100,35 +102,41 @@ export function usePairFromLink(offerMainServer?: (server: MainServerOffer) => b
       }),
     );
 
-  return async (pairingUrl: string, expectedEnvironmentId?: EnvironmentId) => {
+  return async (
+    pairingUrl: string,
+    expectedEnvironmentId?: EnvironmentId,
+  ): Promise<PairFromLinkOutcome> => {
     // A repeated click would only ask again and then fail on the spent one-time token.
-    if (pairedUrlsRef.current.has(pairingUrl)) return;
+    if (pairedUrlsRef.current.has(pairingUrl)) return "already_paired";
     // The origin keeps the scheme visible, so a plain HTTP backend is not mistaken for HTTPS.
     let origin: string;
     try {
       origin = new URL(resolveRemotePairingTarget({ pairingUrl }).httpBaseUrl).origin;
     } catch (error) {
       reportPairingFailure(error);
-      return;
+      return "failed";
     }
     const confirmed =
       (await requestConfirmDialog(gt("Add the backend at {origin}?", { origin }))) ?? false;
-    if (!confirmed) return;
+    if (!confirmed) return "cancelled";
     const result = await connectPairingEnvironment({
       pairingUrl,
       ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
     });
     if (result._tag === "Failure") {
       if (!isAtomCommandInterrupted(result)) reportPairingFailure(squashAtomCommandFailure(result));
-      return;
+      return "failed";
     }
     pairedUrlsRef.current.add(pairingUrl);
-    if (offerMainServer?.({ environmentId: result.value, host: new URL(origin).host })) return;
+    if (offerMainServer?.({ environmentId: result.value, host: new URL(origin).host })) {
+      return "paired";
+    }
     toastManager.add({
       type: "success",
       title: gt("Backend added"),
       description: gt("The environment is saved and will reconnect on app startup."),
     });
+    return "paired";
   };
 }
 

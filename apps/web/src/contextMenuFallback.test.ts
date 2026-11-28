@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { showContextMenuFallback } from "./contextMenuFallback";
+import { showContextMenuFallback, updateContextMenuFallback } from "./contextMenuFallback";
 
 type FakeListener = (event: FakeDomEvent) => void;
 
@@ -63,6 +63,10 @@ class FakeElement {
     const existing = this.listeners.get(type) ?? [];
     existing.push(listener);
     this.listeners.set(type, existing);
+  }
+
+  matches(_selector: string) {
+    return false;
   }
 
   setAttribute(name: string, value: string) {
@@ -188,6 +192,7 @@ function findButton(label: string): FakeElement | undefined {
 beforeEach(() => {
   vi.stubGlobal("document", new FakeDocument());
   vi.stubGlobal("HTMLElement", FakeElement);
+  vi.stubGlobal("HTMLButtonElement", FakeElement);
   vi.stubGlobal("window", {
     innerWidth: 1280,
     innerHeight: 800,
@@ -273,5 +278,45 @@ describe("showContextMenuFallback", () => {
 
     expect(button?.textContent).toBe("In 1 hour3:00 PM");
     expect(button?.attributes.get("aria-label")).toBe("In 1 hour, 3:00 PM");
+  });
+
+  it("ignores stale updateContextMenuFallback calls from menu A after menu B opens", async () => {
+    const menuAPromise = showContextMenuFallback(
+      [{ id: "item-a", label: "Item A" }],
+      { x: 10, y: 10 },
+      "mouse",
+      "menu-a",
+    );
+    const menuBPromise = showContextMenuFallback(
+      [{ id: "item-b", label: "Item B" }],
+      { x: 20, y: 20 },
+      "mouse",
+      "menu-b",
+    );
+
+    await expect(menuAPromise).resolves.toBeNull();
+
+    // Delayed update from menu A must be rejected and leave menu B intact.
+    expect(
+      updateContextMenuFallback([{ id: "item-a-updated", label: "Item A Updated" }], "menu-a"),
+    ).toBe(false);
+    expect(findButton("Item A Updated")).toBeUndefined();
+    expect(findButton("Item B")).toBeDefined();
+
+    // Untagged update also cannot clobber a menuId-owned menu B.
+    expect(updateContextMenuFallback([{ id: "item-untagged", label: "Item Untagged" }])).toBe(
+      false,
+    );
+    expect(findButton("Item Untagged")).toBeUndefined();
+
+    // Matching menuId updates menu B in place and resolves menu B with B's updated item.
+    expect(
+      updateContextMenuFallback([{ id: "item-b-updated", label: "Item B Updated" }], "menu-b"),
+    ).toBe(true);
+    const updatedBButton = findButton("Item B Updated");
+    expect(updatedBButton).toBeDefined();
+    updatedBButton?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+
+    await expect(menuBPromise).resolves.toBe("item-b-updated");
   });
 });
