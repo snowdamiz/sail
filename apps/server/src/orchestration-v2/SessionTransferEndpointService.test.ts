@@ -8185,7 +8185,7 @@ describe("SessionTransferEndpointService", () => {
             recorder: { dispatches: [], forceStops: [], detachedSessions: [], sentMessages: [] },
             hooks: {
               onVcsRun: ({ input, next }) => {
-                if (input.operation === "WorkspaceBundle.createDestinationBranchRef" && pauseAdd) {
+                if (input.operation === "WorkspaceBundle.attachWorktreeBranch" && pauseAdd) {
                   pauseAdd = false;
                   return Deferred.succeed(pauseAddEntered, undefined).pipe(
                     Effect.andThen(Effect.never),

@@ -1241,9 +1241,9 @@ describe("WorkspaceBundle", () => {
         // Remove the external branch to run Part 2 on the same branch name.
         yield* git(dstRepo, ["branch", "-D", allocatedBranchName]);
 
-        // Part 2: Pause right at VcsProcess.run("WorkspaceBundle.createDestinationBranchRef")
-        // (before atomic ref creation / git worktree add), independently create the branch in
-        // dstRepo, then interrupt.
+        // Part 2: Pause right at VcsProcess.run("WorkspaceBundle.attachWorktreeBranch")
+        // (after detached worktree creation, before atomic branch creation + attach),
+        // independently create the branch in dstRepo, then interrupt.
         const addPaused = yield* Deferred.make<void>();
         let pauseAdd = true;
         let clearedCount2 = 0;
@@ -1252,7 +1252,7 @@ describe("WorkspaceBundle", () => {
 
         const pausedVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) => {
-            if (runInput.operation === "WorkspaceBundle.createDestinationBranchRef" && pauseAdd) {
+            if (runInput.operation === "WorkspaceBundle.attachWorktreeBranch" && pauseAdd) {
               pauseAdd = false;
               return Deferred.succeed(addPaused, undefined).pipe(Effect.andThen(Effect.never));
             }
@@ -2047,12 +2047,15 @@ describe("WorkspaceBundle", () => {
         yield* git(repoPath, ["worktree", "remove", "--force", userCommitWt]);
 
         // 3. Normal direct branch deletion invokes git with `--git-dir <expectedGitCommonDir>`
-        //    and `update-ref --no-deref -d <ref> <expectedSha>`!
-        const observedDeleteArgs: Array<ReadonlyArray<string>> = [];
+        //    and atomic `update-ref --no-deref --stdin -z` guarding main worktree HEAD + CAS delete!
+        const observedDeleteCalls: Array<{
+          readonly args: ReadonlyArray<string>;
+          readonly stdin: string | undefined;
+        }> = [];
         const spyVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) => {
             if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch") {
-              observedDeleteArgs.push(runInput.args);
+              observedDeleteCalls.push({ args: runInput.args, stdin: runInput.stdin });
             }
             return baseVcsProcess.run(runInput);
           },
@@ -2070,16 +2073,17 @@ describe("WorkspaceBundle", () => {
           });
         }).pipe(Effect.provide(spyBundleLayer));
 
-        expect(observedDeleteArgs).toEqual([
-          [
-            "--git-dir",
-            repoInfo.gitCommonDir,
-            "update-ref",
-            "--no-deref",
-            "-d",
-            `refs/heads/${userCommitBranch}`,
-            userNewSha,
-          ],
+        expect(observedDeleteCalls).toEqual([
+          {
+            args: ["--git-dir", repoInfo.gitCommonDir, "update-ref", "--no-deref", "--stdin", "-z"],
+            stdin: [
+              "symref-verify HEAD",
+              "refs/heads/main",
+              `delete refs/heads/${userCommitBranch}`,
+              userNewSha,
+              "",
+            ].join("\0"),
+          },
         ]);
         expect((yield* git(repoPath, ["branch", "--list", userCommitBranch])).trim()).toBe("");
       }).pipe(Effect.provide(makeTestLayer())),
@@ -3230,26 +3234,25 @@ describe("WorkspaceBundle", () => {
           "refs/heads/foreign-hook",
         );
 
-        // Case B: TOCTOU dangling symref introduced AFTER symrefCheckBeforeAdd and right BEFORE
-        // WorkspaceBundle.createDestinationBranchRef (update-ref --no-deref).
+        // Case B: TOCTOU dangling symref introduced AFTER detached git worktree add and right
+        // BEFORE WorkspaceBundle.attachWorktreeBranch (atomic update-ref --no-deref --stdin -z).
         yield* git(srcRepo, ["checkout", "-b", "dang-update-ref", baseSha]);
         yield* bundleService.exportWorkspaceBundle({
           transferId: "xfer-dang-update-ref",
           cwd: srcRepo,
           outputPath: bundleB,
         });
-        let injectedBeforeCreateRef = false;
-        let addWorktreeCalledInB = false;
+        let injectedBeforeAttachRef = false;
         const spyVcsLayerB = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) =>
             Effect.gen(function* () {
               if (
-                runInput.operation === "WorkspaceBundle.createDestinationBranchRef" &&
-                !injectedBeforeCreateRef
+                runInput.operation === "WorkspaceBundle.attachWorktreeBranch" &&
+                !injectedBeforeAttachRef
               ) {
-                injectedBeforeCreateRef = true;
+                injectedBeforeAttachRef = true;
                 yield* baseVcsProcess.run({
-                  operation: "WorkspaceBundle.test.injectDanglingBeforeUpdateRef",
+                  operation: "WorkspaceBundle.test.injectDanglingBeforeAttachRef",
                   command: "git",
                   args: [
                     "symbolic-ref",
@@ -3260,9 +3263,6 @@ describe("WorkspaceBundle", () => {
                   env: GIT_TEST_ENV,
                   timeoutMs: 15_000,
                 });
-              }
-              if (runInput.operation === "WorkspaceBundle.addWorktree") {
-                addWorktreeCalledInB = true;
               }
               return yield* baseVcsProcess.run(runInput);
             }),
@@ -3292,8 +3292,7 @@ describe("WorkspaceBundle", () => {
             });
           }).pipe(Effect.provide(spyBundleLayerB)),
         );
-        expect(injectedBeforeCreateRef).toBe(true);
-        expect(addWorktreeCalledInB).toBe(false);
+        expect(injectedBeforeAttachRef).toBe(true);
         expect(Result.isFailure(resB)).toBe(true);
         if (Result.isFailure(resB)) {
           expect(resB.failure.code).toBe("git_error");
@@ -3305,9 +3304,13 @@ describe("WorkspaceBundle", () => {
         expect((yield* git(dstRepo, ["symbolic-ref", "refs/heads/dang-update-ref"])).trim()).toBe(
           "refs/heads/foreign-update-ref",
         );
+        expect(
+          (yield* git(dstRepo, ["worktree", "list", "--porcelain"])).split("worktree ").length - 1,
+        ).toBe(1);
 
-        // Case C: TOCTOU dangling symref swapped AFTER update-ref --no-deref succeeds and right
-        // BEFORE git worktree add (no -b); git worktree add fails cleanly without creating foreign.
+        // Case C: TOCTOU dangling symref introduced right BEFORE detached git worktree add;
+        // detached worktree add ignores it and atomic attachWorktreeBranch rejects it cleanly
+        // without creating foreign-worktree-add, then cleans up the detached worktree.
         yield* git(srcRepo, ["checkout", "-b", "dang-worktree-add", baseSha]);
         yield* bundleService.exportWorkspaceBundle({
           transferId: "xfer-dang-worktree-add",
@@ -3320,6 +3323,7 @@ describe("WorkspaceBundle", () => {
             Effect.gen(function* () {
               if (runInput.operation === "WorkspaceBundle.addWorktree" && !injectedBeforeAdd) {
                 injectedBeforeAdd = true;
+                expect(runInput.args).toContain("--detach");
                 expect(runInput.args).not.toContain("-b");
                 yield* baseVcsProcess.run({
                   operation: "WorkspaceBundle.test.swapToDanglingBeforeAdd",
@@ -3955,7 +3959,7 @@ describe("WorkspaceBundle", () => {
   );
 
   it.effect(
-    "deletes transfer-created branch when interrupted after createDestinationBranchRef succeeds before result delivery while preserving externally created branches at the same SHA",
+    "deletes transfer-created branch when interrupted after attachWorktreeBranch succeeds before result delivery while preserving externally created branches at the same SHA",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -3999,7 +4003,7 @@ describe("WorkspaceBundle", () => {
 
         const pausedAfterRefVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) => {
-            if (runInput.operation === "WorkspaceBundle.createDestinationBranchRef") {
+            if (runInput.operation === "WorkspaceBundle.attachWorktreeBranch") {
               return Effect.gen(function* () {
                 const result = yield* baseVcsProcess.run(runInput);
                 createRefExitCode = result.exitCode;
@@ -4082,7 +4086,7 @@ describe("WorkspaceBundle", () => {
         let allocatedWorktreePath2 = "";
         const pausedBeforeRefVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) => {
-            if (runInput.operation === "WorkspaceBundle.createDestinationBranchRef") {
+            if (runInput.operation === "WorkspaceBundle.attachWorktreeBranch") {
               return Deferred.succeed(preCreatePaused, undefined).pipe(
                 Effect.andThen(Effect.never),
               );
@@ -4200,6 +4204,437 @@ describe("WorkspaceBundle", () => {
           timeoutMs: 15_000,
         });
         expect(wrongBranchCheck.exitCode).toBe(1);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "refuses atomic branch deletion when destination main worktree (attached or detached) or another linked worktree switches onto the branch immediately before deletion",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseVcsProcess = yield* VcsProcess.VcsProcess;
+        const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r18-main-checkout-race-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundleA = path.join(root, "a.bundle");
+        const bundleB = path.join(root, "b.bundle");
+        const bundleC = path.join(root, "c.bundle");
+        const bundleD = path.join(root, "d.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        // Sub-case 1A: removeWorktree on an already-unregistered worktree; main worktree is on
+        // `main` during enumeration and switches onto `raceBranchA` immediately before
+        // WorkspaceBundle.deleteUnusedBranch runs.
+        const raceBranchA = "feat/r18-main-attached-race";
+        yield* git(srcRepo, ["checkout", "-b", raceBranchA]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-a\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "race-a"]);
+        const exportedA = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r18-race-a",
+          cwd: srcRepo,
+          outputPath: bundleA,
+        });
+        const importedA = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-r18-race-a",
+          repoCwd: dstRepo,
+          bundlePath: bundleA,
+          sourceBranch: exportedA.branch,
+          targetLabel: "boat",
+        });
+        // Externally unregister the worktree, leaving raceBranchA unattached at exportedA.headSha.
+        yield* git(dstRepo, ["worktree", "remove", "--force", importedA.worktreePath]);
+
+        let switchedMainA = false;
+        const spyVcsLayerA = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) =>
+            Effect.gen(function* () {
+              if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch" && !switchedMainA) {
+                switchedMainA = true;
+                yield* baseVcsProcess.run({
+                  operation: "WorkspaceBundle.test.switchMainToRaceBranchA",
+                  command: "git",
+                  args: ["checkout", raceBranchA],
+                  cwd: dstRepo,
+                  env: GIT_TEST_ENV,
+                  timeoutMs: 15_000,
+                });
+              }
+              return yield* baseVcsProcess.run(runInput);
+            }),
+        });
+        const spyBundleLayerA = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(spyVcsLayerA),
+        );
+        const rmResA = yield* Effect.result(
+          Effect.gen(function* () {
+            const svc = yield* WorkspaceBundle.WorkspaceBundle;
+            return yield* svc.removeWorktree({
+              repoCwd: dstRepo,
+              expectedGitCommonDir: importedA.gitCommonDir,
+              expectedGitCommonDirIdentity: importedA.gitCommonDirIdentity,
+              worktreePath: importedA.worktreePath,
+              branch: importedA.branch,
+              expectedBranch: importedA.branch,
+              expectedBranchHeadSha: importedA.branchHeadSha,
+            });
+          }).pipe(Effect.provide(spyBundleLayerA)),
+        );
+        expect(switchedMainA).toBe(true);
+        expect(Result.isFailure(rmResA)).toBe(true);
+        if (Result.isFailure(rmResA)) {
+          expect(rmResA.failure.code).toBe("git_error");
+        }
+        expect((yield* git(dstRepo, ["rev-parse", "--verify", "HEAD"])).trim()).toBe(
+          exportedA.headSha,
+        );
+        expect((yield* git(dstRepo, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          `refs/heads/${raceBranchA}`,
+        );
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${raceBranchA}`])).trim()).toBe(
+          exportedA.headSha,
+        );
+
+        // Sub-case 1B: Main worktree is DETACHED at the exact same commit SHA as raceBranchB,
+        // then switches onto raceBranchB right before WorkspaceBundle.deleteUnusedBranch.
+        yield* git(dstRepo, ["checkout", "main"]);
+        const raceBranchB = "feat/r18-main-detached-race";
+        yield* git(srcRepo, ["checkout", "-b", raceBranchB]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-b\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "race-b"]);
+        const exportedB = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r18-race-b",
+          cwd: srcRepo,
+          outputPath: bundleB,
+        });
+        const importedB = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-r18-race-b",
+          repoCwd: dstRepo,
+          bundlePath: bundleB,
+          sourceBranch: exportedB.branch,
+          targetLabel: "boat",
+        });
+        yield* git(dstRepo, ["worktree", "remove", "--force", importedB.worktreePath]);
+        // Detach main worktree at the exact same commit SHA as raceBranchB!
+        yield* git(dstRepo, ["checkout", "--detach", exportedB.headSha]);
+
+        let switchedMainB = false;
+        const spyVcsLayerB = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) =>
+            Effect.gen(function* () {
+              if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch" && !switchedMainB) {
+                switchedMainB = true;
+                yield* baseVcsProcess.run({
+                  operation: "WorkspaceBundle.test.switchDetachedMainToRaceBranchB",
+                  command: "git",
+                  args: ["checkout", raceBranchB],
+                  cwd: dstRepo,
+                  env: GIT_TEST_ENV,
+                  timeoutMs: 15_000,
+                });
+              }
+              return yield* baseVcsProcess.run(runInput);
+            }),
+        });
+        const spyBundleLayerB = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(spyVcsLayerB),
+        );
+        const rmResB = yield* Effect.result(
+          Effect.gen(function* () {
+            const svc = yield* WorkspaceBundle.WorkspaceBundle;
+            return yield* svc.removeWorktree({
+              repoCwd: dstRepo,
+              expectedGitCommonDir: importedB.gitCommonDir,
+              expectedGitCommonDirIdentity: importedB.gitCommonDirIdentity,
+              worktreePath: importedB.worktreePath,
+              branch: importedB.branch,
+              expectedBranch: importedB.branch,
+              expectedBranchHeadSha: importedB.branchHeadSha,
+            });
+          }).pipe(Effect.provide(spyBundleLayerB)),
+        );
+        expect(switchedMainB).toBe(true);
+        expect(Result.isFailure(rmResB)).toBe(true);
+        if (Result.isFailure(rmResB)) {
+          expect(rmResB.failure.code).toBe("git_error");
+        }
+        expect((yield* git(dstRepo, ["rev-parse", "--verify", "HEAD"])).trim()).toBe(
+          exportedB.headSha,
+        );
+        expect((yield* git(dstRepo, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          `refs/heads/${raceBranchB}`,
+        );
+
+        // Sub-case 1C: Interrupted importWorkspaceBundle cleanup races with main worktree
+        // switching onto raceBranchC right before WorkspaceBundle.deleteUnusedBranch -> deletion
+        // fails atomically, main HEAD and branch remain intact, and ownership is NOT cleared.
+        yield* git(dstRepo, ["checkout", "main"]);
+        const raceBranchC = "feat/r18-interrupt-cleanup-main-race";
+        yield* git(srcRepo, ["checkout", "-b", raceBranchC]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-c\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "race-c"]);
+        const exportedC = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r18-race-c",
+          cwd: srcRepo,
+          outputPath: bundleC,
+        });
+
+        const attachPausedC = yield* Deferred.make<void>();
+        let switchedMainC = false;
+        let clearedCountC = 0;
+        const spyVcsLayerC = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) => {
+            if (runInput.operation === "WorkspaceBundle.attachWorktreeBranch") {
+              return Effect.gen(function* () {
+                const res = yield* baseVcsProcess.run(runInput);
+                expect(res.exitCode).toBe(0);
+                yield* Deferred.succeed(attachPausedC, undefined);
+                return yield* Effect.never;
+              });
+            }
+            if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch" && !switchedMainC) {
+              switchedMainC = true;
+              return Effect.gen(function* () {
+                yield* baseVcsProcess.run({
+                  operation: "WorkspaceBundle.test.switchMainDuringInterruptCleanup",
+                  command: "git",
+                  args: ["checkout", raceBranchC],
+                  cwd: dstRepo,
+                  env: GIT_TEST_ENV,
+                  timeoutMs: 15_000,
+                });
+                return yield* baseVcsProcess.run(runInput);
+              });
+            }
+            return baseVcsProcess.run(runInput);
+          },
+        });
+        const spyBundleLayerC = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(spyVcsLayerC),
+        );
+        yield* Effect.gen(function* () {
+          const svc = yield* WorkspaceBundle.WorkspaceBundle;
+          const fiberC = yield* Effect.forkChild(
+            svc.importWorkspaceBundle({
+              transferId: "xfer-r18-race-c",
+              repoCwd: dstRepo,
+              bundlePath: bundleC,
+              sourceBranch: exportedC.branch,
+              targetLabel: "boat",
+              onWorktreeAllocationCleared: () =>
+                Effect.sync(() => {
+                  clearedCountC += 1;
+                }),
+            }),
+          );
+          yield* Deferred.await(attachPausedC);
+          yield* Fiber.interrupt(fiberC);
+        }).pipe(Effect.provide(spyBundleLayerC));
+
+        expect(switchedMainC).toBe(true);
+        expect(clearedCountC).toBe(0);
+        expect((yield* git(dstRepo, ["rev-parse", "--verify", "HEAD"])).trim()).toBe(
+          exportedC.headSha,
+        );
+        expect((yield* git(dstRepo, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          `refs/heads/${raceBranchC}`,
+        );
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${raceBranchC}`])).trim()).toBe(
+          exportedC.headSha,
+        );
+
+        // Sub-case 1D: Another linked worktree tries to switch onto raceBranchD while
+        // removeWorktree is deleting raceBranchD -> 2PC linked-worktree HEAD guard prevents
+        // concurrent checkout onto the branch being deleted.
+        yield* git(dstRepo, ["checkout", "main"]);
+        const otherLinkedWt = path.join(root, "other-linked-wt");
+        yield* git(dstRepo, [
+          "worktree",
+          "add",
+          "-b",
+          "other-linked-branch",
+          "--",
+          otherLinkedWt,
+          "main",
+        ]);
+        const raceBranchD = "feat/r18-linked-wt-race";
+        yield* git(srcRepo, ["checkout", "-b", raceBranchD]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-d\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "race-d"]);
+        const exportedD = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r18-race-d",
+          cwd: srcRepo,
+          outputPath: bundleD,
+        });
+        const importedD = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-r18-race-d",
+          repoCwd: dstRepo,
+          bundlePath: bundleD,
+          sourceBranch: exportedD.branch,
+          targetLabel: "boat",
+        });
+        yield* git(dstRepo, ["worktree", "remove", "--force", importedD.worktreePath]);
+
+        let linkedCheckoutExitCode: number | null = null;
+        const spyVcsLayerD = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) =>
+            Effect.gen(function* () {
+              if (
+                runInput.operation === "WorkspaceBundle.deleteUnusedBranch" &&
+                linkedCheckoutExitCode === null
+              ) {
+                const coRes = yield* baseVcsProcess.run({
+                  operation: "WorkspaceBundle.test.switchOtherLinkedWtDuringDelete",
+                  command: "git",
+                  args: ["checkout", raceBranchD],
+                  cwd: otherLinkedWt,
+                  env: GIT_TEST_ENV,
+                  allowNonZeroExit: true,
+                  timeoutMs: 15_000,
+                });
+                linkedCheckoutExitCode = coRes.exitCode;
+              }
+              return yield* baseVcsProcess.run(runInput);
+            }),
+        });
+        const spyBundleLayerD = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(spyVcsLayerD),
+        );
+        yield* Effect.gen(function* () {
+          const svc = yield* WorkspaceBundle.WorkspaceBundle;
+          yield* svc.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: importedD.gitCommonDir,
+            expectedGitCommonDirIdentity: importedD.gitCommonDirIdentity,
+            worktreePath: importedD.worktreePath,
+            branch: importedD.branch,
+            expectedBranch: importedD.branch,
+            expectedBranchHeadSha: importedD.branchHeadSha,
+          });
+        }).pipe(Effect.provide(spyBundleLayerD));
+
+        // Concurrent checkout in otherLinkedWt was blocked by HEAD.lock while deletion ran, so
+        // otherLinkedWt remains cleanly on other-linked-branch and raceBranchD was safely deleted.
+        expect(linkedCheckoutExitCode).not.toBe(0);
+        expect((yield* git(otherLinkedWt, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          "refs/heads/other-linked-branch",
+        );
+        expect((yield* git(otherLinkedWt, ["rev-parse", "--verify", "HEAD"])).trim().length).toBe(
+          40,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "cleans up transfer-created branch on interrupted attachWorktreeBranch even when destination repo sets i18n.logOutputEncoding=UTF-16LE",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseVcsProcess = yield* VcsProcess.VcsProcess;
+        const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r18-utf16le-encoding-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "utf16le.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        // Configure UTF-16LE log output encoding in destination repo (previously broke reflog nonce parsing).
+        yield* git(dstRepo, ["config", "i18n.logOutputEncoding", "UTF-16LE"]);
+
+        const branchName = "feat/r18-utf16le-interrupt";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "utf16le\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "utf16le"]);
+
+        const exported = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r18-utf16le",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+
+        const attachPaused = yield* Deferred.make<void>();
+        let clearedCount = 0;
+        let allocatedWorktreePath = "";
+        const pausedAfterAttachVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) => {
+            if (runInput.operation === "WorkspaceBundle.attachWorktreeBranch") {
+              return Effect.gen(function* () {
+                const res = yield* baseVcsProcess.run(runInput);
+                expect(res.exitCode).toBe(0);
+                yield* Deferred.succeed(attachPaused, undefined);
+                return yield* Effect.never;
+              });
+            }
+            return baseVcsProcess.run(runInput);
+          },
+        });
+        const pausedAfterAttachBundleLayer = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(pausedAfterAttachVcsLayer),
+        );
+
+        yield* Effect.gen(function* () {
+          const svc = yield* WorkspaceBundle.WorkspaceBundle;
+          const fiber = yield* Effect.forkChild(
+            svc.importWorkspaceBundle({
+              transferId: "xfer-r18-utf16le",
+              repoCwd: dstRepo,
+              bundlePath,
+              sourceBranch: exported.branch,
+              targetLabel: "boat",
+              onWorktreeAllocated: (allocation) =>
+                Effect.sync(() => {
+                  allocatedWorktreePath = allocation.worktreePath;
+                }),
+              onWorktreeAllocationCleared: () =>
+                Effect.sync(() => {
+                  clearedCount += 1;
+                }),
+            }),
+          );
+          yield* Deferred.await(attachPaused);
+          yield* Fiber.interrupt(fiber);
+        }).pipe(Effect.provide(pausedAfterAttachBundleLayer));
+
+        expect(clearedCount).toBe(1);
+        expect(yield* fs.exists(allocatedWorktreePath)).toBe(false);
+        const verifyGone = yield* baseVcsProcess.run({
+          operation: "WorkspaceBundle.test.verifyUtf16BranchDeleted",
+          command: "git",
+          args: ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
+          cwd: dstRepo,
+          env: GIT_TEST_ENV,
+          allowNonZeroExit: true,
+          timeoutMs: 15_000,
+        });
+        expect(verifyGone.exitCode).toBe(1);
+        expect(
+          (yield* git(dstRepo, ["worktree", "list", "--porcelain"])).split("worktree ").length - 1,
+        ).toBe(1);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });
