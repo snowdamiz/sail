@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 1,
+  "arch": "arm64",
+  "distribution": "macOS 27.0.1",
+  "artifacts": {
+    "before": {
+      "name": "Sail-0.1.17-arm64.zip",
+      "sha256": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+      "sha512": "LXnOh/+QKz1HlD+J/4OTWqXuB0Vvrrj/GxMHnVvNlOK8yWsQKInOydyd9DR8ix3Fkgq16CUViGMv3OgxFQ4Wlw==",
+      "size": 230609211,
+      "manifestSha256": "bec2826e8578cb368babb738f6162adab4e6b039d55540b8779374060aa17709"
+    },
+    "after": {
+      "name": "Sail-0.1.18-arm64.zip",
+      "sha256": "915c9e7c3384b4d4c0a020e42cdd92a2ddb730b966ebc3edde43644116663a0f",
+      "sha512": "beNGEc64bD1sgSKDbeDnjQyhykpEwGSa6FqbHh3HwXIf9li0KpHFiSEf4deT9drPCevRksi1XprhvkZCzLPxww==",
+      "size": 230870809,
+      "manifestSha256": "1f687f6bc0d23e5bcb5dc709aca66cdf02e9a7464936c7578ad9df746dde30d2"
+    }
+  },
+  "execution": "macOS archive updater",
+  "owners": {
+    "before": "f2e6bde691197994f450fd47846ffe4867010fbd5f3cbe6690667d921126ddd8",
+    "after": "2c31b706b549275ca9b26fd4de6aa52b632a59e7280423fdad35fc7c329f853e"
+  },
+  "packageInstall": {
+    "before": {
+      "asarSha256": "79f7bb0f0cae130f6fd90bdcc2cdfea7d07942c7e5488917dbdcf37529b43ffb",
+      "entries": 327
+    },
+    "afterChecksumRejection": {
+      "asarSha256": "79f7bb0f0cae130f6fd90bdcc2cdfea7d07942c7e5488917dbdcf37529b43ffb",
+      "entries": 327
+    },
+    "afterInstall": {
+      "asarSha256": "1eba0b549a9613f3cba01f6b529fa77029df34933c69f9c4fb157b20c6b5d6ba",
+      "entries": 327
+    }
+  },
+  "installedBundleDirectoryMode": "0700",
+  "checksumRejection": "archive-checksum",
+  "reopenedThroughLaunchServices": true,
+  "badManifestSha256": "5109b3010e90df48d795ecf2d56bdfc4e027d04a12ab9f071823dfb47deb6699",
+  "feed": {
+    "mode": "packaged test-feed override to a loopback mirror",
+    "requests": [
+      ["/latest-mac.yml", 200, true],
+      ["/latest-mac.yml", 200, true],
+      ["/Sail-0.1.18-arm64.zip", 200, true],
+      ["/latest-mac.yml", 200, false],
+      ["/latest-mac.yml", 200, false],
+      ["/Sail-0.1.18-arm64.zip", 200, false],
+      ["/latest-mac.yml", 200, false]
+    ]
+  },
+  "before": {
+    "version": "0.1.17",
+    "migration": 118
+  },
+  "after": {
+    "version": "0.1.18",
+    "migration": 118,
+    "protocol": 2,
+    "environmentIdentityPreserved": true,
+    "sameRunAndMessages": true,
+    "runs": 1,
+    "messages": 3,
+    "automaticRelaunch": true
+  },
+  "confirmationText": "Install update 0.1.18 and restart T3 Code?",
+  "reportedStates": {
+    "offered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": null,
+      "canRetry": false
+    },
+    "failed": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "recovered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "ready": {
+      "enabled": true,
+      "status": "downloaded",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": "0.1.18",
+      "errorContext": null,
+      "canRetry": true
+    }
+  }
+}

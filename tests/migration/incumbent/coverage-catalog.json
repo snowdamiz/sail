@@ -1141,7 +1141,7 @@
     {
       "id": "desktop-updater-formats",
       "status": "missing",
-      "detail": "The packaged loopback feed has paired Debian full-download receipts and an arm64 AppImage extract-and-run fallback receipt pair. Public feeds, differential downloads, interactive privilege prompts, native amd64, x64 AppImage and macOS updater configurations still need scoped repeat qualification."
+      "detail": "The packaged loopback feed has paired Debian full-download, arm64 AppImage extract-and-run fallback and arm64 macOS ZIP receipts. Public feeds, differential downloads, interactive privilege prompts, native amd64, x64 AppImage and x64 macOS updater configurations still need scoped repeat qualification."
     }
   ],
   "observations": [
@@ -11970,6 +11970,261 @@
               "kind": "updater-screenshot",
               "path": "observations/electron-linux-arm64/appimage-update/witnessed/b/update-reopened.png",
               "sha256": "f207c0b9da4afa80c9147af9c4970d4a76d8b946f0e8b80d269b2799560e1ed1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-macos-arm64",
+      "state": "available",
+      "entrypoint": "settings",
+      "configurationId": "macos-27.0.1-arm64-zip-loopback",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/terminal.png",
+              "sha256": "5b116abd76509501db39dcfc93db33569b6488b6dee6f417424084b1c3e9c313"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/process.json",
+              "sha256": "7870ea5613727df6a289ec03cf6fa4e62bfdd7fa342ac2a885786ea9076f52fe"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/state.json",
+              "sha256": "fba296030f74cfc04691bd237cf6f714065864c91f7ed24711f858d16d29ef36"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/update-available.png",
+              "sha256": "0e38512aad1c6331b54ab721ea3c85e71fb5c03892269db383b1969d3bc51f02"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/terminal.png",
+              "sha256": "475811f661829dd9b6798587d8b3af23452968687029d91d8b551847e964b9cd"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/process.json",
+              "sha256": "fe69ff4fde5714425c5c96c72f75b708d5b3ebdbc8462a4fc3f9903ef2cff61d"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/state.json",
+              "sha256": "1ad3ead6dd9a5dfa1d1442aa0a350c96eb89cf4ad7e9455a609fd3a7ce845942"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/update-available.png",
+              "sha256": "f3e946af98379bfab469246dab641de10017548c102332d83a47bfccde2ae5db"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-macos-arm64",
+      "state": "failed-recovery",
+      "entrypoint": "settings",
+      "configurationId": "macos-27.0.1-arm64-zip-loopback",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/terminal.png",
+              "sha256": "5b116abd76509501db39dcfc93db33569b6488b6dee6f417424084b1c3e9c313"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/process.json",
+              "sha256": "7870ea5613727df6a289ec03cf6fa4e62bfdd7fa342ac2a885786ea9076f52fe"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/state.json",
+              "sha256": "fba296030f74cfc04691bd237cf6f714065864c91f7ed24711f858d16d29ef36"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/update-rejected.png",
+              "sha256": "3d5a0af8f3ab0861cd3f07e2fdfc168de2e6a5dd45b77db76499ae6314f697d0"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/terminal.png",
+              "sha256": "475811f661829dd9b6798587d8b3af23452968687029d91d8b551847e964b9cd"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/process.json",
+              "sha256": "fe69ff4fde5714425c5c96c72f75b708d5b3ebdbc8462a4fc3f9903ef2cff61d"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/state.json",
+              "sha256": "1ad3ead6dd9a5dfa1d1442aa0a350c96eb89cf4ad7e9455a609fd3a7ce845942"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/update-rejected.png",
+              "sha256": "3d5a0af8f3ab0861cd3f07e2fdfc168de2e6a5dd45b77db76499ae6314f697d0"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-macos-arm64",
+      "state": "installed",
+      "entrypoint": "settings",
+      "configurationId": "macos-27.0.1-arm64-zip-loopback",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/terminal.png",
+              "sha256": "5b116abd76509501db39dcfc93db33569b6488b6dee6f417424084b1c3e9c313"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/process.json",
+              "sha256": "7870ea5613727df6a289ec03cf6fa4e62bfdd7fa342ac2a885786ea9076f52fe"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/state.json",
+              "sha256": "fba296030f74cfc04691bd237cf6f714065864c91f7ed24711f858d16d29ef36"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/a/update-reopened.png",
+              "sha256": "a6a02c2bf90b76e5745f23102838a13a50c7f2a5f8aa9567a5d4c896cb8c4b70"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "arm64-mac-zip-update",
+          "environment": {
+            "osVersion": "macOS 27.0.1",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "d02554b8199904fb2b3b36b3dd938571cca2a24760225e0d9711b5158011f372",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/terminal.png",
+              "sha256": "475811f661829dd9b6798587d8b3af23452968687029d91d8b551847e964b9cd"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/process.json",
+              "sha256": "fe69ff4fde5714425c5c96c72f75b708d5b3ebdbc8462a4fc3f9903ef2cff61d"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/state.json",
+              "sha256": "1ad3ead6dd9a5dfa1d1442aa0a350c96eb89cf4ad7e9455a609fd3a7ce845942"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-macos-arm64/archive-update/witnessed/b/update-reopened.png",
+              "sha256": "a6a02c2bf90b76e5745f23102838a13a50c7f2a5f8aa9567a5d4c896cb8c4b70"
             }
           ]
         }

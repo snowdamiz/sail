@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use super::{Evidence, ReceiptWitness, capture_witness, is_hex, one_artifact, process_terminal};
 use crate::catalog::{Inventory, Observation, Run};
 
+mod mac_zip;
+
 const ARM64_REFERENCE: &str =
     include_str!("../../../incumbent/observations/electron-linux-arm64/deb-update/receipt.json");
 const X64_REFERENCE: &str =
@@ -18,16 +20,20 @@ const APPIMAGE_REFERENCE: &str = include_str!(
 const DEB_WITNESSES: &str = include_str!("../../../incumbent/runtime/deb-update-witnesses.json");
 const APPIMAGE_WITNESSES: &str =
     include_str!("../../../incumbent/runtime/appimage-update-witnesses.json");
+const MAC_WITNESSES: &str =
+    include_str!("../../../incumbent/runtime/mac-zip-update-witnesses.json");
 const FROM_VERSION: &str = "0.1.17";
 const TO_VERSION: &str = "0.1.18";
 const TO_SOURCE_SHA: &str = "8337252d5112501cc06bae39921b84c807c662fc";
 const DISTRIBUTION: &str = "Debian 13.8";
 const EXTRACT_AND_RUN: &str = "APPIMAGE_EXTRACT_AND_RUN=1";
+const MAC_ZIP: &str = "macOS archive updater";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum DesktopUpdateKind {
     Debian,
     AppImage,
+    MacZip,
 }
 
 #[derive(Clone, Copy)]
@@ -41,6 +47,7 @@ impl Fixture {
         let package = match self.kind {
             DesktopUpdateKind::Debian => "deb-loopback-full-download",
             DesktopUpdateKind::AppImage => "appimage-extract-and-run-loopback-full-download",
+            DesktopUpdateKind::MacZip => return "macos-27.0.1-arm64-zip-loopback".to_owned(),
         };
         format!("debian-13.8-{}-{package}", self.arch)
     }
@@ -49,6 +56,7 @@ impl Fixture {
         match self.kind {
             DesktopUpdateKind::Debian => "debian-desktop-update",
             DesktopUpdateKind::AppImage => "arm64-appimage-update",
+            DesktopUpdateKind::MacZip => "arm64-mac-zip-update",
         }
     }
 
@@ -56,6 +64,14 @@ impl Fixture {
         match self.kind {
             DesktopUpdateKind::Debian => "Debian",
             DesktopUpdateKind::AppImage => "AppImage",
+            DesktopUpdateKind::MacZip => "macOS archive",
+        }
+    }
+
+    fn os_version(self) -> &'static str {
+        match self.kind {
+            DesktopUpdateKind::MacZip => "macOS 27.0.1",
+            _ => DISTRIBUTION,
         }
     }
 
@@ -63,6 +79,7 @@ impl Fixture {
         match self.kind {
             DesktopUpdateKind::Debian => format!("Sail-{version}-{}.deb", self.arch),
             DesktopUpdateKind::AppImage => "Sail-arm64.AppImage".to_owned(),
+            DesktopUpdateKind::MacZip => format!("Sail-{version}-arm64.zip"),
         }
     }
 
@@ -71,6 +88,7 @@ impl Fixture {
             (DesktopUpdateKind::Debian, "arm64") => ARM64_REFERENCE,
             (DesktopUpdateKind::Debian, "x64") => X64_REFERENCE,
             (DesktopUpdateKind::AppImage, "arm64") => APPIMAGE_REFERENCE,
+            (DesktopUpdateKind::MacZip, "arm64") => return mac_zip::reference(),
             _ => anyhow::bail!("unsupported desktop updater configuration"),
         })?)
     }
@@ -91,7 +109,8 @@ struct Package {
 #[serde(rename_all = "camelCase")]
 struct State {
     schema_version: u64,
-    container_sha256: String,
+    #[serde(alias = "containerSha256")]
+    runtime_sha256: String,
     seed_database_sha256: String,
     fingerprints: Value,
     screenshots: BTreeMap<String, String>,
@@ -107,9 +126,9 @@ fn verify_process(
     ensure!(
         process["schemaVersion"] == 1
             && process["arch"] == fixture.arch
-            && process["distribution"] == DISTRIBUTION
+            && process["distribution"] == fixture.os_version()
             && state.schema_version == 1
-            && is_hex(&state.container_sha256, 64),
+            && is_hex(&state.runtime_sha256, 64),
         "{label} updater receipt has a different architecture or runtime identity"
     );
     for phase in ["before", "after"] {
@@ -144,6 +163,10 @@ fn verify_process(
                 "AppImage updater did not preserve and replace the matching executable"
             );
             &expected["payloadRecheck"]["fingerprints"]
+        }
+        DesktopUpdateKind::MacZip => {
+            mac_zip::verify_install(process, state)?;
+            &expected["stateFingerprints"]
         }
     };
     for phase in ["offered", "failed", "recovered", "ready"] {
@@ -208,10 +231,10 @@ fn verify_feed(process: &Value, fixture: Fixture, expected: &Value) -> Result<()
         "{label} updater did not use the pinned checksum control and loopback feed"
     );
     let requests: Vec<(String, u16, bool)> = serde_json::from_value(feed["requests"].clone())?;
-    let manifest = if fixture.arch == "arm64" {
-        "/latest-linux-arm64.yml"
-    } else {
-        "/latest-linux.yml"
+    let manifest = match (fixture.kind, fixture.arch) {
+        (DesktopUpdateKind::MacZip, _) => "/latest-mac.yml",
+        (_, "arm64") => "/latest-linux-arm64.yml",
+        _ => "/latest-linux.yml",
     };
     let package = format!("/{}", fixture.archive_name(TO_VERSION));
     let appimage = fixture.kind == DesktopUpdateKind::AppImage;
@@ -279,14 +302,20 @@ fn terminal(
     let install = match fixture.kind {
         DesktopUpdateKind::Debian => "Published retry installed with dpkg and relaunched.",
         DesktopUpdateKind::AppImage => "Full download replaced AppImage and relaunched.",
+        DesktopUpdateKind::MacZip => "Verified ZIP replaced the app and relaunched.",
+    };
+    let witness = match fixture.kind {
+        DesktopUpdateKind::MacZip => "Runtime witness",
+        _ => "Container witness",
     };
     let rows = [
         format!("Sail published {} updater", fixture.label()),
         format!(
-            "{DISTRIBUTION} / {} / v{FROM_VERSION} to v{TO_VERSION}",
+            "{} / {} / v{FROM_VERSION} to v{TO_VERSION}",
+            fixture.os_version(),
             fixture.arch
         ),
-        format!("Container witness {}", &state.container_sha256[..16]),
+        format!("{witness} {}", &state.runtime_sha256[..16]),
         "Update offered. Bad checksum rejected.".to_owned(),
         install.to_owned(),
         "Original environment, reply and saved run preserved.".to_owned(),
@@ -294,7 +323,7 @@ fn terminal(
     process_terminal::encode(
         &rows,
         &[
-            ("SailBoot", &state.container_sha256),
+            ("SailBoot", &state.runtime_sha256),
             ("SailTranscriptSha256", process_sha),
             ("SailStateSha256", state_sha),
         ],
@@ -313,6 +342,7 @@ pub(crate) fn render_desktop_update_terminal(directory: &Path) -> Result<()> {
     };
     let kind = match process["execution"].as_str() {
         Some(EXTRACT_AND_RUN) => DesktopUpdateKind::AppImage,
+        Some(MAC_ZIP) => DesktopUpdateKind::MacZip,
         None if process["execution"].is_null() => DesktopUpdateKind::Debian,
         _ => anyhow::bail!("unsupported desktop updater execution mode"),
     };
@@ -333,13 +363,18 @@ pub(crate) fn verify_desktop_update(
     inventory: &Inventory,
     observation: &Observation,
 ) -> Result<DesktopUpdateKind> {
-    let arch = match observation.cell.platform_id.as_str() {
-        "electron-linux-arm64" => "arm64",
-        "electron-linux-x64" => "x64",
-        _ => anyhow::bail!("desktop updater requires a Linux Electron platform"),
+    let (arch, kinds): (_, &[_]) = match observation.cell.platform_id.as_str() {
+        "electron-linux-arm64" => (
+            "arm64",
+            &[DesktopUpdateKind::Debian, DesktopUpdateKind::AppImage],
+        ),
+        "electron-linux-x64" => ("x64", &[DesktopUpdateKind::Debian]),
+        "electron-macos-arm64" => ("arm64", &[DesktopUpdateKind::MacZip]),
+        _ => anyhow::bail!("unsupported desktop updater platform"),
     };
-    let fixture = [DesktopUpdateKind::Debian, DesktopUpdateKind::AppImage]
-        .into_iter()
+    let fixture = kinds
+        .iter()
+        .copied()
         .map(|kind| Fixture { kind, arch })
         .find(|fixture| fixture.configuration() == observation.configuration_id)
         .context("unsupported desktop updater configuration")?;
@@ -384,12 +419,13 @@ pub(crate) fn verify_desktop_update(
     let witnesses: BTreeMap<String, ReceiptWitness> = serde_json::from_str(match fixture.kind {
         DesktopUpdateKind::Debian => DEB_WITNESSES,
         DesktopUpdateKind::AppImage => APPIMAGE_WITNESSES,
+        DesktopUpdateKind::MacZip => MAC_WITNESSES,
     })?;
     let verify = |run: &Run| -> Result<State> {
         ensure!(
             run.fixture_id == fixture.fixture_id()
                 && run.server_implementation == "Node"
-                && run.environment.os_version.as_deref() == Some(DISTRIBUTION)
+                && run.environment.os_version.as_deref() == Some(fixture.os_version())
                 && run.environment.arch.as_deref() == Some(arch)
                 && run.environment.client_version.as_deref() == Some(FROM_VERSION)
                 && run.environment.origin.as_deref() == Some("desktop loopback feed")
@@ -405,7 +441,7 @@ pub(crate) fn verify_desktop_update(
         let state: State = super::read_json(&evidence.resolve(&receipt.path)?)?;
         verify_process(&process, &state, fixture, &expected)?;
         let witness = witnesses
-            .get(&state.container_sha256)
+            .get(&state.runtime_sha256)
             .with_context(|| format!("missing observed {label} updater witness"))?;
         ensure!(
             witness.process_sha256 == transcript.sha256 && witness.state_sha256 == receipt.sha256,
@@ -417,7 +453,16 @@ pub(crate) fn verify_desktop_update(
                 && screenshot.path.parent() == receipt.path.parent(),
             "{label} updater screenshot does not show the claimed phase"
         );
-        capture_witness::verify_png(&evidence.resolve(&screenshot.path)?, 1100, 780)?;
+        let scale = if fixture.kind == DesktopUpdateKind::MacZip {
+            2
+        } else {
+            1
+        };
+        capture_witness::verify_png(
+            &evidence.resolve(&screenshot.path)?,
+            1100 * scale,
+            780 * scale,
+        )?;
         ensure!(
             fs::read(evidence.resolve(&terminal_image.path)?)?
                 == terminal(fixture, &state, &transcript.sha256, &receipt.sha256)?,
@@ -426,7 +471,7 @@ pub(crate) fn verify_desktop_update(
         Ok(state)
     };
     ensure!(
-        verify(first)?.container_sha256 != verify(repeat)?.container_sha256,
+        verify(first)?.runtime_sha256 != verify(repeat)?.runtime_sha256,
         "{label} updater references reuse one installation"
     );
     Ok(fixture.kind)

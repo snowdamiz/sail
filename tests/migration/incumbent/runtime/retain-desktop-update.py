@@ -7,7 +7,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+from zipfile import ZipFile
 
+from check import compare_bundle
 from upgrade_state import recorded_state, state_fingerprint
 
 
@@ -62,15 +64,36 @@ def bundled_asar(archive):
     return sha
 
 
+def zip_bundle(archive):
+    with ZipFile(archive) as zipped:
+        names = zipped.namelist()
+        roots = {Path(name).parts[0] for name in names}
+        root, = roots
+        assert len(names) == len(set(names))
+        assert f"{root}/" in names
+        with zipped.open(f"{root}/Contents/Resources/app.asar") as stream:
+            return {"asarSha256": hashlib.file_digest(stream, "sha256").hexdigest(), "entries": len(names) - 1}
+
+
 def archive_receipts(args):
     dpkg_arch = {"arm64": "arm64", "x64": "amd64"}[args.arch]
-    manifest_name = "latest-linux-arm64.yml" if args.arch == "arm64" else "latest-linux.yml"
+    manifest_name = (
+        "latest-mac.yml" if args.mac_zip
+        else "latest-linux-arm64.yml" if args.arch == "arm64"
+        else "latest-linux.yml"
+    )
     packages, installed = {}, {}
     for phase, version, directory in (("before", BEFORE, args.before), ("after", AFTER, args.after)):
-        name = "Sail-arm64.AppImage" if args.appimage else f"Sail-{version}-{args.arch}.deb"
+        name = (
+            f"Sail-{version}-{args.arch}.zip" if args.mac_zip
+            else "Sail-arm64.AppImage" if args.appimage
+            else f"Sail-{version}-{args.arch}.deb"
+        )
         path = directory / name
         packages[phase], document = manifest(directory, manifest_name, path)
-        if not args.appimage:
+        if args.mac_zip:
+            installed[phase] = zip_bundle(path)
+        elif not args.appimage:
             installed[phase] = {
                 "status": "installed", "version": version, "architecture": dpkg_arch,
                 "appAsarSha256": bundled_asar(path), "dpkgVerify": "clean",
@@ -79,6 +102,23 @@ def archive_receipts(args):
     assert document.count(checksum) == (2 if args.appimage else 1)
     bad_manifest = document.replace(checksum, b"A" * 86 + b"==")
     return packages, installed, hashlib.sha256(bad_manifest).hexdigest()
+
+
+def verified_checkpoints(raw, seed):
+    phases = ("before", "afterChecksumRejection", "afterInstall")
+    checkpoints = json.loads((raw / "state-checkpoints.private.json").read_text())
+    assert checkpoints == dict.fromkeys(phases, json.loads(json.dumps(seed)))
+    return dict.fromkeys(phases, state_fingerprint(seed))
+
+
+def write_capture(raw, output, screenshots, state, process):
+    output.mkdir()
+    for name in PHASE_SCREENSHOTS.values():
+        assert digest(raw / name) == screenshots[name]
+        shutil.copyfile(raw / name, output / name)
+    state["screenshots"] = {phase: screenshots[name] for phase, name in PHASE_SCREENSHOTS.items()}
+    for label, value in (("process", process), ("state", state)):
+        (output / f"{label}.json").write_text(json.dumps(value, indent=2) + "\n")
 
 
 def package_install(raw, receipt, packages, installed):
@@ -117,12 +157,7 @@ def retain(raw, output, arch, packages, installed, bad_manifest, seed, seed_sha)
     assert receipt["scope"] == f"Linux {arch} {extension} in a disposable Debian 13.8 container under Xvfb"
     assert receipt["badManifestSha256"] == bad_manifest
     installed_state, package_log, installer_transition = package_install(raw, receipt, packages, installed)
-    phases = ("before", "afterChecksumRejection", "afterInstall")
-    checkpoints = json.loads((raw / "state-checkpoints.private.json").read_text())
-    raw_seed = json.loads(json.dumps(seed))
-    assert checkpoints == dict.fromkeys(phases, raw_seed)
-    fingerprint = state_fingerprint(seed)
-    assert receipt["stateFingerprints"] == dict.fromkeys(phases, fingerprint)
+    assert receipt["stateFingerprints"] == verified_checkpoints(raw, seed)
 
     update_log = (raw / "desktop.private.log").read_text()
     transitions = (
@@ -137,20 +172,20 @@ def retain(raw, output, arch, packages, installed, bad_manifest, seed, seed_sha)
     if installed:
         assert packages["after"]["name"] in install_log
     else:
+        fallback = "Cannot download differentially, fallback to full download:"
+        range_rejected = fallback + " HttpError: 416 Range Not Satisfiable"
+        assert update_log.count(fallback) == 2, "Expected two AppImage fallback attempts"
+        assert range_rejected in update_log[:offsets[0]], "Missing corrupt download range rejection"
+        assert range_rejected in update_log[offsets[0]:offsets[1]], "Missing retry range rejection"
         root = re.search(r"^  logDir: (/tmp/sail-appimage-upgrade-[\w-]+)/state/userdata/logs$", update_log, re.M)[1]
         assert f"{root}/Sail.AppImage,{root}/Sail.AppImage" in install_log
 
     container = (raw / "container.id").read_text().strip()
     assert re.fullmatch(r"[0-9a-f]{64}", container)
     screenshots = {item["file"]: item["sha256"] for item in receipt["screenshots"]}
-    output.mkdir()
-    for name in PHASE_SCREENSHOTS.values():
-        assert digest(raw / name) == screenshots[name]
-        shutil.copyfile(raw / name, output / name)
     state = {
         "schemaVersion": 1, "containerSha256": hashlib.sha256(container.encode()).hexdigest(),
         "seedDatabaseSha256": seed_sha, "fingerprints": receipt["stateFingerprints"],
-        "screenshots": {phase: screenshots[name] for phase, name in PHASE_SCREENSHOTS.items()},
     }
     process = {
         "schemaVersion": 1, "arch": arch, "distribution": "Debian 13.8",
@@ -166,20 +201,96 @@ def retain(raw, output, arch, packages, installed, bad_manifest, seed, seed_sha)
         "transitions": [name for name, _ in transitions],
         **package_log,
     }
-    for label, value in (("process", process), ("state", state)):
-        (output / f"{label}.json").write_text(json.dumps(value, indent=2) + "\n")
+    write_capture(raw, output, screenshots, state, process)
+
+
+def retain_mac_zip(raw, output, args, packages, installed, bad_manifest, seed, seed_sha):
+    receipt = json.loads((raw / "receipt.json").read_text())
+    assert receipt["osVersion"] == "27.0.1"
+    assert receipt["changedChecksumManifestSha256"] == bad_manifest
+    for phase, version in (("before", BEFORE), ("after", AFTER)):
+        release = receipt["assets"][version]["assets"]
+        expected = packages[phase]
+        assert release[expected["name"]]["sha256"] == expected["sha256"]
+        assert release[expected["name"]]["sha512"] == expected["sha512"]
+        assert release[expected["name"]]["size"] == expected["size"]
+        assert release["latest-mac.yml"]["sha256"] == expected["manifestSha256"]
+    assert receipt["packageInstall"] == {
+        "before": installed["before"],
+        "afterChecksumRejection": installed["before"],
+        "afterInstall": installed["after"],
+    }
+    app = (raw / "Installed/Sail.app").resolve()
+    assert compare_bundle(args.after / packages["after"]["name"], app) == installed["after"]["entries"]
+    mode = f"{app.stat().st_mode & 0o777:04o}"
+    assert mode == "0700"
+    launch = receipt["launch"]
+    assert launch["initialVersion"] == BEFORE and launch["restartedVersion"] == AFTER
+    assert launch["automaticRelaunch"] and launch["sameEnvironment"] and launch["samePort"] and launch["newPid"]
+    assert launch["protocol"] == 2 and launch["sqliteMigration"] == 118
+
+    fingerprints = verified_checkpoints(raw, seed)
+    saved = receipt["state"]
+    assert saved["unchangedAfterChecksumRejection"] and saved["unchangedAfterRelaunch"]
+    assert saved["fingerprints"] == fingerprints["afterInstall"]
+    requests = []
+    target = packages["after"]
+    manifest_size = (args.after / "latest-mac.yml").stat().st_size
+    for request in receipt["mirrorRequests"]:
+        assert request["asset"] in ("latest-mac.yml", target["name"])
+        assert request["bytes"] == (manifest_size if request["asset"] == "latest-mac.yml" else target["size"])
+        requests.append(["/" + request["asset"], 200, request["badManifest"]])
+    assert "failed checksum verification" in receipt["steps"]["checksumRejected"]["message"]
+    assert "The update archive failed checksum verification." in (raw / "desktop.private.log").read_text()
+    screenshots = {}
+    for phase in ("available", "checksumRejected", "reopened"):
+        frame = receipt["screenshots"][phase]
+        assert [frame["width"], frame["height"], frame["pixelWidth"], frame["pixelHeight"]] == [1100, 780, 2200, 1560]
+        screenshots[frame["name"]] = frame["sha256"]
+    owners = receipt["owners"]
+    assert owners["before"] != owners["after"] and all(re.fullmatch(r"[0-9a-f]{64}", owner) for owner in owners.values())
+    state = {
+        "schemaVersion": 1, "runtimeSha256": owners["before"],
+        "seedDatabaseSha256": seed_sha, "fingerprints": fingerprints,
+    }
+    process = {
+        "schemaVersion": 1, "arch": args.arch, "distribution": "macOS " + receipt["osVersion"],
+        "artifacts": packages, "execution": "macOS archive updater", "owners": owners,
+        "packageInstall": receipt["packageInstall"], "installedBundleDirectoryMode": mode,
+        "checksumRejection": "archive-checksum", "reopenedThroughLaunchServices": True,
+        "badManifestSha256": bad_manifest,
+        "feed": {"mode": "packaged test-feed override to a loopback mirror", "requests": requests},
+        "before": {"version": launch["initialVersion"], "migration": launch["sqliteMigration"]},
+        "after": {
+            "version": launch["restartedVersion"], "migration": launch["sqliteMigration"],
+            "protocol": launch["protocol"], "environmentIdentityPreserved": launch["sameEnvironment"],
+            "sameRunAndMessages": saved["unchangedAfterRelaunch"], "runs": saved["runs"],
+            "messages": saved["messages"], "automaticRelaunch": launch["automaticRelaunch"],
+        },
+        "confirmationText": receipt["steps"]["confirmation"],
+        "reportedStates": {
+            phase: {key: receipt["steps"][step][key] for key in UPDATER_FIELDS}
+            for phase, step in (
+                ("offered", "available"), ("failed", "checksumRejected"),
+                ("recovered", "retryOffered"), ("ready", "downloaded"),
+            )
+        },
+    }
+    write_capture(raw, output, screenshots, state, process)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Verify and retain a pair of Linux desktop updater captures")
+    parser = argparse.ArgumentParser(description="Verify and retain a pair of desktop updater captures")
     parser.add_argument("arch", choices=("arm64", "x64"))
-    parser.add_argument("--appimage", action="store_true")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--appimage", action="store_true")
+    formats.add_argument("--mac-zip", action="store_true")
     for name in ("before", "after", "seed", "first", "repeat", "output"):
         parser.add_argument(name, type=Path)
     parser.add_argument("thread")
     args = parser.parse_args()
-    if args.appimage and args.arch != "arm64":
-        parser.error("AppImage captures currently require arm64")
+    if (args.appimage or args.mac_zip) and args.arch != "arm64":
+        parser.error("AppImage and macOS ZIP captures currently require arm64")
     packages, installed, bad_manifest = archive_receipts(args)
     seed_sha = digest(args.seed)
     with tempfile.TemporaryDirectory() as directory:
@@ -189,7 +300,10 @@ def main():
     assert len(seed["messages"]) == 3 and len(seed["runs"]) == 1
     args.output.mkdir()
     for label, raw in (("a", args.first), ("b", args.repeat)):
-        retain(raw, args.output / label, args.arch, packages, installed, bad_manifest, seed, seed_sha)
+        if args.mac_zip:
+            retain_mac_zip(raw, args.output / label, args, packages, installed, bad_manifest, seed, seed_sha)
+        else:
+            retain(raw, args.output / label, args.arch, packages, installed, bad_manifest, seed, seed_sha)
 
 
 if __name__ == "__main__":

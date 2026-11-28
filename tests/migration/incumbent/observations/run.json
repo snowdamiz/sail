@@ -724,5 +724,10 @@
     "path": "electron-linux-arm64/appimage-update/witnessed",
     "scope": "Two isolated native arm64 containers on Debian 13.8 under Xvfb upgraded the published v0.1.17 AppImage to v0.1.18 with APPIMAGE_EXTRACT_AND_RUN=1. The mirror rejected byte ranges and the app downloaded the full archive in both phases. The corrupt manifest kept the original executable and completed Replay payloads. The published retry replaced the executable, relaunched on the same host and reopened the saved Replay thread.",
     "states": ["available", "failed-recovery", "installed"]
+  },
+  "arm64MacZipUpdaterWitnesses": {
+    "path": "electron-macos-arm64/archive-update/witnessed",
+    "scope": "Two isolated macOS 27.0.1 arm64 installations upgraded the published v0.1.17 ZIP to v0.1.18 from a loopback mirror. Each offer screenshot showed the enabled Download control. A bad checksum retained all 327 incumbent bundle entries and the saved Replay payloads. The published retry replaced the app, matched all 327 successor entries, relaunched on the original port and reopened the thread through Launch Services.",
+    "states": ["available", "failed-recovery", "installed"]
   }
 }

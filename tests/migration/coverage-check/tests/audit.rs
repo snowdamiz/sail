@@ -349,6 +349,40 @@ fn rejects_a_debian_archive_in_the_appimage_configuration() {
 }
 
 #[test]
+fn verifies_all_arm64_mac_zip_update_phases() {
+    for state in ["available", "failed-recovery", "installed"] {
+        let result = Fixture::process("updater", state, "electron-macos-arm64").run();
+        assert!(
+            result.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["verifiedMacZipUpdaterObservations"], 1);
+        assert_eq!(report["verifiedAppImageUpdaterObservations"], 0);
+    }
+}
+
+#[test]
+fn rejects_a_mac_zip_update_that_reuses_the_predecessor_runtime() {
+    let mut fixture = Fixture::process("updater", "installed", "electron-macos-arm64");
+    fixture.edit_process_json(1, "process-transcript", |process| {
+        process["owners"]["after"] = process["owners"]["before"].clone();
+    });
+    fixture.rejects("macOS ZIP updater did not reopen through the relaunched runtime");
+}
+
+#[test]
+fn rejects_a_mac_zip_checksum_failure_that_changes_the_bundle() {
+    let mut fixture = Fixture::process("updater", "failed-recovery", "electron-macos-arm64");
+    fixture.edit_process_json(0, "process-transcript", |process| {
+        process["packageInstall"]["afterChecksumRejection"] =
+            process["packageInstall"]["afterInstall"].clone();
+    });
+    fixture.rejects("macOS ZIP updater did not preserve and replace the matching bundle");
+}
+
+#[test]
 fn rejects_a_debian_updater_when_the_retry_skips_the_published_manifest() {
     let mut fixture = Fixture::process("updater", "failed-recovery", "electron-linux-arm64");
     fixture.edit_process_json(0, "process-transcript", |process| {
