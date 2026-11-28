@@ -1,0 +1,380 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "31fc1074-125b-4b35-9eea-e126eecdf564",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "runtimeOwnerSha256": "248f2afef79fbd57394046c11b49723c77b2d775178229983f59d75d19c0fb86",
+  "acknowledgedBeforeCapture": 162,
+  "replayResumeStates": {
+    "streaming": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": false,
+        "code": null,
+        "table": [],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          ["assistant", "The project has a single math"]
+        ],
+        "workingLabel": "Working for 12s",
+        "stopVisible": true
+      },
+      "screenshotSha256": "a6d172fbd3d7a897ef0044efc6e9360066fd49d41b68e21c5a075cc4a47bfcbf"
+    },
+    "disconnected-between-chunks": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": true,
+        "code": null,
+        "table": [],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          ["assistant", "The project has a single math"]
+        ],
+        "workingLabel": "Working for 18s",
+        "stopVisible": true
+      },
+      "screenshotSha256": "01cb0df5b2b17c5b4ecdd24e1f5dc9d35609811d5a3971e170a83117c82bab79"
+    },
+    "cursor-replayed": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": true,
+        "reconnecting": false,
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "sameBrowserDocument": true,
+        "completedWhileOffline": true,
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          [
+            "assistant",
+            "The project has a single math module. I will add a clamp helper beside sum."
+          ],
+          [
+            "assistant",
+            "Done I added clamp next to sum and the tests pass. Reads the manifest first Asks before it writes Streams a terminal result clamp(12, 0, 10); // 10 clamp(-3, 0, 10); // 0 Step Tool Result Read read 1 file Edit edit +4 lines Test execute 12 passed This turn is a replay. It costs nothing, so send it again as often as you need."
+          ]
+        ]
+      },
+      "screenshotSha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b"
+    }
+  },
+  "wire": {
+    "held": false,
+    "blockedAttempts": 3,
+    "openedThrough": 3,
+    "cut": {
+      "connection": 3,
+      "sequence": 127,
+      "partial": {
+        "sequence": 125,
+        "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A0",
+        "role": "assistant",
+        "text": "The project has a single math ",
+        "streaming": true,
+        "runId": "run:thread:latency-00:ordinal:1"
+      }
+    },
+    "resumed": {
+      "connection": 4,
+      "afterSequence": 127,
+      "requestCompletionMarker": true,
+      "events": [
+        {
+          "sequence": 128,
+          "type": "message.updated",
+          "message": {
+            "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A0",
+            "role": "assistant",
+            "text": "The project has a single math module. I will add a `clamp` helper beside `sum`.\n\n",
+            "streaming": true,
+            "runId": "run:thread:latency-00:ordinal:1"
+          }
+        },
+        {
+          "sequence": 129,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 130,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 131,
+          "type": "message.updated",
+          "message": {
+            "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A0",
+            "role": "assistant",
+            "text": "The project has a single math module. I will add a `clamp` helper beside `sum`.\n\n",
+            "streaming": false,
+            "runId": "run:thread:latency-00:ordinal:1"
+          }
+        },
+        {
+          "sequence": 132,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 133,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 134,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 135,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 136,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 137,
+          "type": "plan.updated"
+        },
+        {
+          "sequence": 138,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 139,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 140,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 141,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 142,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 143,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 144,
+          "type": "plan.updated"
+        },
+        {
+          "sequence": 145,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 148,
+          "type": "message.updated",
+          "message": {
+            "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A1",
+            "role": "assistant",
+            "text": "## Done\n\nI added `clamp` next to `sum` and the tests pass.\n\n- Reads the manifest first\n- Asks before it writes\n- Streams a terminal result\n\n```ts\nclamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0\n```\n\n",
+            "streaming": true,
+            "runId": "run:thread:latency-00:ordinal:1"
+          }
+        },
+        {
+          "sequence": 149,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 150,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 151,
+          "type": "message.updated",
+          "message": {
+            "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A1",
+            "role": "assistant",
+            "text": "## Done\n\nI added `clamp` next to `sum` and the tests pass.\n\n- Reads the manifest first\n- Asks before it writes\n- Streams a terminal result\n\n```ts\nclamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0\n```\n\n| Step | Tool | Result |\n| --- | --- | --- |\n| Read | `read` | 1 file |\n| Edit | `edit` | +4 lines |\n| Test | `execute` | 12 passed |\n\nThis turn is a replay. It costs nothing, so send it again as often as you need.",
+            "streaming": false,
+            "runId": "run:thread:latency-00:ordinal:1"
+          }
+        },
+        {
+          "sequence": 152,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 153,
+          "type": "provider-turn.updated"
+        },
+        {
+          "sequence": 154,
+          "type": "provider-thread.updated"
+        },
+        {
+          "sequence": 155,
+          "type": "run-attempt.updated"
+        },
+        {
+          "sequence": 156,
+          "type": "run.updated",
+          "run": {
+            "id": "run:thread:latency-00:ordinal:1",
+            "status": "completed"
+          }
+        },
+        {
+          "sequence": 157,
+          "type": "node.updated"
+        },
+        {
+          "sequence": 158,
+          "type": "provider-thread.updated"
+        },
+        {
+          "sequence": 159,
+          "type": "checkpoint.captured"
+        },
+        {
+          "sequence": 160,
+          "type": "checkpoint.captured"
+        },
+        {
+          "sequence": 161,
+          "type": "turn-item.updated"
+        },
+        {
+          "sequence": 162,
+          "type": "run.updated",
+          "run": {
+            "id": "run:thread:latency-00:ordinal:1",
+            "status": "completed"
+          }
+        }
+      ],
+      "postSynchronization": [
+        {
+          "sequence": 163,
+          "type": "thread.visit-recorded"
+        }
+      ],
+      "synchronizedThrough": 162,
+      "acknowledgedThrough": 162
+    },
+    "httpSnapshotsAfterCut": 0,
+    "rpcProjectionReadsAfterCut": 0
+  },
+  "before": {
+    "runId": "run:thread:latency-00:ordinal:1",
+    "status": "running",
+    "checkpointCommitted": false,
+    "messages": [
+      {
+        "id": "ce89bd5e-1abe-4ed9-9eef-2f5672b10630",
+        "role": "user",
+        "text": "Give me a short tour",
+        "streaming": false
+      },
+      {
+        "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A0",
+        "role": "assistant",
+        "text": "The project has a single math ",
+        "streaming": true
+      }
+    ]
+  },
+  "completedOffline": {
+    "runId": "run:thread:latency-00:ordinal:1",
+    "status": "completed",
+    "checkpointCommitted": true,
+    "messages": [
+      {
+        "id": "ce89bd5e-1abe-4ed9-9eef-2f5672b10630",
+        "role": "user",
+        "text": "Give me a short tour",
+        "streaming": false
+      },
+      {
+        "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A0",
+        "role": "assistant",
+        "text": "The project has a single math module. I will add a `clamp` helper beside `sum`.\n\n",
+        "streaming": false
+      },
+      {
+        "id": "message:provider:acpRegistry:native-item:provider-instance%3AdevReplay%3A3dd20736-5ff3-48f3-849e-f6c0e2efe524%3Aturn%3A1%3Aassistant%3A1",
+        "role": "assistant",
+        "text": "## Done\n\nI added `clamp` next to `sum` and the tests pass.\n\n- Reads the manifest first\n- Asks before it writes\n- Streams a terminal result\n\n```ts\nclamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0\n```\n\n| Step | Tool | Result |\n| --- | --- | --- |\n| Read | `read` | 1 file |\n| Edit | `edit` | +4 lines |\n| Test | `execute` | 12 passed |\n\nThis turn is a replay. It costs nothing, so send it again as often as you need.",
+        "streaming": false
+      }
+    ]
+  },
+  "provider": {
+    "chunks": ["The project has ", "a single math "],
+    "cancelled": false,
+    "stopReason": "end_turn"
+  }
+}

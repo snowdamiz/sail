@@ -1,0 +1,210 @@
+{
+  "arch": "arm64",
+  "schemaVersion": 1,
+  "captureRunId": "6137ebb5-b526-4c1f-a027-136e61e966e6",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "auth": {
+    "authenticated": true,
+    "method": "browser-session-cookie",
+    "scopes": [
+      "access:read",
+      "access:write",
+      "orchestration:operate",
+      "orchestration:read",
+      "relay:read",
+      "relay:write",
+      "terminal:operate"
+    ]
+  },
+  "seedSha256": "b76ac23ca172ea7223867b52aef8eb2af96ba46db04d2a829f7531bdce8b4dc6",
+  "fontSha256": "68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5",
+  "stateFingerprint": {
+    "messages": "575ae62e5027b648775dcb0ab7eada7005d996a4c71223daff6948d104b6d4d6",
+    "runs": "a543ae94a7af7d28ce23d8149c516a62fd9fb4e1da3ce6ebfe152550aac6ef47"
+  },
+  "runtimeOwnerSha256": "9bfedcd39c8a3f72a24341f777c6c7480a10d33095908d8d0abe360f28f8466f",
+  "transcriptStates": {
+    "streaming": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "partial": true,
+        "completed": false,
+        "stop": true
+      },
+      "action": {
+        "serverStatus": "running",
+        "workingLabel": "Working for 12s",
+        "completedSameRun": true
+      },
+      "screenshotSha256": "04f7ef48ce77e4f6168701ce781b6813cd3b43f16a797b6d94470cf4084b5468"
+    },
+    "tool-output": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "line": "{\"stdout\":\"line 1\\n\u884c 2 \ud83d\ude80\",\"stderr\":\"\u00e9 warning\",\"interrupted\":false,\"requestId\":\"keep-me\"}",
+        "reply": true
+      },
+      "action": {
+        "expanded": ["work", "command"],
+        "workingLabel": "Worked for 12s"
+      },
+      "screenshotSha256": "60c104295aa4c6513f74b0e6d23896f4ccac36a71924488d8f738bdd6e5c238b"
+    },
+    "question": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "question": true,
+        "choices": ["Strict schemas (Recommended)", "UI flexibility"]
+      },
+      "action": {
+        "status": "pending",
+        "selected": "UI flexibility",
+        "workingLabel": "Working for 12s",
+        "resolvedSameRequest": true,
+        "answer": {
+          "schema_vs_ui_flexibility": "UI flexibility"
+        },
+        "reply": "plan questions fixture complete"
+      },
+      "screenshotSha256": "10239b14941391439be5fa759d531f2d76eaf234a83eea1714b4ab84ee80d624"
+    },
+    "citation": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "text": "TitleQuarterly draft body",
+        "selected": true,
+        "crumbs": ["Capture fixture", "reports", "100% #1? draft.md"]
+      },
+      "action": {
+        "path": "reports/100% #1? draft.md",
+        "line": 2
+      },
+      "screenshotSha256": "c5e74bdec46922ef1003c2eb879b813d67538bb546f21312230d63025531e7d9"
+    },
+    "diff": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "oldLine": true,
+        "newLine": true,
+        "expanded": true,
+        "maximized": true,
+        "opacity": "1"
+      },
+      "action": {
+        "opened": "Diff",
+        "file": "notes.txt",
+        "panel": "maximized"
+      },
+      "screenshotSha256": "a011b28690d14fefb21555f19af36ca32619db22e908a75d505b784183c66b3e"
+    },
+    "checkpoint-restored": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "composer": "Review the edited line.",
+        "priorMessagesVisible": true,
+        "rewoundMessagesVisible": false
+      },
+      "action": {
+        "confirmed": "Revert files too",
+        "fileRestored": true,
+        "firstRunPreserved": true,
+        "rewoundRunStatus": "rolled_back"
+      },
+      "screenshotSha256": "70de84a29bd2e3c71e08a321f0d5e61e303e16e680c32875a7100db8bca54da3"
+    }
+  }
+}

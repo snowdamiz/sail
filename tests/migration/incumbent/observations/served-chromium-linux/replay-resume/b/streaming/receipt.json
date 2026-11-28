@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "chat-turn",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+    ],
+    "viewport": {
+      "width": 640,
+      "height": 600,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "chat-turn",
+    "platformId": "served-chromium-linux",
+    "state": "streaming",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
+  },
+  "captureRunId": "31fc1074-125b-4b35-9eea-e126eecdf564",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "a6d172fbd3d7a897ef0044efc6e9360066fd49d41b68e21c5a075cc4a47bfcbf",
+  "stateReceiptSha256": "634257ca393eae4a3d1395ff941f8aaef9af2980b6192089d0f42b7064f6f798",
+  "trace": [
+    {
+      "action": "observeVisiblePartialReply",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": false,
+        "code": null,
+        "table": [],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          ["assistant", "The project has a single math"]
+        ],
+        "workingLabel": "Working for 12s",
+        "stopVisible": true
+      }
+    }
+  ]
+}

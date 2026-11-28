@@ -1,0 +1,20 @@
+{
+  "fixtureId": "thread-palette",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/a/created/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/b/created/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/created-diff.png",
+    "baselineSize": [1920, 1440],
+    "candidateSize": [1920, 1440],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "6d22f95546e51f35434a73b343b9a26f4c79efd5be7912552aa7fe412b61ee16",
+    "candidateReceipt": "7dc1c61e4978936d35659934da7675e39cb6c968742aef71ed7a972bcddc4c0f",
+    "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
+  }
+}

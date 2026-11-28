@@ -1,0 +1,20 @@
+{
+  "fixtureId": "thread-shortcuts",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/a/new-thread/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/b/new-thread/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/navigation-commands/new-thread-diff.png",
+    "baselineSize": [1920, 1440],
+    "candidateSize": [1920, 1440],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "f555d888125870fcd9087944b2a17cfdc1aea17d63d0701622b0605f3fefb08a",
+    "candidateReceipt": "efba87e1fb8eb5b8a06e11ff5676460594e3a32c13da8a8fe8e3f5072beae105",
+    "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
+  }
+}

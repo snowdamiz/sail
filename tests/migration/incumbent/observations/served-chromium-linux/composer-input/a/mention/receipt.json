@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "composer-input",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+      "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+    ],
+    "viewport": {
+      "width": 960,
+      "height": 720,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "composer-input",
+    "platformId": "served-chromium-linux",
+    "state": "mention",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-960x720-2x"
+  },
+  "captureRunId": "1371be60-a707-491f-af4e-d05052a4ded4",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "067412f938cbd6f599b229b5727bda4de9cc1a25669815f9641aee6b7459cb51",
+  "stateReceiptSha256": "d9e2980627c326e0008f0af23b16a94b0e47e0a8694a7652993be046b803645b",
+  "trace": [
+    {
+      "action": "changeComposer",
+      "observed": {
+        "inserted": "src/fixture-reference.ts"
+      }
+    },
+    {
+      "action": "observeComposer",
+      "observed": {
+        "editor": "Review \nfixture-reference.ts",
+        "mentions": [
+          {
+            "label": "Preview src/fixture-reference.ts",
+            "name": "fixture-reference.ts"
+          }
+        ],
+        "slashOption": false,
+        "attachment": null,
+        "queue": null,
+        "queueMention": false,
+        "queueShowsPath": false,
+        "queueEditing": false,
+        "queueSaving": false,
+        "stopVisible": false,
+        "replayVisible": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "fixtureId": "composer-input",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/composer-input/a/editing/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/composer-input/b/editing/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/composer-input/editing-diff.png",
+    "baselineSize": [1920, 1440],
+    "candidateSize": [1920, 1440],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "49dd4e3a23d0edc754ce75d3439667223bc3ce5df4b068a60e312e58b78f3971",
+    "candidateReceipt": "8b4e0598f01d837d00405c90239bd19532d5c0c2b1495a4bc86282b12804712a",
+    "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
+  }
+}

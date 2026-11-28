@@ -1,0 +1,117 @@
+{
+  "schemaVersion": 1,
+  "arch": "x64",
+  "distribution": "Debian 13.8",
+  "artifacts": {
+    "before": {
+      "name": "Sail-0.1.17-x64.deb",
+      "sha256": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+      "sha512": "VRclu/T7EdvOEI10UvV6nMIe/sjYRC9MTZZ64qrnm6b4BqGmZVcTChUIiuCS3P+GCvlHeH2P3RvqB5NIsfsYyw==",
+      "size": 211402028,
+      "manifestSha256": "c78966884ae7c789f7a1098829fa881536b726b432440b5aac5b809a5380e2f3"
+    },
+    "after": {
+      "name": "Sail-0.1.18-x64.deb",
+      "sha256": "a5b960cce371448240e00d5b02576bb4507afe9090207f28db2736da25033027",
+      "sha512": "RVRRnCbQPBA23qykRewsO3Xoe2wRv0S8/JIp4WOeuJjo2jBoCr6oN/6cuxsPRb2Q+xjW4IvOEYu7ByQQAaPtwQ==",
+      "size": 211106136,
+      "manifestSha256": "cd87fff75ef1436f579110451bf0624302bc7031c6c075af84195d30d8f81266"
+    }
+  },
+  "packageInstall": {
+    "before": {
+      "status": "installed",
+      "version": "0.1.17",
+      "architecture": "amd64",
+      "appAsarSha256": "5230c2515c0e316fa14052443edcd7ce115409c5c2c2671c87d9148f563db33b",
+      "dpkgVerify": "clean"
+    },
+    "after": {
+      "status": "installed",
+      "version": "0.1.18",
+      "architecture": "amd64",
+      "appAsarSha256": "c0304f3d32f2e4f318e580e6ba9f02c14c79ad53e1e188e61c650c7fea437de2",
+      "dpkgVerify": "clean"
+    },
+    "appUid": 1501,
+    "privilegeCommand": "sudo",
+    "packageManager": "dpkg"
+  },
+  "badManifestSha256": "d8da668356035e3f9e99adbe16f7ad4a44657290941333f808af6bc0d61e3556",
+  "feed": {
+    "mode": "packaged test-feed override to a loopback mirror",
+    "requests": [
+      ["/latest-linux.yml", 200, true],
+      ["/latest-linux.yml", 200, true],
+      ["/Sail-0.1.18-x64.deb", 200, true],
+      ["/latest-linux.yml", 200, true],
+      ["/latest-linux.yml", 200, false],
+      ["/latest-linux.yml", 200, false],
+      ["/Sail-0.1.18-x64.deb", 200, false],
+      ["/latest-linux.yml", 200, false],
+      ["/latest-linux.yml", 200, false]
+    ]
+  },
+  "before": {
+    "version": "0.1.17",
+    "migration": 118
+  },
+  "after": {
+    "version": "0.1.18",
+    "migration": 118,
+    "protocol": 2,
+    "environmentIdentityPreserved": true,
+    "sameRunAndMessages": true,
+    "runs": 1,
+    "messages": 3,
+    "automaticRelaunch": true
+  },
+  "confirmationText": "Install update 0.1.18 and restart T3 Code?",
+  "reportedStates": {
+    "offered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": null,
+      "canRetry": false
+    },
+    "failed": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "recovered": {
+      "enabled": true,
+      "status": "available",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": null,
+      "errorContext": "download",
+      "canRetry": true
+    },
+    "ready": {
+      "enabled": true,
+      "status": "downloaded",
+      "channel": "latest",
+      "currentVersion": "0.1.17",
+      "availableVersion": "0.1.18",
+      "downloadedVersion": "0.1.18",
+      "errorContext": null,
+      "canRetry": true
+    }
+  },
+  "transitions": ["checksum-mismatch", "downloaded", "dpkg-install", "before-quit"],
+  "packageManagerTransitions": [
+    "upgrade sail:amd64 0.1.17 0.1.18",
+    "status installed sail:amd64 0.1.18"
+  ]
+}

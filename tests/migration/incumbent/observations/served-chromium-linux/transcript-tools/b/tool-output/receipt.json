@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "transcript-tools",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+      "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+    ],
+    "viewport": {
+      "width": 960,
+      "height": 720,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "transcript-tools",
+    "platformId": "served-chromium-linux",
+    "state": "tool-output",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-960x720-2x"
+  },
+  "captureRunId": "8a8b4332-955c-46be-ab75-31a113f6ea5b",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "60c104295aa4c6513f74b0e6d23896f4ccac36a71924488d8f738bdd6e5c238b",
+  "stateReceiptSha256": "c9f5590089aa19f2e3bff77fc961b41e003393e16fe46052dbf5367a9470b873",
+  "trace": [
+    {
+      "action": "exerciseTranscript",
+      "observed": {
+        "expanded": ["work", "command"],
+        "workingLabel": "Worked for 12s"
+      }
+    },
+    {
+      "action": "observeTranscript",
+      "observed": {
+        "line": "{\"stdout\":\"line 1\\n\u884c 2 \ud83d\ude80\",\"stderr\":\"\u00e9 warning\",\"interrupted\":false,\"requestId\":\"keep-me\"}",
+        "reply": true
+      }
+    }
+  ]
+}

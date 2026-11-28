@@ -1,0 +1,373 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "9b94172e-52be-484d-a15e-0959150d88a6",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "seedSha256": "64fd80ad657dbcaaa159795b1581ede5a7a9e3875d98cac4a8825c12f16cae95",
+  "savedThread": {
+    "messages": "f43a5141ecb019bc1e7cb6a32925600c5414a3d2d0310fb68aa228c1420433f5",
+    "runs": "47828771de717dca1fd8a0d75397dc09f74f73f5cf57a5e6ba7e8e410129e5f4"
+  },
+  "sourceThread": {
+    "messages": "7a0ce70a987223ecaba09577f41a20a4376a5ad780648b5e6cb78142744ee59b",
+    "runs": "dd33c0d1344d438f9b4c76a888a89c0363e0606379e3520cc8b4146e2f8d41c1"
+  },
+  "runtimeOwnerSha256": "fcdaf85a3facccd698b3b54912e1272119eca7027b53c2e328465da62c226fa0",
+  "navigationStates": {
+    "known-thread": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": false,
+        "panelOpen": false
+      },
+      "action": {
+        "entry": "canonical-thread-url",
+        "sameEnvironment": true,
+        "openedSavedThread": true
+      },
+      "screenshotSha256": "d9bdba9201e1e5050d71b66a4cd8c36f0a868345c75bc1f39936f7db96e66252"
+    },
+    "linked-thread": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": false,
+        "panelOpen": false
+      },
+      "action": {
+        "entry": "copied-thread-link",
+        "sameEnvironment": true,
+        "openedSavedThread": true
+      },
+      "screenshotSha256": "d9bdba9201e1e5050d71b66a4cd8c36f0a868345c75bc1f39936f7db96e66252"
+    },
+    "unknown-thread": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "New thread",
+        "code": null,
+        "table": [],
+        "reply": false,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": true,
+        "panelOpen": false
+      },
+      "action": {
+        "entry": "unknown-thread-url",
+        "redirectedToEmptyDraft": true,
+        "recoveredSavedThread": true,
+        "sameEnvironment": true
+      },
+      "screenshotSha256": "f19d176ab8cab54e968046de21bf6b7aaf7ef7ec32178a3c4b5cf9a7ed6e8240"
+    },
+    "searched": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Navigation source",
+        "code": null,
+        "table": [],
+        "reply": false,
+        "unavailable": false,
+        "paletteOpen": true,
+        "paletteQuery": "Compatibility replay",
+        "draftEmpty": false,
+        "panelOpen": false
+      },
+      "action": {
+        "keys": "Ctrl+K",
+        "inputFocused": true,
+        "query": "Compatibility replay",
+        "highlighted": "Compatibility replay",
+        "highlightedGroup": "Threads"
+      },
+      "screenshotSha256": "cf35cb4092a4b92a06692fb51007765364f344637c4c47a13c787f62636ac9e9"
+    },
+    "selected": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": false,
+        "panelOpen": false
+      },
+      "action": {
+        "keys": "Ctrl+K",
+        "inputFocused": true,
+        "query": "Compatibility replay",
+        "highlighted": "Compatibility replay",
+        "highlightedGroup": "Threads",
+        "selection": "Enter",
+        "composerFocused": true,
+        "sameDocument": true
+      },
+      "screenshotSha256": "d9bdba9201e1e5050d71b66a4cd8c36f0a868345c75bc1f39936f7db96e66252"
+    },
+    "created": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "New thread",
+        "code": null,
+        "table": [],
+        "reply": false,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": true,
+        "panelOpen": false
+      },
+      "action": {
+        "keys": "Ctrl+K",
+        "inputFocused": true,
+        "query": "New thread in Compatibility demo",
+        "highlighted": "New thread in Compatibility demo",
+        "highlightedGroup": "Actions",
+        "selection": "Enter",
+        "composerFocused": true,
+        "sameDocument": true
+      },
+      "screenshotSha256": "58d98fa07cd6ff8edd47f2baf62acb078234cfef3da034e0d55e4c4cc8bb9adc"
+    },
+    "new-thread": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "New thread",
+        "code": null,
+        "table": [],
+        "reply": false,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": true,
+        "panelOpen": false
+      },
+      "action": {
+        "keys": "Ctrl+Shift+N",
+        "composerFocused": true,
+        "sameDocument": true
+      },
+      "screenshotSha256": "58d98fa07cd6ff8edd47f2baf62acb078234cfef3da034e0d55e4c4cc8bb9adc"
+    },
+    "switch-thread": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": false,
+        "panelOpen": false
+      },
+      "action": {
+        "keys": "Ctrl+Shift+]",
+        "from": "Navigation source",
+        "composerFocused": true,
+        "sameDocument": true
+      },
+      "screenshotSha256": "d9bdba9201e1e5050d71b66a4cd8c36f0a868345c75bc1f39936f7db96e66252"
+    },
+    "panel-toggle": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "unavailable": false,
+        "paletteOpen": false,
+        "paletteQuery": null,
+        "draftEmpty": false,
+        "panelOpen": true
+      },
+      "action": {
+        "keys": "Ctrl+Alt+B",
+        "sameThread": true,
+        "sameDocument": true,
+        "closedOnRepeat": true
+      },
+      "screenshotSha256": "f9d0e48e668816bd3625f1e0db1bec3f2a9c31101884e064f73b52f8d2d19b74"
+    }
+  }
+}

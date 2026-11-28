@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "chat-scroll-position",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+    ],
+    "viewport": {
+      "width": 1440,
+      "height": 1000,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "chat-scroll-position",
+    "platformId": "served-chromium-linux",
+    "state": "long-settled",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-1440x1000-2x"
+  },
+  "captureRunId": "linux-chromium-reading-position-8b6511fc-605d-412f-a429-d5dc738cf026",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "894ddd30ec9332a5952962110c944e9a2788aaae655cd34e71fa7e961fb6b6b8",
+  "stateReceiptSha256": "459576468b5fa2cb829b4c3357db2d29f7c440da36820efa78ff1c30bbeaf857",
+  "trace": [
+    {
+      "action": "positionExpandedMessage",
+      "observed": {
+        "title": "Reading position",
+        "characterOffset": 2500,
+        "excerpt": " sentence being read visible w",
+        "textSha256": "77c871890179b71e36db116239c7b6f5032d3ca9cffb6be8e2cd8b1b52b59f41",
+        "relativeY": 48,
+        "anchorVisible": true,
+        "timelineWidth": 1440,
+        "scrollTop": 798,
+        "focus": null,
+        "panelOpen": false
+      }
+    },
+    {
+      "action": "openRightPanel",
+      "observed": {
+        "anchor": {
+          "title": "Reading position",
+          "characterOffset": 2500,
+          "excerpt": " sentence being read visible w",
+          "textSha256": "77c871890179b71e36db116239c7b6f5032d3ca9cffb6be8e2cd8b1b52b59f41",
+          "relativeY": 48,
+          "anchorVisible": true,
+          "timelineWidth": 900,
+          "scrollTop": 798,
+          "focus": "Open a surface",
+          "panelOpen": true
+        },
+        "screenshotSha256": "e56f6d05729a1bb9185d62d9b7ec5a8fb32fb5e4b8bd00d8f6631cc1db1493ca"
+      }
+    }
+  ]
+}
