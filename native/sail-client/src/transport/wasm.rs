@@ -1,0 +1,780 @@
+//! Browser WASM HTTP (cookie/bearer) + Effect RPC v2 WebSocket transport adapter.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use futures_channel::{mpsc, oneshot};
+use futures_util::StreamExt;
+use url::Url;
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::{
+    CloseEvent, ErrorEvent, Headers, MessageEvent, Request, RequestCredentials, RequestInit,
+    RequestMode, Response, WebSocket,
+};
+
+use crate::transport::protocol::RpcProtocolDriver;
+use crate::transport::{
+    ClientLaunchConfig, HEARTBEAT_INTERVAL, SILENCE_TIMEOUT, TransportCommand, TransportEvent,
+    TransportHandle,
+};
+use crate::wire::{
+    AUTH_BROWSER_SESSION_PATH, AUTH_SESSION_PATH, AuthSessionState, BrowserSessionRequest,
+    ClientFrame, RpcFailure, WS_TICKET_LEGACY_PATH, WS_TICKET_RPC_PATH, WebSocketTicketResponse,
+    decode_server_frames, endpoint_url, rpc_ws_url,
+};
+
+pub fn spawn_wasm_transport(config: ClientLaunchConfig) -> TransportHandle {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded();
+    let (evt_tx, evt_rx) = mpsc::unbounded();
+
+    wasm_bindgen_futures::spawn_local(run_wasm_loop(config, cmd_rx, evt_tx));
+
+    TransportHandle {
+        tx: cmd_tx,
+        rx: evt_rx,
+    }
+}
+
+pub fn open_incumbent_url(url: &Url) -> anyhow::Result<()> {
+    if !matches!(url.scheme(), "http" | "https") {
+        anyhow::bail!("Refusing to navigate to non-HTTP(S) incumbent URL");
+    }
+    let window = web_sys::window().ok_or_else(|| anyhow::anyhow!("No browser window"))?;
+    window
+        .location()
+        .assign(url.as_str())
+        .map_err(|err| anyhow::anyhow!("Navigation failed: {err:?}"))?;
+    Ok(())
+}
+
+enum WsInbound {
+    Open,
+    Text(String),
+    Closed { code: u16, reason: String },
+    Error(String),
+}
+
+enum AuthOutcome {
+    Ready {
+        session: AuthSessionState,
+        ws_url: Url,
+    },
+    Revoked(String),
+    Incompatible {
+        message: String,
+        required_version: u32,
+    },
+    Transient {
+        reason: String,
+        offline: bool,
+    },
+}
+
+async fn run_wasm_loop(
+    config: ClientLaunchConfig,
+    mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
+    evt_tx: mpsc::UnboundedSender<TransportEvent>,
+) {
+    let base_url = match config.parsed_server_url() {
+        Ok(url) => url,
+        Err(error) => {
+            let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+                attempt: 1,
+                reason: error.to_string(),
+                offline: true,
+            });
+            return;
+        }
+    };
+
+    let bearer_token = config.token.clone();
+    let mut pending_credential = config.credential.clone();
+    let mut driver = RpcProtocolDriver::new(config.thread_id.clone(), "web");
+    let mut attempt: u32 = 0;
+
+    loop {
+        // 1. Exchange pairing credential for browser session cookie via /api/auth/browser-session.
+        if let Some(credential) = pending_credential.take() {
+            let _ = evt_tx.unbounded_send(TransportEvent::Pairing);
+            match create_browser_session(&base_url, &credential).await {
+                Ok(()) => {
+                    attempt = 0;
+                }
+                Err(message) => {
+                    let _ = evt_tx.unbounded_send(TransportEvent::PairingFailed {
+                        message: message.clone(),
+                    });
+                    let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason: message });
+                    if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                        return;
+                    }
+                    continue;
+                }
+            }
+        }
+
+        let _ = evt_tx.unbounded_send(TransportEvent::Connecting);
+
+        // 2. Verify browser session (or bearer token) and resolve RPC socket URL.
+        let ws_url = match prepare_wasm_connection(&base_url, bearer_token.as_deref()).await {
+            AuthOutcome::Ready { session, ws_url } => {
+                let _ = evt_tx.unbounded_send(TransportEvent::SessionUpdated(session));
+                ws_url
+            }
+            AuthOutcome::Revoked(reason) => {
+                let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+                if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                    return;
+                }
+                continue;
+            }
+            AuthOutcome::Incompatible {
+                message,
+                required_version,
+            } => {
+                let _ = evt_tx.unbounded_send(TransportEvent::IncompatibleProtocol {
+                    message,
+                    required_version,
+                });
+                if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                    return;
+                }
+                continue;
+            }
+            AuthOutcome::Transient { reason, offline } => {
+                attempt = attempt.saturating_add(1);
+                let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+                    attempt,
+                    reason,
+                    offline,
+                });
+                if !wait_delay_or_command_wasm(
+                    &mut cmd_rx,
+                    &mut pending_credential,
+                    backoff_ms(attempt),
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        // 3. Open browser WebSocket.
+        let socket = match WebSocket::new(ws_url.as_str()) {
+            Ok(ws) => ws,
+            Err(err) => {
+                attempt = attempt.saturating_add(1);
+                let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+                    attempt,
+                    reason: format!("Could not open WebSocket: {err:?}"),
+                    offline: true,
+                });
+                if !wait_delay_or_command_wasm(
+                    &mut cmd_rx,
+                    &mut pending_credential,
+                    backoff_ms(attempt),
+                )
+                .await
+                {
+                    return;
+                }
+                continue;
+            }
+        };
+
+        let (ws_tx, mut ws_rx) = mpsc::unbounded::<WsInbound>();
+
+        let open_tx = ws_tx.clone();
+        let on_open = Closure::<dyn FnMut()>::new(move || {
+            let _ = open_tx.unbounded_send(WsInbound::Open);
+        });
+        socket.set_onopen(Some(on_open.as_ref().unchecked_ref()));
+
+        let msg_tx = ws_tx.clone();
+        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
+            if let Some(text) = event.data().as_string() {
+                let _ = msg_tx.unbounded_send(WsInbound::Text(text));
+            }
+        });
+        socket.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+
+        let err_tx = ws_tx.clone();
+        let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |_event: ErrorEvent| {
+            let _ = err_tx.unbounded_send(WsInbound::Error("WebSocket transport error".to_owned()));
+        });
+        socket.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+
+        let close_tx = ws_tx.clone();
+        let on_close = Closure::<dyn FnMut(CloseEvent)>::new(move |event: CloseEvent| {
+            let _ = close_tx.unbounded_send(WsInbound::Closed {
+                code: event.code(),
+                reason: event.reason(),
+            });
+        });
+        socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
+
+        // Wait for socket open or immediate failure.
+        let mut opened = false;
+        let mut disconnect_reason = "WebSocket closed before opening.".to_owned();
+        let mut disconnect_offline = true;
+        while let Some(ev) = ws_rx.next().await {
+            match ev {
+                WsInbound::Open => {
+                    opened = true;
+                    break;
+                }
+                WsInbound::Error(reason) => {
+                    disconnect_reason = reason;
+                }
+                WsInbound::Closed { code, reason } => {
+                    disconnect_reason = if reason.is_empty() {
+                        format!("WebSocket closed (code {code}).")
+                    } else {
+                        reason
+                    };
+                    break;
+                }
+                WsInbound::Text(_) => {}
+            }
+        }
+
+        if !opened {
+            detach_socket_handlers(&socket);
+            let _ = socket.close();
+            if let AuthOutcome::Revoked(reason) =
+                check_wasm_revocation(&base_url, bearer_token.as_deref()).await
+            {
+                let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+                if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                    return;
+                }
+                continue;
+            }
+            attempt = attempt.saturating_add(1);
+            let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+                attempt,
+                reason: disconnect_reason,
+                offline: disconnect_offline,
+            });
+            if !wait_delay_or_command_wasm(
+                &mut cmd_rx,
+                &mut pending_credential,
+                backoff_ms(attempt),
+            )
+            .await
+            {
+                return;
+            }
+            continue;
+        }
+
+        // Socket is open!
+        attempt = 0;
+        let _ = evt_tx.unbounded_send(TransportEvent::Live);
+        let initial = driver.on_socket_open();
+        for frame in initial.outbound {
+            let _ = socket.send_with_str(&frame.to_json_text());
+        }
+
+        // Periodic heartbeat ticker via browser setInterval.
+        let (tick_tx, mut tick_rx) = mpsc::unbounded::<()>();
+        let tick_closure = Closure::<dyn FnMut()>::new(move || {
+            let _ = tick_tx.unbounded_send(());
+        });
+        let interval_id = web_sys::window()
+            .and_then(|w| {
+                w.set_interval_with_callback_and_timeout_and_arguments_0(
+                    tick_closure.as_ref().unchecked_ref(),
+                    HEARTBEAT_INTERVAL.as_millis() as i32,
+                )
+                .ok()
+            })
+            .unwrap_or(0);
+
+        let mut last_inbound_ms = js_sys::Date::now();
+        let mut shutdown_requested = false;
+        let mut auth_revoked = false;
+        disconnect_reason = "Host disconnected.".to_owned();
+        disconnect_offline = false;
+
+        loop {
+            futures_util::select_biased! {
+                _ = tick_rx.next() => {
+                    let elapsed_ms = js_sys::Date::now() - last_inbound_ms;
+                    if elapsed_ms >= SILENCE_TIMEOUT.as_millis() as f64 {
+                        disconnect_reason = format!(
+                            "Host stopped responding for {}s.",
+                            SILENCE_TIMEOUT.as_secs()
+                        );
+                        disconnect_offline = true;
+                        let _ = socket.close();
+                        break;
+                    }
+                    if socket.send_with_str(&ClientFrame::Ping.to_json_text()).is_err() {
+                        disconnect_reason = "Connection lost during heartbeat.".to_owned();
+                        disconnect_offline = true;
+                        break;
+                    }
+                }
+                cmd = cmd_rx.next() => {
+                    let Some(cmd) = cmd else {
+                        shutdown_requested = true;
+                        break;
+                    };
+                    match cmd {
+                        TransportCommand::SelectThread { thread_id, after_sequence } => {
+                            let step = driver.select_thread(thread_id, after_sequence);
+                            for ev in step.events {
+                                let _ = evt_tx.unbounded_send(ev);
+                            }
+                            for frame in step.outbound {
+                                let _ = socket.send_with_str(&frame.to_json_text());
+                            }
+                        }
+                        TransportCommand::SendMessage { command_id, thread_id, message_id, text } => {
+                            let step = driver.send_message(command_id, thread_id, message_id, text);
+                            for frame in step.outbound {
+                                let _ = socket.send_with_str(&frame.to_json_text());
+                            }
+                        }
+                        TransportCommand::StopThread { command_id, thread_id, active_run_id, supports_thread_stop } => {
+                            let step = driver.stop_thread(command_id, thread_id, active_run_id, supports_thread_stop);
+                            for frame in step.outbound {
+                                let _ = socket.send_with_str(&frame.to_json_text());
+                            }
+                        }
+                        TransportCommand::CancelThreadStream => {
+                            let step = driver.cancel_thread_stream();
+                            for frame in step.outbound {
+                                let _ = socket.send_with_str(&frame.to_json_text());
+                            }
+                        }
+                        TransportCommand::SubmitCredential { credential } => {
+                            pending_credential = Some(credential);
+                            let _ = socket.close();
+                            break;
+                        }
+                        TransportCommand::RetryNow | TransportCommand::ForceDisconnect => {
+                            disconnect_reason = "Reconnecting…".to_owned();
+                            disconnect_offline = false;
+                            let _ = socket.close();
+                            break;
+                        }
+                        TransportCommand::Shutdown => {
+                            for frame in driver.shutdown_frames() {
+                                let _ = socket.send_with_str(&frame.to_json_text());
+                            }
+                            let _ = socket.close();
+                            shutdown_requested = true;
+                            break;
+                        }
+                    }
+                }
+                msg = ws_rx.next() => {
+                    match msg {
+                        Some(WsInbound::Text(text)) => {
+                            last_inbound_ms = js_sys::Date::now();
+                            if let Ok(frames) = decode_server_frames(&text) {
+                                for frame in frames {
+                                    let step = driver.on_server_frame(frame);
+                                    for out in step.outbound {
+                                        let _ = socket.send_with_str(&out.to_json_text());
+                                    }
+                                    for ev in step.events {
+                                        let _ = evt_tx.unbounded_send(ev);
+                                    }
+                                    if let Some(reason) = step.fatal_auth_error {
+                                        disconnect_reason = reason;
+                                        auth_revoked = true;
+                                        break;
+                                    }
+                                }
+                                if auth_revoked {
+                                    let _ = socket.close();
+                                    break;
+                                }
+                            }
+                        }
+                        Some(WsInbound::Error(reason)) => {
+                            disconnect_reason = reason;
+                            disconnect_offline = true;
+                        }
+                        Some(WsInbound::Closed { code, reason }) => {
+                            if code == 1008 || reason.contains("revoked") || reason.contains("unauthenticated") {
+                                auth_revoked = true;
+                                disconnect_reason = "This session was revoked. Sign in again.".to_owned();
+                            } else if !reason.is_empty() {
+                                disconnect_reason = reason;
+                            }
+                            break;
+                        }
+                        Some(WsInbound::Open) => {}
+                        None => break,
+                    }
+                }
+            }
+        }
+
+        if interval_id != 0
+            && let Some(w) = web_sys::window()
+        {
+            w.clear_interval_with_handle(interval_id);
+        }
+        drop(tick_closure);
+        detach_socket_handlers(&socket);
+        let _ = socket.close();
+        drop((on_open, on_message, on_error, on_close));
+
+        if shutdown_requested {
+            return;
+        }
+        if pending_credential.is_some() {
+            continue;
+        }
+        if auth_revoked {
+            let _ = evt_tx.unbounded_send(TransportEvent::Revoked {
+                reason: disconnect_reason,
+            });
+            if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                return;
+            }
+            continue;
+        }
+
+        if let AuthOutcome::Revoked(reason) =
+            check_wasm_revocation(&base_url, bearer_token.as_deref()).await
+        {
+            let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+            if !wait_for_relink_wasm(&mut cmd_rx, &mut pending_credential).await {
+                return;
+            }
+            continue;
+        }
+
+        attempt = attempt.saturating_add(1);
+        let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+            attempt,
+            reason: disconnect_reason,
+            offline: disconnect_offline,
+        });
+        if !wait_delay_or_command_wasm(&mut cmd_rx, &mut pending_credential, backoff_ms(attempt))
+            .await
+        {
+            return;
+        }
+    }
+}
+
+fn detach_socket_handlers(socket: &WebSocket) {
+    socket.set_onopen(None);
+    socket.set_onmessage(None);
+    socket.set_onerror(None);
+    socket.set_onclose(None);
+}
+
+async fn fetch_json(
+    url: &Url,
+    method: &str,
+    bearer: Option<&str>,
+    body: Option<String>,
+) -> Result<(u16, String), String> {
+    let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_owned())?;
+    let init = RequestInit::new();
+    init.set_method(method);
+    init.set_credentials(RequestCredentials::Include);
+    init.set_mode(RequestMode::Cors);
+
+    let headers = Headers::new().map_err(|e| format!("{e:?}"))?;
+    if let Some(tok) = bearer {
+        headers
+            .set("Authorization", &format!("Bearer {tok}"))
+            .map_err(|e| format!("{e:?}"))?;
+    }
+    if let Some(payload) = body {
+        headers
+            .set("Content-Type", "application/json")
+            .map_err(|e| format!("{e:?}"))?;
+        init.set_body(&JsValue::from_str(&payload));
+    }
+    init.set_headers(&headers);
+
+    let request = Request::new_with_str_and_init(url.as_str(), &init)
+        .map_err(|e| format!("Invalid request: {e:?}"))?;
+    let resp_value = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(|e| format!("Network request failed: {e:?}"))?;
+    let resp: Response = resp_value
+        .dyn_into()
+        .map_err(|_| "Unexpected fetch response type".to_owned())?;
+    let status = resp.status();
+    let text_promise = resp.text().map_err(|e| format!("{e:?}"))?;
+    let text = JsFuture::from(text_promise)
+        .await
+        .ok()
+        .and_then(|v| v.as_string())
+        .unwrap_or_default();
+    Ok((status, text))
+}
+
+async fn create_browser_session(base_url: &Url, credential: &str) -> Result<(), String> {
+    let url = endpoint_url(base_url, AUTH_BROWSER_SESSION_PATH).map_err(|e| e.to_string())?;
+    let payload = serde_json::to_string(&BrowserSessionRequest {
+        credential: credential.to_owned(),
+    })
+    .map_err(|e| e.to_string())?;
+    let (status, text) = fetch_json(&url, "POST", None, Some(payload)).await?;
+    if !(200..300).contains(&status) {
+        return Err(format!("Sign-in failed (HTTP {status}): {}", text.trim()));
+    }
+    Ok(())
+}
+
+async fn check_wasm_revocation(base_url: &Url, bearer: Option<&str>) -> AuthOutcome {
+    let Ok(url) = endpoint_url(base_url, AUTH_SESSION_PATH) else {
+        return AuthOutcome::Transient {
+            reason: "Invalid session URL".to_owned(),
+            offline: false,
+        };
+    };
+    match fetch_json(&url, "GET", bearer, None).await {
+        Ok((status, text)) => {
+            if status == 401 || status == 403 {
+                return AuthOutcome::Revoked(
+                    "This device's sign-in expired or was revoked. Sign in again.".to_owned(),
+                );
+            }
+            if let Ok(session) = serde_json::from_str::<AuthSessionState>(&text)
+                && !session.authenticated
+            {
+                return AuthOutcome::Revoked(
+                    "This device's sign-in expired or was revoked. Sign in again.".to_owned(),
+                );
+            }
+            AuthOutcome::Transient {
+                reason: "Reconnecting…".to_owned(),
+                offline: false,
+            }
+        }
+        Err(reason) => AuthOutcome::Transient {
+            reason,
+            offline: true,
+        },
+    }
+}
+
+async fn prepare_wasm_connection(base_url: &Url, bearer: Option<&str>) -> AuthOutcome {
+    let url = match endpoint_url(base_url, AUTH_SESSION_PATH) {
+        Ok(url) => url,
+        Err(e) => {
+            return AuthOutcome::Transient {
+                reason: e.to_string(),
+                offline: true,
+            };
+        }
+    };
+    let (status, text) = match fetch_json(&url, "GET", bearer, None).await {
+        Ok(res) => res,
+        Err(reason) => {
+            return AuthOutcome::Transient {
+                reason,
+                offline: true,
+            };
+        }
+    };
+    if status == 401 || status == 403 {
+        return AuthOutcome::Revoked(
+            "This device's sign-in expired or was revoked. Sign in again.".to_owned(),
+        );
+    }
+    if !(200..300).contains(&status) {
+        return AuthOutcome::Transient {
+            reason: format!("Session check returned HTTP {status}"),
+            offline: false,
+        };
+    }
+    let session = match serde_json::from_str::<AuthSessionState>(&text) {
+        Ok(s) => s,
+        Err(e) => {
+            return AuthOutcome::Transient {
+                reason: format!("Invalid session payload: {e}"),
+                offline: false,
+            };
+        }
+    };
+    if !session.authenticated {
+        return AuthOutcome::Revoked(
+            "Sign in with a pairing credential to connect to this Sail host.".to_owned(),
+        );
+    }
+
+    // Mint an RPC WebSocket ticket when using bearer auth OR when connecting cross-origin
+    // (where cookies may not attach to WS upgrade if SameSite/origin differs; falls back cleanly).
+    let ticket = if bearer.is_some() {
+        match mint_wasm_ticket(base_url, bearer).await {
+            Ok(ticket) => Some(ticket),
+            Err(AuthOutcome::Revoked(reason)) => return AuthOutcome::Revoked(reason),
+            Err(AuthOutcome::Incompatible {
+                message,
+                required_version,
+            }) => {
+                return AuthOutcome::Incompatible {
+                    message,
+                    required_version,
+                };
+            }
+            Err(AuthOutcome::Transient { reason, offline }) => {
+                return AuthOutcome::Transient { reason, offline };
+            }
+            Err(AuthOutcome::Ready { .. }) => None,
+        }
+    } else {
+        // Also try cookie-authenticated ticket minting so cross-origin HTTPS/localhost WASM
+        // dev previews authenticate seamlessly on `/ws?orchestrationProtocol=2&wsTicket=...`!
+        mint_wasm_ticket(base_url, None).await.ok()
+    };
+
+    let ws_url = match rpc_ws_url(base_url, ticket.as_deref()) {
+        Ok(url) => url,
+        Err(e) => {
+            return AuthOutcome::Transient {
+                reason: e.to_string(),
+                offline: false,
+            };
+        }
+    };
+    AuthOutcome::Ready { session, ws_url }
+}
+
+async fn mint_wasm_ticket(base_url: &Url, bearer: Option<&str>) -> Result<String, AuthOutcome> {
+    for (index, path) in [WS_TICKET_RPC_PATH, WS_TICKET_LEGACY_PATH]
+        .iter()
+        .enumerate()
+    {
+        let url = endpoint_url(base_url, path).map_err(|e| AuthOutcome::Transient {
+            reason: e.to_string(),
+            offline: false,
+        })?;
+        let (status, text) = fetch_json(&url, "POST", bearer, None)
+            .await
+            .map_err(|reason| AuthOutcome::Transient {
+                reason,
+                offline: true,
+            })?;
+        if index == 0 && status == 404 {
+            continue;
+        }
+        if status == 401 || status == 403 {
+            return Err(AuthOutcome::Revoked(
+                "This device's sign-in expired or was revoked. Sign in again.".to_owned(),
+            ));
+        }
+        if let Some(RpcFailure::ProtocolIncompatible {
+            message,
+            required_version,
+        }) = RpcFailure::from_http_status(status, &text)
+        {
+            return Err(AuthOutcome::Incompatible {
+                message,
+                required_version,
+            });
+        }
+        if !(200..300).contains(&status) {
+            return Err(AuthOutcome::Transient {
+                reason: format!("Ticket request returned HTTP {status}"),
+                offline: false,
+            });
+        }
+        let parsed: WebSocketTicketResponse =
+            serde_json::from_str(&text).map_err(|e| AuthOutcome::Transient {
+                reason: format!("Invalid ticket payload: {e}"),
+                offline: false,
+            })?;
+        return Ok(parsed.ticket);
+    }
+    Err(AuthOutcome::Transient {
+        reason: "Server does not expose a WebSocket ticket endpoint.".to_owned(),
+        offline: false,
+    })
+}
+
+fn backoff_ms(attempt: u32) -> i32 {
+    match attempt {
+        0 | 1 => 250,
+        2 => 600,
+        3 => 1_200,
+        4 => 2_500,
+        _ => 5_000,
+    }
+}
+
+async fn wait_for_relink_wasm(
+    cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
+    pending_credential: &mut Option<String>,
+) -> bool {
+    while let Some(cmd) = cmd_rx.next().await {
+        match cmd {
+            TransportCommand::SubmitCredential { credential } => {
+                *pending_credential = Some(credential);
+                return true;
+            }
+            TransportCommand::RetryNow => return true,
+            TransportCommand::Shutdown => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+async fn wait_delay_or_command_wasm(
+    cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
+    pending_credential: &mut Option<String>,
+    delay_ms: i32,
+) -> bool {
+    let (done_tx, mut done_rx) = oneshot::channel::<()>();
+    let tx_cell = Rc::new(RefCell::new(Some(done_tx)));
+    let tx_clone = tx_cell.clone();
+    let timeout_cb = Closure::<dyn FnMut()>::new(move || {
+        if let Some(tx) = tx_clone.borrow_mut().take() {
+            let _ = tx.send(());
+        }
+    });
+    let timeout_id = web_sys::window()
+        .and_then(|w| {
+            w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                timeout_cb.as_ref().unchecked_ref(),
+                delay_ms,
+            )
+            .ok()
+        })
+        .unwrap_or(0);
+
+    let keep_going = loop {
+        futures_util::select_biased! {
+            _ = done_rx => break true,
+            cmd = cmd_rx.next() => {
+                match cmd {
+                    Some(TransportCommand::RetryNow) => break true,
+                    Some(TransportCommand::SubmitCredential { credential }) => {
+                        *pending_credential = Some(credential);
+                        break true;
+                    }
+                    Some(TransportCommand::Shutdown) | None => break false,
+                    Some(_) => {}
+                }
+            }
+        }
+    };
+
+    if timeout_id != 0
+        && let Some(w) = web_sys::window()
+    {
+        w.clear_timeout_with_handle(timeout_id);
+    }
+    drop(timeout_cb);
+    keep_going
+}

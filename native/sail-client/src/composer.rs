@@ -2,9 +2,9 @@ use std::ops::Range;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
-    FocusHandle, KeyBinding, MouseButton, Pixels, Point, Role, ShapedLine, TextAlign, TextRun,
-    UTF16Selection, UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    EventEmitter, FocusHandle, KeyBinding, MouseButton, Pixels, Point, Role, ShapedLine, TextAlign,
+    TextRun, UTF16Selection, UnderlineStyle, Window, actions, canvas, div, fill, point, prelude::*,
+    px, rgb, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -21,9 +21,15 @@ actions!(
         Backspace,
         Delete,
         Copy,
-        Paste
+        Paste,
+        Submit
     ]
 );
+
+#[derive(Debug, Clone)]
+pub enum ComposerEvent {
+    Submit(String),
+}
 
 pub fn bind_composer_keys(cx: &mut App) {
     let context = Some("PreviewComposer");
@@ -41,6 +47,7 @@ pub fn bind_composer_keys(cx: &mut App) {
         KeyBinding::new("backspace", Backspace, context),
         KeyBinding::new("delete", Delete, context),
         KeyBinding::new(copy, Copy, context),
+        KeyBinding::new("enter", Submit, context),
     ]);
     if !cfg!(target_arch = "wasm32") {
         cx.bind_keys([KeyBinding::new(paste, Paste, context)]);
@@ -50,22 +57,78 @@ pub fn bind_composer_keys(cx: &mut App) {
 pub struct Composer {
     pub focus: FocusHandle,
     draft: String,
+    placeholder: String,
+    aria_label: String,
+    accessibility_id: String,
+    publish_wasm_attrs: bool,
     anchor: usize,
     caret: usize,
     marked: Option<Range<usize>>,
     layout: Option<(Point<Pixels>, ShapedLine)>,
 }
 
+impl EventEmitter<ComposerEvent> for Composer {}
+
 impl Composer {
     pub fn new(focus: FocusHandle) -> Self {
         Self {
             focus,
             draft: String::new(),
+            placeholder: "Write a message…".to_owned(),
+            aria_label: "Message".to_owned(),
+            accessibility_id: "sail.composer".to_owned(),
+            publish_wasm_attrs: true,
             anchor: 0,
             caret: 0,
             marked: None,
             layout: None,
         }
+    }
+
+    pub fn with_metadata(
+        mut self,
+        placeholder: impl Into<String>,
+        aria_label: impl Into<String>,
+        accessibility_id: impl Into<String>,
+        publish_wasm_attrs: bool,
+    ) -> Self {
+        self.placeholder = placeholder.into();
+        self.aria_label = aria_label.into();
+        self.accessibility_id = accessibility_id.into();
+        self.publish_wasm_attrs = publish_wasm_attrs;
+        self
+    }
+
+    pub fn set_placeholder_and_label(
+        &mut self,
+        placeholder: impl Into<String>,
+        aria_label: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = placeholder.into();
+        let aria_label = aria_label.into();
+        if self.placeholder != placeholder || self.aria_label != aria_label {
+            self.placeholder = placeholder;
+            self.aria_label = aria_label;
+            cx.notify();
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.draft
+    }
+
+    pub fn clear(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.draft.is_empty() {
+            return;
+        }
+        self.draft.clear();
+        self.anchor = 0;
+        self.caret = 0;
+        self.marked = None;
+        self.layout = None;
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
     }
 
     fn selection(&self) -> Range<usize> {
@@ -291,11 +354,13 @@ fn range_bounds(
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let composer = cx.entity();
+        let a11y_id = self.accessibility_id.clone();
+        let aria_label = self.aria_label.clone();
         div()
             .id("composer")
-            .accessibility_id("sail.composer")
+            .accessibility_id(a11y_id)
             .role(Role::TextInput)
-            .aria_label("Message")
+            .aria_label(aria_label)
             .aria_value(self.draft.clone())
             .when(cfg!(not(target_arch = "wasm32")), |element| {
                 let value = self.draft.clone();
@@ -386,6 +451,13 @@ impl Render for Composer {
                     this.replace_text_in_range(None, &text, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| {
+                if this.marked.is_some() {
+                    cx.propagate();
+                    return;
+                }
+                cx.emit(ComposerEvent::Submit(this.draft.clone()));
+            }))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -409,7 +481,7 @@ impl Composer {
     fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.focus.is_focused(window);
         #[cfg(target_arch = "wasm32")]
-        {
+        if self.publish_wasm_attrs {
             let selection = self.utf16(self.selection());
             crate::web::attribute("draft", &self.draft);
             crate::web::attribute(
@@ -422,7 +494,7 @@ impl Composer {
         let style = window.text_style();
         let empty = self.draft.is_empty();
         let display = if empty {
-            "Write a message…"
+            self.placeholder.as_str()
         } else {
             &self.draft
         };
