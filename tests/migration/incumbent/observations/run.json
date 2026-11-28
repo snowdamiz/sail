@@ -877,5 +877,41 @@
       }
     },
     "scope": "Two isolated published v0.1.17 Linux Chromium runs captured a restored draft, workspace file mention, slash model command, trusted clipboard paste, text attachment, Japanese IME composition, queued follow-up, and queued edit. Chromium recorded trusted composing Enter and committed input, while the saved thread stayed unchanged. Both runs delivered the revised prompt exactly once under the original queued run ID. The copied Replay thread retained its full saved payloads. Candidate parity and timing remain open."
+  },
+  "linuxChromiumTranscriptTools": {
+    "directory": "served-chromium-linux/transcript-tools",
+    "comparisons": {
+      "streaming": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "tool-output": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "question": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "citation": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "diff": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "checkpoint-restored": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 runs in Linux arm64 Chromium cover a held partial reply that completes on the same run, a literal JSON command result, a resolved question, a punctuated workspace citation, an expanded file diff in the maximized panel after its fade-in, and a checkpoint that restores the prior file and prompt. Both runs kept the copied Replay payloads unchanged. Candidate parity and timing remain open."
   }
 }

@@ -13,6 +13,7 @@ mod reading_position;
 mod replay_resume;
 mod send_once;
 mod stop_relink;
+mod transcript_tools;
 
 pub(super) fn verify(
     evidence: &Evidence,
@@ -34,6 +35,7 @@ pub(super) fn verify(
         "read-only-chat" => "readOnlyStates",
         "chat-scroll-position" => "readingPositionStates",
         "composer-input" => "composerStates",
+        "transcript-tools" => "transcriptStates",
         "direct-thread-url" | "thread-palette" | "thread-shortcuts" => "navigationStates",
         "chat-turn" if name == "streaming" => "replayResumeStates",
         "replay-resume" => "replayResumeStates",
@@ -52,9 +54,8 @@ pub(super) fn verify(
     };
     let (width, height) = match case {
         "chat-scroll-position" => (1440, 1000),
-        "composer-input" | "direct-thread-url" | "thread-palette" | "thread-shortcuts" => {
-            (960, 720)
-        }
+        "composer-input" | "transcript-tools" | "direct-thread-url" | "thread-palette"
+        | "thread-shortcuts" => (960, 720),
         _ => (640, 600),
     };
     ensure!(
@@ -99,6 +100,7 @@ pub(super) fn verify(
             reading_position::verify(evidence, run, &state, records, name, capture)?;
         }
         "composer-input" => composer_input::verify(&state, record, name, capture)?,
+        "transcript-tools" => transcript_tools::verify(&state, record, name, capture)?,
         "direct-thread-url" | "thread-palette" | "thread-shortcuts" => {
             navigation_commands::verify(&state, record, case, name, capture)?;
         }

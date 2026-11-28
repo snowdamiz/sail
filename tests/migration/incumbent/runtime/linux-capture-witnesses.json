@@ -89,6 +89,11 @@
     "stateSha256": "d3bc03c69268f4332fcd3d1d9bdc151153efd6471953ebcf3a1e36fa4ce8caef",
     "caseIds": ["chat-turn", "send-once"]
   },
+  "6137ebb5-b526-4c1f-a027-136e61e966e6": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "d51f1934e9fa04ba0bad6ee499b30b079621e4da0b591f133dd64026c33c418c",
+    "caseIds": ["transcript-tools"]
+  },
   "7a165d76-75aa-41b0-a645-afff65856033": {
     "platformId": "served-chromium-linux",
     "stateSha256": "fc01693ecdd91c93075171faae7c3073992ad2bac3a081ab57d29e53c16c15f1",
@@ -108,6 +113,11 @@
     "platformId": "served-chromium-linux",
     "stateSha256": "22c5c9489df040fc8458b3cb17b7d5e05572c0bb217698158e8c09ff08baed0e",
     "caseIds": ["chat-display"]
+  },
+  "8a8b4332-955c-46be-ab75-31a113f6ea5b": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "c9f5590089aa19f2e3bff77fc961b41e003393e16fe46052dbf5367a9470b873",
+    "caseIds": ["transcript-tools"]
   },
   "8f6a68a5-07df-43bf-96a5-2a0500b2d6b5": {
     "platformId": "served-chromium-linux",

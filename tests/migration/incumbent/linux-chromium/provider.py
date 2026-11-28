@@ -368,6 +368,12 @@ def capture():
         with preview_session() as call:
             capture_states(ROOT, source, call, prepare)
         return
+    if (ROOT / "transcript-tools").is_file():
+        from transcript_tools import capture_transcript_tools
+
+        with preview_session() as call:
+            capture_transcript_tools(ROOT, source, call, prepare, command)
+        return
     if (ROOT / "reconnect").is_file():
         from reconnect import capture_reconnect
 

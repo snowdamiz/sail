@@ -1,0 +1,20 @@
+{
+  "fixtureId": "transcript-tools",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/transcript-tools/a/checkpoint-restored/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/transcript-tools/b/checkpoint-restored/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/transcript-tools/checkpoint-restored-diff.png",
+    "baselineSize": [1920, 1440],
+    "candidateSize": [1920, 1440],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "32111b3ff0b0499bfc6ce6b7a25be5ea6572757b805282c53d6e43e371f6460d",
+    "candidateReceipt": "5b2458c5d01182ba089471d6b15a1374d8df02077ed11c7a3ffca67c49aa65ce",
+    "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
+  }
+}

@@ -223,6 +223,7 @@ impl ReferenceVerifier {
                 | "replay-resume"
                 | "chat-scroll-position"
                 | "composer-input"
+                | "transcript-tools"
                 | "direct-thread-url"
                 | "thread-palette"
                 | "thread-shortcuts",

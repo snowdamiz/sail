@@ -16,6 +16,7 @@ case "${2:-}" in
   --display) touch "$root/display" ;;
   --appearance-settings) touch "$root/appearance-settings" ;;
   --composer-input) touch "$root/composer-input" ;;
+  --transcript-tools) touch "$root/transcript-tools" ;;
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
   --send-once) touch "$root/send-once" ;;
@@ -52,6 +53,13 @@ if test -f /capture-source.json; then
 fi
 tar -xf /replay-source.tar -C "$root/replay"
 git init --quiet --initial-branch=main "$root/project"
+if [ -f "$root/transcript-tools" ]; then
+  mkdir "$root/project/reports"
+  printf 'Title\nQuarterly draft body\n' > "$root/project/reports/100% #1? draft.md"
+  printf 'Original fixture line\n' > "$root/project/notes.txt"
+  git -C "$root/project" add .
+  git -C "$root/project" -c user.name='Sail fixture' -c user.email='fixture@example.invalid' commit --quiet -m 'Fixture files'
+fi
 
 configured="$root/state/tools/chrome-headless-shell/linux-arm64"
 mkdir -p "$configured"
@@ -59,10 +67,12 @@ unzip -q /chrome.zip -d "$configured"
 mv "$configured/chrome-headless-shell-linux-arm64" "$configured/158.0.8127.88"
 chrome="$configured/158.0.8127.88/chrome-headless-shell"
 test "$("$chrome" --version)" = "Google Chrome for Testing 158.0.8127.88"
-if [ -f "$root/composer-input" ]; then
+if [ -f "$root/composer-input" ] || [ -f "$root/transcript-tools" ]; then
   printf '%s  %s\n' 68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5 /japanese-font.otf | sha256sum -c -
   mkdir -p "$root/home/.local/share/fonts"
   cp /japanese-font.otf "$root/home/.local/share/fonts/NotoSansCJKjp-Regular.otf"
+fi
+if [ -f "$root/composer-input" ]; then
   mv "$chrome" "$chrome.pinned"
   cat > "$chrome" <<'SH'
 #!/bin/sh
@@ -134,7 +144,7 @@ if (root / "replay-resume").is_file():
         "/fixture/linux-chromium/hold-replay.mjs", replay["commandArgs"][0],
         str(root / "held-replay.json"), str(root / "resume-provider"),
     ]
-if (root / "composer-input").is_file():
+if (root / "composer-input").is_file() or (root / "transcript-tools").is_file():
     settings["providerInstances"]["heldReplay"] = {
         "displayName": "Replay (held stream)",
         "driver": "acpRegistry",
@@ -144,8 +154,19 @@ if (root / "composer-input").is_file():
             "commandArgs": [
                 "/fixture/linux-chromium/hold-replay.mjs",
                 str(root / "replay/apps/server/scripts/dev-replay-agent.ts"),
-                str(root / "held-replay.json"), str(root / "resume-provider"), "--follow-up",
+                str(root / "held-replay.json"), str(root / "resume-provider"),
+                *(["--follow-up"] if (root / "composer-input").is_file() else []),
             ],
+        },
+    }
+if (root / "transcript-tools").is_file():
+    replay = settings["providerInstances"]["devReplay"]["config"]
+    settings["providerInstances"]["pacedReplay"] = {
+        "displayName": "Replay (dev)",
+        "driver": "acpRegistry",
+        "config": {
+            **replay,
+            "commandArgs": ["/fixture/linux-chromium/pace-replay.mjs", *replay["commandArgs"]],
         },
     }
 (root / "state/userdata/settings.json").write_text(json.dumps(settings))
@@ -157,7 +178,7 @@ export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
 case "${2:-}" in
-  --version-rejection|--display|--appearance-settings|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands|--composer-input)
+  --version-rejection|--display|--appearance-settings|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands|--composer-input|--transcript-tools)
     export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture" ;;
 esac
 cli="$root/runtime/t3"
@@ -218,6 +239,10 @@ elif [ -f "$root/appearance-settings" ]; then
   done
 elif [ -f "$root/composer-input" ]; then
   for state in attachment draft-restored editing ime-composition mention pasted queued slash-command; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/transcript-tools" ]; then
+  for state in streaming tool-output question citation diff checkpoint-restored; do
     test -s "$root/$state/capture.png"
   done
 elif [ -f "$root/stop-relink" ]; then

@@ -188,6 +188,7 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
             | "replay-resume"
             | "chat-scroll-position"
             | "composer-input"
+            | "transcript-tools"
             | "direct-thread-url"
             | "thread-palette"
             | "thread-shortcuts" => Some("interaction"),

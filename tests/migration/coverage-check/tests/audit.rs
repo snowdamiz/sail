@@ -799,6 +799,41 @@ fn rejects_a_rehashed_composer_trace_that_loses_the_edited_run() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_transcript_tools() {
+    for state in [
+        "streaming",
+        "tool-output",
+        "question",
+        "citation",
+        "diff",
+        "checkpoint-restored",
+    ] {
+        let fixture = Fixture::visual("transcript-tools", state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_checkpoint_trace_without_file_restoration() {
+    let mut fixture = Fixture::visual(
+        "transcript-tools",
+        "checkpoint-restored",
+        "served-chromium-linux",
+    );
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["fileRestored"] = json!(false);
+    });
+    fixture.rejects("transcript trace disagrees with the observed control or result");
+}
+
+#[test]
 fn verifies_the_published_linux_chromium_chat_states() {
     for state in ["empty", "initial-loading", "error"] {
         let fixture = Fixture::visual("chat-view-states", state, "served-chromium-linux");
@@ -1054,8 +1089,7 @@ fn rejects_streaming_relabel_with_invented_ids_and_reformatted_states() {
     fixture.relabel_visual_case("chat-turn", "streaming");
     fixture.rejects("missing observed capture witness");
     fixture.relabel_visual_case("transcript-tools", "streaming");
-    fixture
-        .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
+    fixture.rejects("missing observed capture witness");
 }
 
 #[test]
