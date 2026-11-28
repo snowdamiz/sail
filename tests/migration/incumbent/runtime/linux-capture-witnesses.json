@@ -4,6 +4,11 @@
     "stateSha256": "c6ae7a2f4ccb6bd3bfec7127e62a966ea930488893bb43404fe8e9dcf3956c9f",
     "caseIds": ["read-only-chat"]
   },
+  "0a4423ae-0350-4946-a4c1-ed0215f95310": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "f5da707bae4ef781a929f7f1f839d2922f4389bed7fdb661f7d08b3c32c8b551",
+    "caseIds": ["direct-thread-url", "thread-palette", "thread-shortcuts"]
+  },
   "0b4e3d85-f360-477e-9a50-a37ed818801a": {
     "platformId": "electron-linux-x64",
     "stateSha256": "d7f6a540a07bf705dcac643fd81a0b79e8f2cfbb83164bbc67c8f870c2b1f45d",
@@ -23,11 +28,6 @@
     "platformId": "electron-linux-arm64",
     "stateSha256": "8a453a262af2a0716346d0fba77ed9ef04f62a6d8f938019477459d326d18356",
     "caseIds": ["chat-link", "palette-link"]
-  },
-  "123b2b96-42ab-4df4-84d2-52e965c527b0": {
-    "platformId": "served-chromium-linux",
-    "stateSha256": "c4440fefb6c5dfb390a91abc48a620da056489f5abfc240b1101209125e5eec7",
-    "caseIds": ["direct-thread-url", "thread-palette", "thread-shortcuts"]
   },
   "14962b3d-4c21-47c1-9534-faf44bd3c2a7": {
     "platformId": "served-chromium-linux",
@@ -84,6 +84,11 @@
     "stateSha256": "d3bc03c69268f4332fcd3d1d9bdc151153efd6471953ebcf3a1e36fa4ce8caef",
     "caseIds": ["chat-turn", "send-once"]
   },
+  "7a165d76-75aa-41b0-a645-afff65856033": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "fc01693ecdd91c93075171faae7c3073992ad2bac3a081ab57d29e53c16c15f1",
+    "caseIds": ["appearance-settings", "workspace-chrome"]
+  },
   "7b9a4c9f-dd77-4aa7-aca3-49d5823600cc": {
     "platformId": "electron-linux-x64",
     "stateSha256": "15f2e6ec84e44c6f0f7cd0b356951855381f97ef2ee80c1b6e3d997e0bb9086c",
@@ -104,6 +109,11 @@
     "stateSha256": "dac21da35813c38832d9f1c1ca199496096650ea7bba72da1bc8cc3e7560253e",
     "caseIds": ["read-only-chat"]
   },
+  "9b94172e-52be-484d-a15e-0959150d88a6": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "05418bb2f301d4499e406758b751e09bf37b2d7ccb83471db368bf990ec72897",
+    "caseIds": ["direct-thread-url", "thread-palette", "thread-shortcuts"]
+  },
   "9fa6f253-c97d-4dac-9112-5ca1b6cc058a": {
     "platformId": "electron-linux-arm64",
     "stateSha256": "f7edb43e85968b29ef9ca8e8bcdd0947b4c14c866a12c79198c3bf5bbc762bc1",
@@ -119,11 +129,6 @@
     "stateSha256": "25e94b71d0d8eb609a528e321e2d505b5990bf61d254a24cf1acdd06c88a1ae0",
     "caseIds": ["chat-link", "palette-link"]
   },
-  "cf784e08-a408-4258-a951-41be4237ddea": {
-    "platformId": "served-chromium-linux",
-    "stateSha256": "e597dece3628569811c3f6cdd4aba53bf8d6ee7af92c6e9227c9d89af03770a0",
-    "caseIds": ["direct-thread-url", "thread-palette", "thread-shortcuts"]
-  },
   "d32a3b63-4fbc-4173-a8ae-92aec9acead0": {
     "platformId": "electron-linux-arm64",
     "stateSha256": "7b3c92d6a50a1fc049bfdc9475c81e2e73b2c558e00964f92c2d664450665337",
@@ -133,6 +138,11 @@
     "platformId": "served-chromium-linux",
     "stateSha256": "3e01e2cd6a82b7bcec8b4da0dd9fb26fd4bf3d3d7797129206053f5167b32e20",
     "caseIds": ["chat-view-states"]
+  },
+  "dc17bca0-ae24-45d9-a706-0c907f8c25fc": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "3083b3eea2754663c8b2de1fae72aa0b4d52c7feb54bc95ae95ec71430f995a7",
+    "caseIds": ["appearance-settings", "workspace-chrome"]
   },
   "e6131f6d-c211-4f86-be7c-beb7cff420b7": {
     "platformId": "served-chromium-linux",

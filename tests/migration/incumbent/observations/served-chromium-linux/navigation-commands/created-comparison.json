@@ -13,8 +13,8 @@
     "bounds": null
   },
   "artifactSha256": {
-    "baselineReceipt": "db24edffc7befef433355c17f1653ccbadd8113b0eb773e5ab93a6ba1dddc061",
-    "candidateReceipt": "b396ecb3bab209b7b9f704bc0947679d4991fc5231cdeb8145155e34601d6080",
+    "baselineReceipt": "6d22f95546e51f35434a73b343b9a26f4c79efd5be7912552aa7fe412b61ee16",
+    "candidateReceipt": "7dc1c61e4978936d35659934da7675e39cb6c968742aef71ed7a972bcddc4c0f",
     "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
   }
 }

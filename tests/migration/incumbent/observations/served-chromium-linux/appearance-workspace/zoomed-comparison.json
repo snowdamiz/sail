@@ -1,0 +1,20 @@
+{
+  "fixtureId": "appearance-settings",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/a/zoomed/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/b/zoomed/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/zoomed-diff.png",
+    "baselineSize": [1920, 1440],
+    "candidateSize": [1920, 1440],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "1de35a0309bcd9815ba806f51a57c06b5386fa654f323cfe6172a89c027259ff",
+    "candidateReceipt": "92a0b020e15a073641b76e9f1d963e15ee5a3d5806a73536c66feee7076fe074",
+    "diff": "13c6968909ca356e6f4a14b03ed0321591b8e8d23ee089166e0fcd4ea5b0ff16"
+  }
+}

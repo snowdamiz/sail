@@ -713,6 +713,50 @@ fn rejects_a_rehashed_navigation_trace_that_leaves_the_panel_open() {
 }
 
 #[test]
+fn rejects_a_rehashed_palette_trace_with_a_message_match_highlighted() {
+    let mut fixture = Fixture::visual("thread-palette", "searched", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["highlightedGroup"] = json!("In messages");
+    });
+    fixture.rejects("navigation trace disagrees with the observed action or browser state");
+}
+
+#[test]
+fn verifies_the_published_appearance_and_workspace_states() {
+    for (case, states) in [
+        (
+            "appearance-settings",
+            &["light", "dark", "zoomed", "translated", "persisted"][..],
+        ),
+        (
+            "workspace-chrome",
+            &["wide", "compact", "sidebar-collapsed", "panel-open"][..],
+        ),
+    ] {
+        for state in states {
+            let fixture = Fixture::visual(case, state, "served-chromium-linux");
+            let output = fixture.run();
+            assert!(
+                output.status.success(),
+                "{case}/{state}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+        }
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_appearance_trace_without_reload() {
+    let mut fixture = Fixture::visual("appearance-settings", "persisted", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["reload"] = json!(false);
+    });
+    fixture.rejects("settings or workspace trace disagrees with the observed controls");
+}
+
+#[test]
 fn verifies_the_published_linux_chromium_chat_states() {
     for state in ["empty", "initial-loading", "error"] {
         let fixture = Fixture::visual("chat-view-states", state, "served-chromium-linux");

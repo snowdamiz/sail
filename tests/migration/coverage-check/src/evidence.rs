@@ -10,6 +10,7 @@ use std::{
 
 use crate::catalog::{Artifact, Cell, Observation, Run};
 
+mod appearance;
 mod capture_witness;
 mod chromium_chat;
 mod desktop_update;
@@ -185,6 +186,7 @@ fn one_artifact<'a>(artifacts: &'a [Artifact], kind: &str) -> Result<&'a Artifac
 enum ReferenceVerifier {
     DesktopDisplay,
     ChromiumDisplay,
+    ChromiumAppearance,
     Navigation,
     ChromiumChat,
     Archived,
@@ -195,6 +197,9 @@ impl ReferenceVerifier {
         match (cell.platform_id.as_str(), cell.case_id.as_str()) {
             ("electron-linux-arm64" | "electron-linux-x64", "chat-display") => Self::DesktopDisplay,
             ("served-chromium-linux", "chat-display") => Self::ChromiumDisplay,
+            ("served-chromium-linux", "appearance-settings" | "workspace-chrome") => {
+                Self::ChromiumAppearance
+            }
             ("served-chromium-linux", "chat-turn")
                 if matches!(cell.state.as_str(), "draft" | "streaming") =>
             {
@@ -331,6 +336,9 @@ fn load_capture(
         }
         ReferenceVerifier::ChromiumDisplay => {
             display::verify_chromium(evidence, observation, run, &capture, &image_path)?;
+        }
+        ReferenceVerifier::ChromiumAppearance => {
+            appearance::verify(evidence, observation, run, &capture, &image_path)?;
         }
         ReferenceVerifier::Navigation => {
             navigation::verify(evidence, observation, run, &capture, &image_path)?;

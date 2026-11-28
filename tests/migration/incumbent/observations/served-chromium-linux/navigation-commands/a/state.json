@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "captureRunId": "cf784e08-a408-4258-a951-41be4237ddea",
+  "captureRunId": "9b94172e-52be-484d-a15e-0959150d88a6",
   "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
   "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
   "arch": "arm64",
@@ -16,7 +16,7 @@
     "messages": "7a0ce70a987223ecaba09577f41a20a4376a5ad780648b5e6cb78142744ee59b",
     "runs": "dd33c0d1344d438f9b4c76a888a89c0363e0606379e3520cc8b4146e2f8d41c1"
   },
-  "runtimeOwnerSha256": "9888aaf618bf3247448314331a7a7867697f4944b8bbfa8bd957f677527ca7d0",
+  "runtimeOwnerSha256": "fcdaf85a3facccd698b3b54912e1272119eca7027b53c2e328465da62c226fa0",
   "navigationStates": {
     "known-thread": {
       "profile": {
@@ -162,9 +162,10 @@
       },
       "action": {
         "keys": "Ctrl+K",
+        "inputFocused": true,
         "query": "Compatibility replay",
         "highlighted": "Compatibility replay",
-        "inputFocused": true
+        "highlightedGroup": "Threads"
       },
       "screenshotSha256": "cf35cb4092a4b92a06692fb51007765364f344637c4c47a13c787f62636ac9e9"
     },
@@ -203,9 +204,10 @@
       },
       "action": {
         "keys": "Ctrl+K",
+        "inputFocused": true,
         "query": "Compatibility replay",
         "highlighted": "Compatibility replay",
-        "inputFocused": true,
+        "highlightedGroup": "Threads",
         "selection": "Enter",
         "composerFocused": true,
         "sameDocument": true
@@ -241,9 +243,10 @@
       },
       "action": {
         "keys": "Ctrl+K",
+        "inputFocused": true,
         "query": "New thread in Compatibility demo",
         "highlighted": "New thread in Compatibility demo",
-        "inputFocused": true,
+        "highlightedGroup": "Actions",
         "selection": "Enter",
         "composerFocused": true,
         "sameDocument": true

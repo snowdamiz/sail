@@ -1,0 +1,371 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "dc17bca0-ae24-45d9-a706-0c907f8c25fc",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "seedSha256": "b76ac23ca172ea7223867b52aef8eb2af96ba46db04d2a829f7531bdce8b4dc6",
+  "stateFingerprint": {
+    "messages": "575ae62e5027b648775dcb0ab7eada7005d996a4c71223daff6948d104b6d4d6",
+    "runs": "a543ae94a7af7d28ce23d8149c516a62fd9fb4e1da3ce6ebfe152550aac6ef47"
+  },
+  "runtimeOwnerSha256": "19fb7c1c6ffa234c17f54383977807b3269cbdc243ddf7afa1fba7a064d26e41",
+  "appearanceStates": {
+    "light": {
+      "action": {
+        "control": "Use light mode",
+        "selected": true
+      },
+      "observed": {
+        "themeControl": "Use light mode",
+        "languageControl": null,
+        "selectedLanguage": null
+      },
+      "rendererViewport": {
+        "width": 960,
+        "height": 720,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "3d44489e907b49776684b4d011e80c8570fcd25aaef98dc57d322be29751fd4e"
+    },
+    "dark": {
+      "action": {
+        "control": "Use dark mode",
+        "selected": true
+      },
+      "observed": {
+        "themeControl": "Use dark mode",
+        "languageControl": null,
+        "selectedLanguage": null
+      },
+      "rendererViewport": {
+        "width": 960,
+        "height": 720,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "dark",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "e48995108562691f93a5ebd2be57452cbf65be590ac7033811dd3a20801c7c1d"
+    },
+    "persisted": {
+      "action": {
+        "reload": true,
+        "retainedTheme": "dark"
+      },
+      "observed": {
+        "themeControl": "Use dark mode",
+        "languageControl": null,
+        "selectedLanguage": null
+      },
+      "rendererViewport": {
+        "width": 960,
+        "height": 720,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "dark",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "e48995108562691f93a5ebd2be57452cbf65be590ac7033811dd3a20801c7c1d"
+    },
+    "translated": {
+      "action": {
+        "control": "Language",
+        "selected": "Deutsch",
+        "retainedOnReload": true
+      },
+      "observed": {
+        "themeControl": null,
+        "languageControl": "Sprache",
+        "selectedLanguage": "Deutsch"
+      },
+      "rendererViewport": {
+        "width": 960,
+        "height": 720,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "de",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "f5c44a2429012d64cb1750ce0062d01b4a6abeb83bba03e42a3766406e6a15e6"
+    },
+    "zoomed": {
+      "action": {
+        "control": "Browser panel zoom",
+        "rpc": "preview.adjust",
+        "acceptedFactor": 1.25
+      },
+      "observed": {
+        "themeControl": "Use light mode",
+        "languageControl": null,
+        "selectedLanguage": null
+      },
+      "rendererViewport": {
+        "width": 768,
+        "height": 576,
+        "scale": 2.5,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 960,
+          "height": 720,
+          "scale": 2,
+          "zoom": 1.25
+        }
+      },
+      "screenshotSha256": "0a6805214882b6799e49c449613e44309afb105250536e815ad713e9542e07ad"
+    }
+  },
+  "workspaceStates": {
+    "compact": {
+      "action": {
+        "resize": "compact",
+        "sidebarOpened": true
+      },
+      "observed": {
+        "compact": true,
+        "sidebar": "mobile sheet",
+        "savedThreadInSidebar": true,
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "attachment": true,
+        "panelOpen": false,
+        "panelChooser": false
+      },
+      "rendererViewport": {
+        "width": 640,
+        "height": 600,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "a97c66f97b552f1585e7df7bb37fdcaa3f7da20cce8fc7ff9123e072fe09a1b1"
+    },
+    "wide": {
+      "action": {
+        "resize": "wide",
+        "sidebarOpened": true
+      },
+      "observed": {
+        "compact": false,
+        "sidebar": "docked",
+        "savedThreadInSidebar": true,
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "attachment": true,
+        "panelOpen": false,
+        "panelChooser": false
+      },
+      "rendererViewport": {
+        "width": 1280,
+        "height": 780,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 1280,
+          "height": 780,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "4abec1268089ff660c731087530e909ac4ac7d9d0b43d75bd34b7e7ff1a3d1f7"
+    },
+    "sidebar-collapsed": {
+      "action": {
+        "toggle": "main sidebar"
+      },
+      "observed": {
+        "compact": false,
+        "sidebar": "collapsed",
+        "savedThreadInSidebar": false,
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "attachment": true,
+        "panelOpen": false,
+        "panelChooser": false
+      },
+      "rendererViewport": {
+        "width": 1280,
+        "height": 780,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 1280,
+          "height": 780,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "d0f27dac3119d7851ac98103e4cb994327e454eacf22d143e068094aeef590ee"
+    },
+    "panel-open": {
+      "action": {
+        "toggle": "right panel",
+        "closedOnRepeat": true,
+        "sameDocument": true
+      },
+      "observed": {
+        "compact": false,
+        "sidebar": "collapsed",
+        "savedThreadInSidebar": false,
+        "title": "Compatibility replay",
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "reply": true,
+        "attachment": true,
+        "panelOpen": true,
+        "panelChooser": true
+      },
+      "rendererViewport": {
+        "width": 1280,
+        "height": 780,
+        "scale": 2,
+        "zoom": 1
+      },
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 1280,
+          "height": 780,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "screenshotSha256": "9eeecc06b422a0529c7fae215db0f39121cf42711a71a7cc2e9ae9fa54a681af"
+    }
+  }
+}

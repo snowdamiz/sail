@@ -1,0 +1,20 @@
+{
+  "fixtureId": "workspace-chrome",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/a/wide/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/b/wide/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/appearance-workspace/wide-diff.png",
+    "baselineSize": [2560, 1560],
+    "candidateSize": [2560, 1560],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "17f85c6a7ea49046c6eeb2667ea9b934997e31045b9be04e464614ada178ceaa",
+    "candidateReceipt": "60a73dcf17d328bf909e81511fd5d519cff3ba0870c283afa0bbbb373241f40b",
+    "diff": "b6c230b09677fcfe2051fec96d887be6086c138cb06679d8e6fbb8571e31472e"
+  }
+}

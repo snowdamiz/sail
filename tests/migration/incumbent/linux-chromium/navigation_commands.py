@@ -2,6 +2,7 @@ from hashlib import file_digest, sha256
 import json
 from pathlib import Path
 from runpy import run_path
+import sqlite3
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -77,20 +78,35 @@ def saved_destination(call, tab, route, *, focused=True):
     return state
 
 
-def palette(call, tab, query):
+def highlighted_option(call, tab, query, group):
+    result = evaluate(call, tab, """(() => {
+      const input = document.querySelector('input[placeholder="Search commands, projects, and threads..."]');
+      const selected = document.getElementById(input.getAttribute("aria-activedescendant") ?? "");
+      const palette = selected?.closest("[data-command-palette]");
+      const top = selected?.getBoundingClientRect().top;
+      const section = [...(palette?.querySelectorAll('[data-slot="command-group-label"]') ?? [])]
+        .filter(heading => heading.getBoundingClientRect().top < top)
+        .sort((left, right) => right.getBoundingClientRect().top - left.getBoundingClientRect().top)[0];
+      return {
+        inputFocused: document.activeElement === input,
+        query: input.value,
+        highlighted: selected?.matches('[role="option"]') ? selected.querySelector("span.truncate")?.textContent.trim() : null,
+        highlightedGroup: section?.textContent.trim() ?? null,
+      };
+    })()""")
+    assert result == {
+        "inputFocused": True, "query": query, "highlighted": query, "highlightedGroup": group,
+    }, result
+    return result
+
+
+def palette(call, tab, query, group):
     press(call, tab, "k", "Control")
     call("preview_wait_for", **tab, selector=PALETTE + ":focus")
     call("preview_act", **tab, action="type", selector=PALETTE, text=query)
     selector = '[role="option"]:has-text(' + json.dumps(query) + ')'
     call("preview_wait_for", **tab, selector=selector)
-    result = evaluate(call, tab, r"""(() => {
-      const input = document.querySelector('input[placeholder="Search commands, projects, and threads..."]');
-      const selected = document.getElementById(input.getAttribute("aria-activedescendant") ?? "");
-      return {focused: document.activeElement === input, query: input.value,
-              highlighted: selected?.textContent.trim().replace(/\s+/g, " ") ?? null};
-    })()""")
-    assert result["focused"] and result["query"] == query and query in result["highlighted"], result
-    return {"keys": "Ctrl+K", "query": query, "highlighted": query, "inputFocused": True}
+    return {"keys": "Ctrl+K", **highlighted_option(call, tab, query, group)}
 
 
 def draft(call, tab, previous_document):
@@ -108,6 +124,12 @@ def capture_navigation_commands(root, source, call, prepare):
     thread = Path("/thread-id").read_text().strip()
     source_thread = Path("/source-thread-id").read_text().strip()
     before = [state_api["recorded_state"](database, identifier) for identifier in (thread, source_thread)]
+    with sqlite3.connect("file:/seed.sqlite?immutable=1", uri=True) as seed:
+        matching = seed.execute(
+            "SELECT thread_id FROM orchestration_v2_projection_threads WHERE title = ? AND deleted_at IS NULL",
+            (TITLE,),
+        ).fetchall()
+    assert matching == [(thread,)]
     tab, route, identity = prepare(call, source)
     resize(call, tab, WIDTH, HEIGHT)
     environment = route.rsplit("/", 1)[0]
@@ -136,16 +158,17 @@ def capture_navigation_commands(root, source, call, prepare):
 
     source_composer = f'main [contenteditable="true"][aria-label="Message {SOURCE}"]'
     document = navigate(call, tab, source_route, source_composer)
-    search = palette(call, tab, TITLE)
+    search = palette(call, tab, TITLE, "Threads")
     captures["searched"] = record(root, call, tab, "searched", source_route, search)
     call("preview_act", **tab, action="click", selector=PALETTE)
+    selected = highlighted_option(call, tab, TITLE, "Threads")
     press(call, tab, "Enter")
     assert saved_destination(call, tab, route)["timeOrigin"] == document
     captures["selected"] = record(root, call, tab, "selected", route, {
-        **search, "selection": "Enter", "composerFocused": True, "sameDocument": True,
+        "keys": "Ctrl+K", **selected, "selection": "Enter", "composerFocused": True, "sameDocument": True,
     })
 
-    creation = palette(call, tab, NEW_COMMAND)
+    creation = palette(call, tab, NEW_COMMAND, "Actions")
     press(call, tab, "Enter")
     new_route = draft(call, tab, document)
     captures["created"] = record(root, call, tab, "created", new_route, {

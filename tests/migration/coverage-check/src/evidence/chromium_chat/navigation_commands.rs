@@ -32,9 +32,9 @@ pub(super) fn verify(
     );
     let saved_url =
         |entry| json!({"entry": entry, "sameEnvironment": true, "openedSavedThread": true});
-    let select = |query| {
+    let select = |query, group| {
         json!({
-            "keys": "Ctrl+K", "query": query, "highlighted": query, "inputFocused": true,
+            "keys": "Ctrl+K", "query": query, "highlighted": query, "highlightedGroup": group, "inputFocused": true,
             "selection": "Enter", "composerFocused": true, "sameDocument": true,
         })
     };
@@ -54,13 +54,13 @@ pub(super) fn verify(
         ("thread-palette", "searched") => (
             "searchPalette",
             SOURCE,
-            json!({"keys": "Ctrl+K", "query": TITLE, "highlighted": TITLE, "inputFocused": true}),
+            json!({"keys": "Ctrl+K", "query": TITLE, "highlighted": TITLE, "highlightedGroup": "Threads", "inputFocused": true}),
         ),
-        ("thread-palette", "selected") => ("selectPaletteThread", TITLE, select(TITLE)),
+        ("thread-palette", "selected") => ("selectPaletteThread", TITLE, select(TITLE, "Threads")),
         ("thread-palette", "created") => (
             "createPaletteThread",
             "New thread",
-            select("New thread in Compatibility demo"),
+            select("New thread in Compatibility demo", "Actions"),
         ),
         ("thread-shortcuts", "new-thread") => (
             "createThreadInProject",

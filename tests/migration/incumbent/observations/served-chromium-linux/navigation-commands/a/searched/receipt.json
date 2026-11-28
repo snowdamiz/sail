@@ -29,18 +29,19 @@
     "entrypoint": "command-palette",
     "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-960x720-2x"
   },
-  "captureRunId": "cf784e08-a408-4258-a951-41be4237ddea",
+  "captureRunId": "9b94172e-52be-484d-a15e-0959150d88a6",
   "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
   "screenshotSha256": "cf35cb4092a4b92a06692fb51007765364f344637c4c47a13c787f62636ac9e9",
-  "stateReceiptSha256": "e597dece3628569811c3f6cdd4aba53bf8d6ee7af92c6e9227c9d89af03770a0",
+  "stateReceiptSha256": "05418bb2f301d4499e406758b751e09bf37b2d7ccb83471db368bf990ec72897",
   "trace": [
     {
       "action": "searchPalette",
       "observed": {
         "keys": "Ctrl+K",
+        "inputFocused": true,
         "query": "Compatibility replay",
         "highlighted": "Compatibility replay",
-        "inputFocused": true
+        "highlightedGroup": "Threads"
       }
     },
     {

@@ -14,6 +14,7 @@ case "${2:-}" in
   --entrypoints) touch "$root/entrypoints" ;;
   --navigation-commands) touch "$root/navigation-commands" ;;
   --display) touch "$root/display" ;;
+  --appearance-settings) touch "$root/appearance-settings" ;;
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
   --send-once) touch "$root/send-once" ;;
@@ -125,7 +126,7 @@ export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
 case "${2:-}" in
-  --version-rejection|--display|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands)
+  --version-rejection|--display|--appearance-settings|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands)
     export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture" ;;
 esac
 cli="$root/runtime/t3"
@@ -178,6 +179,10 @@ elif [ -f "$root/navigation-commands" ]; then
   done
 elif [ -f "$root/display" ]; then
   for state in light dark zoomed translated compact wide; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/appearance-settings" ]; then
+  for state in light dark zoomed translated persisted wide compact sidebar-collapsed panel-open; do
     test -s "$root/$state/capture.png"
   done
 elif [ -f "$root/stop-relink" ]; then

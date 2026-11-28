@@ -779,6 +779,57 @@
         "changedSteps": []
       }
     },
-    "scope": "Two isolated v0.1.17 Linux Chromium sessions matched on nine direct URL, palette, and keyboard states. An unknown thread URL opened an empty draft in the paired environment. The saved thread remained accessible. Creating drafts, switching threads, and toggling the panel preserved both seeded threads. The capture covers Debian arm64 at 960 \u00d7 720 CSS pixels with 2\u00d7 scale. Candidate comparisons and timings remain open."
+    "scope": "Two isolated v0.1.17 Linux Chromium sessions matched on nine direct URL, palette, and keyboard states. An unknown thread URL opened an empty draft in the paired environment. The saved thread remained accessible. The active palette result was the exact saved title under Threads. The draft command was under Actions. Creating drafts, switching threads, and toggling the panel preserved both seeded threads. The capture covers Debian arm64 at 960 \u00d7 720 CSS pixels with 2\u00d7 scale. Candidate comparisons and timings remain open."
+  },
+  "linuxChromiumAppearanceAndWorkspace": {
+    "directory": "served-chromium-linux/appearance-workspace",
+    "comparisons": {
+      "light": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "dark": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "zoomed": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "translated": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "persisted": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "wide": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "compact": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "sidebar-collapsed": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "panel-open": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated v0.1.17 Linux Chromium profiles matched across nine appearance and workspace states. Settings show light and dark mode, 125% Browser panel page zoom, the German language selector after reload, and dark mode after reload. The workspace shows the compact sheet, wide docked sidebar, collapsed sidebar, and open right panel. The probe closes the right panel in the same document and verifies the saved Replay payloads. Candidate comparisons and timings remain open."
   }
 }

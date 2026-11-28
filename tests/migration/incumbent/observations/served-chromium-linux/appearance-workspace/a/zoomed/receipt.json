@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "appearance-settings",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+    ],
+    "viewport": {
+      "width": 960,
+      "height": 720,
+      "scale": 2,
+      "zoom": 1.25
+    }
+  },
+  "coverage": {
+    "caseId": "appearance-settings",
+    "platformId": "served-chromium-linux",
+    "state": "zoomed",
+    "entrypoint": "settings",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-zoomed"
+  },
+  "captureRunId": "dc17bca0-ae24-45d9-a706-0c907f8c25fc",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "0a6805214882b6799e49c449613e44309afb105250536e815ad713e9542e07ad",
+  "stateReceiptSha256": "3083b3eea2754663c8b2de1fae72aa0b4d52c7feb54bc95ae95ec71430f995a7",
+  "trace": [
+    {
+      "action": "changeView",
+      "observed": {
+        "control": "Browser panel zoom",
+        "rpc": "preview.adjust",
+        "acceptedFactor": 1.25
+      }
+    },
+    {
+      "action": "observeView",
+      "observed": {
+        "themeControl": "Use light mode",
+        "languageControl": null,
+        "selectedLanguage": null
+      }
+    }
+  ]
+}

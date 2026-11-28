@@ -407,6 +407,12 @@ def capture():
         with preview_session() as call:
             capture_display(ROOT, source, call, prepare)
         return
+    if (ROOT / "appearance-settings").is_file():
+        from appearance_settings import capture_appearance_settings
+
+        with preview_session() as call:
+            capture_appearance_settings(ROOT, source, call, prepare)
+        return
     if (ROOT / "stop-relink").is_file():
         from stop_relink import capture_stop_relink
 

@@ -171,6 +171,8 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
                 Some("process")
             }
             "chat-display"
+            | "appearance-settings"
+            | "workspace-chrome"
             | "chat-link"
             | "palette-link"
             | "chat-view-states"
