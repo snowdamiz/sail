@@ -9,7 +9,7 @@ const { WebSocket, WebSocketServer } = process.env.SAIL_MIGRATION_WS_MODULE
   : NodeModule.createRequire(serverRequire.resolve("@effect/platform-node/NodeSocket"))("ws");
 const loopback = "127.0.0.1";
 
-export function startLoopbackWireProxy({ port, upstreamPort, onHttp, onSocket }) {
+export function startLoopbackWireProxy({ port, upstreamPort, onHttp, onSocket, allowUpgrade }) {
   const server = NodeHttp.createServer((request, response) => {
     const url = new URL(request.url, `http://${loopback}`);
     const forward = () => {
@@ -44,6 +44,12 @@ export function startLoopbackWireProxy({ port, upstreamPort, onHttp, onSocket })
   server.on("upgrade", (request, socket, head) => {
     if (new URL(request.url, `http://${loopback}`).pathname !== "/ws") {
       socket.destroy();
+      return;
+    }
+    if (allowUpgrade && !allowUpgrade()) {
+      socket.end(
+        "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+      );
       return;
     }
     const headers = Object.fromEntries(

@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "send-once",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+      "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+    ],
+    "viewport": {
+      "width": 640,
+      "height": 600,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "send-once",
+    "platformId": "served-chromium-linux",
+    "state": "reconnected",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
+  },
+  "captureRunId": "c9f5468e-dc9a-401b-8f18-310691be84bb",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b",
+  "stateReceiptSha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec",
+  "trace": [
+    {
+      "action": "typeReplayPrompt",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "Give me a short tour",
+        "submitAvailable": true,
+        "promptRows": [],
+        "finalReply": false,
+        "reconnecting": false,
+        "code": null,
+        "table": []
+      }
+    },
+    {
+      "action": "submitAndLoseAcceptedReceipt",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": true,
+        "code": null,
+        "table": [],
+        "receiptDropped": true,
+        "retryBlockedBeforeRestore": true,
+        "spinnerAtStart": true
+      }
+    },
+    {
+      "action": "restoreAndApplyOriginalReceipt",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": true,
+        "reconnecting": false,
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          [
+            "assistant",
+            "The project has a single math module. I will add a clamp helper beside sum."
+          ],
+          [
+            "assistant",
+            "Done I added clamp next to sum and the tests pass. Reads the manifest first Asks before it writes Streams a terminal result clamp(12, 0, 10); // 10 clamp(-3, 0, 10); // 0 Step Tool Result Read read 1 file Edit edit +4 lines Test execute 12 passed This turn is a replay. It costs nothing, so send it again as often as you need."
+          ]
+        ],
+        "sameBrowserDocument": true,
+        "receiptDelivered": true
+      }
+    }
+  ]
+}

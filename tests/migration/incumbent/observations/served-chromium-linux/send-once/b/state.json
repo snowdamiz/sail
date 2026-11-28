@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "c9f5468e-dc9a-401b-8f18-310691be84bb",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "runtimeOwnerSha256": "3e42f89cc78808cf2373e452fd8d9b6ebd72874e18153a16bdee20f91805363b",
+  "sendOnceStates": {
+    "draft": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "Give me a short tour",
+        "submitAvailable": true,
+        "promptRows": [],
+        "finalReply": false,
+        "reconnecting": false,
+        "code": null,
+        "table": []
+      },
+      "screenshotSha256": "2c0931b5389c5a62b929ec3fe6b25d88264f50482610c2eeaf1dec59d995b1a7"
+    },
+    "accepted-reply-lost": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": true,
+        "code": null,
+        "table": [],
+        "receiptDropped": true,
+        "retryBlockedBeforeRestore": true,
+        "spinnerAtStart": true
+      },
+      "screenshotSha256": "4b672eef1dc5e0098fba3a2ef85e933c6a55e48fa84acefdc177e9a4c045baac"
+    },
+    "reconnected": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": true,
+        "reconnecting": false,
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          [
+            "assistant",
+            "The project has a single math module. I will add a clamp helper beside sum."
+          ],
+          [
+            "assistant",
+            "Done I added clamp next to sum and the tests pass. Reads the manifest first Asks before it writes Streams a terminal result clamp(12, 0, 10); // 10 clamp(-3, 0, 10); // 0 Step Tool Result Read read 1 file Edit edit +4 lines Test execute 12 passed This turn is a replay. It costs nothing, so send it again as often as you need."
+          ]
+        ],
+        "sameBrowserDocument": true,
+        "receiptDelivered": true
+      },
+      "screenshotSha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b"
+    }
+  },
+  "wire": [
+    {
+      "event": "send",
+      "connection": 3,
+      "requestId": "19",
+      "commandId": "f80a4008-9011-43fd-913f-15e5d8ef8cab",
+      "commandSha256": "6802cfa2ffd908ceda5d147942b09f20d75ff3da57754b42fb779b0fa0c736d8"
+    },
+    {
+      "event": "receipt-dropped",
+      "connection": 3,
+      "requestId": "19",
+      "receipt": {
+        "sequence": 104
+      }
+    },
+    {
+      "event": "restored",
+      "blockedAttempts": 1
+    },
+    {
+      "event": "send",
+      "connection": 4,
+      "requestId": "22",
+      "commandId": "f80a4008-9011-43fd-913f-15e5d8ef8cab",
+      "commandSha256": "6802cfa2ffd908ceda5d147942b09f20d75ff3da57754b42fb779b0fa0c736d8"
+    },
+    {
+      "event": "receipt-delivered",
+      "connection": 4,
+      "requestId": "22",
+      "receipt": {
+        "sequence": 104
+      }
+    }
+  ],
+  "server": {
+    "commandId": "f80a4008-9011-43fd-913f-15e5d8ef8cab",
+    "receipt": {
+      "sequence": 104
+    },
+    "receiptCount": 1,
+    "runCount": 1,
+    "runStatus": "completed",
+    "messages": [
+      {
+        "role": "user",
+        "text": "Give me a short tour",
+        "streaming": false
+      },
+      {
+        "role": "assistant",
+        "text": "The project has a single math module. I will add a `clamp` helper beside `sum`.\n\n",
+        "streaming": false
+      },
+      {
+        "role": "assistant",
+        "text": "## Done\n\nI added `clamp` next to `sum` and the tests pass.\n\n- Reads the manifest first\n- Asks before it writes\n- Streams a terminal result\n\n```ts\nclamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0\n```\n\n| Step | Tool | Result |\n| --- | --- | --- |\n| Read | `read` | 1 file |\n| Edit | `edit` | +4 lines |\n| Test | `execute` | 12 passed |\n\nThis turn is a replay. It costs nothing, so send it again as often as you need.",
+        "streaming": false
+      }
+    ],
+    "linkedUserMessageAndRun": true
+  }
+}

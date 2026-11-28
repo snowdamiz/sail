@@ -10286,6 +10286,347 @@
           "sha256": "8e8aece318b49ff3b6f3c862966e02bf763f9f3960721837e0d7b7c30a33c81f"
         }
       ]
+    },
+    {
+      "caseId": "chat-turn",
+      "platformId": "served-chromium-linux",
+      "state": "draft",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-turn",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/a/draft/capture.png",
+              "sha256": "2c0931b5389c5a62b929ec3fe6b25d88264f50482610c2eeaf1dec59d995b1a7"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/draft/receipt.json",
+              "sha256": "25b68b19ecc3cb1cc6f24954e57cdfdc7899e28c2f12d4760e42f29660a7cfde"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/state.json",
+              "sha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-turn",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/b/draft/capture.png",
+              "sha256": "2c0931b5389c5a62b929ec3fe6b25d88264f50482610c2eeaf1dec59d995b1a7"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/draft/receipt.json",
+              "sha256": "1faacafce13fce138a529c35670166cbc5a61d2b79af24002adc45a38cee96d0"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/state.json",
+              "sha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/send-once/draft-diff.png",
+          "sha256": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/send-once/draft-comparison.json",
+          "sha256": "56440eafb290680f14abc6f38cef6fd808f8593b921e6a30b8cea6beaf5931a6"
+        }
+      ]
+    },
+    {
+      "caseId": "send-once",
+      "platformId": "served-chromium-linux",
+      "state": "accepted-reply-lost",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "send-once",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/a/accepted-reply-lost/capture.png",
+              "sha256": "4b672eef1dc5e0098fba3a2ef85e933c6a55e48fa84acefdc177e9a4c045baac"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/accepted-reply-lost/receipt.json",
+              "sha256": "efe10ef9373a8566019b26bf720bf84896f9273b07058c02a6eec842c9339aa0"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/state.json",
+              "sha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "send-once",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/b/accepted-reply-lost/capture.png",
+              "sha256": "4b672eef1dc5e0098fba3a2ef85e933c6a55e48fa84acefdc177e9a4c045baac"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/accepted-reply-lost/receipt.json",
+              "sha256": "de1e749011dfc9ccc809996c635274204d9397743ecc1001a8b7d75754789647"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/state.json",
+              "sha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/send-once/accepted-reply-lost-diff.png",
+          "sha256": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/send-once/accepted-reply-lost-comparison.json",
+          "sha256": "267036d9791e5a5220e6e3571d09a67d6cb7c75ec8e382c3a99a263b7413b7f8"
+        }
+      ]
+    },
+    {
+      "caseId": "send-once",
+      "platformId": "served-chromium-linux",
+      "state": "reconnected",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "send-once",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/a/reconnected/capture.png",
+              "sha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/reconnected/receipt.json",
+              "sha256": "e9427ae7787ce207f58be6d5bb3d38f064671c25e16277fc69c088d0bf414358"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/a/state.json",
+              "sha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "send-once",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/send-once/b/reconnected/capture.png",
+              "sha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/reconnected/receipt.json",
+              "sha256": "62aa61f6d5ec3abf50e09a30c38b64c9d3805faaaf3e6d069beaca102dcba4ca"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/send-once/b/state.json",
+              "sha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/send-once/reconnected-diff.png",
+          "sha256": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/send-once/reconnected-comparison.json",
+          "sha256": "08eed952b24d5c11e8672dfe8fcda5afb11589cb1068c2d90406db2e57c024b2"
+        }
+      ]
     }
   ],
   "platformScope": {

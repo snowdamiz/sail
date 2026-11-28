@@ -646,5 +646,26 @@
       }
     },
     "scope": "Two isolated published v0.1.17 Linux Chromium installations preserve the editable draft and disable Send for the read-only cookie. Its real authenticated RPC dispatch is denied without changing the saved one-run three-message projection. A separately scoped cookie on the same host accepts the identical payload once. Candidate comparisons and timing remain open."
+  },
+  "linuxChromiumSendOnce": {
+    "directory": "served-chromium-linux/send-once",
+    "comparisons": {
+      "draft": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "accepted-reply-lost": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "reconnected": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations captured a draft, dropped an accepted send receipt, and recovered the same reply in the original browser document. The gate verified identical command payloads on separate connections and returned the original receipt. Each database contained one accepted dispatch, one completed run and all three Replay messages. The offline capture uses the first frame of the original Send spinner. Candidate comparisons and timing remain open."
   }
 }

@@ -15,6 +15,7 @@ case "${2:-}" in
   --display) touch "$root/display" ;;
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
+  --send-once) touch "$root/send-once" ;;
   "") ;;
   *) exit 2 ;;
 esac
@@ -114,7 +115,7 @@ export SAIL_HOME="$root/state"
 export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
-if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ] || [ -f "$root/read-only" ]; then
+if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ] || [ -f "$root/read-only" ] || [ -f "$root/send-once" ]; then
   export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture"
 fi
 cli="$root/runtime/t3"
@@ -171,6 +172,10 @@ elif [ -f "$root/stop-relink" ]; then
   done
 elif [ -f "$root/read-only" ]; then
   for state in composer-restricted server-denial; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/send-once" ]; then
+  for state in draft accepted-reply-lost reconnected; do
     test -s "$root/$state/capture.png"
   done
 else

@@ -2,15 +2,18 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeCrypto from "node:crypto";
 import { parseWireFrame, startLoopbackWireProxy } from "./loopback-wire-proxy.mjs";
 
-const [upstreamPortText, threadId] = process.argv.slice(2);
+const [upstreamPortText, threadId, mode] = process.argv.slice(2);
 const upstreamPort = Number(upstreamPortText);
 NodeAssert.ok(Number.isInteger(upstreamPort) && upstreamPort > 0 && upstreamPort <= 65535);
 NodeAssert.ok(threadId, "Pass the empty Replay fixture thread ID");
+NodeAssert.ok(mode === undefined || mode === "--hold");
 
 let connectionCount = 0;
 let original;
 let acceptedReceipt;
 let replayed = false;
+let held = false;
+let blockedAttempts = 0;
 function report(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
 }
@@ -18,6 +21,40 @@ function report(event) {
 startLoopbackWireProxy({
   port: 0,
   upstreamPort,
+  onHttp(request, response, url, forward) {
+    if (mode !== "--hold" || !url.pathname.startsWith("/__send_once/")) {
+      forward();
+      return;
+    }
+    const status = {
+      held,
+      blockedAttempts,
+      receiptDropped: acceptedReceipt !== undefined,
+      receiptDelivered: replayed,
+    };
+    if (request.method === "GET" && url.pathname === "/__send_once/status") {
+      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(JSON.stringify(status));
+    } else if (
+      request.method === "POST" &&
+      url.pathname === "/__send_once/restore" &&
+      held &&
+      blockedAttempts > 0
+    ) {
+      held = false;
+      report({ event: "restored", blockedAttempts });
+      response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+      response.end(JSON.stringify({ ...status, held }));
+    } else {
+      response.writeHead(409);
+      response.end();
+    }
+  },
+  allowUpgrade() {
+    if (!held) return true;
+    blockedAttempts++;
+    return false;
+  },
   onSocket(browser) {
     const connection = ++connectionCount;
     let requestId;
@@ -75,6 +112,7 @@ startLoopbackWireProxy({
           NodeAssert.equal(acceptedReceipt, undefined, "Expected one original receipt");
           acceptedReceipt = receipt;
           report({ event: "receipt-dropped", connection, requestId, receipt });
+          held = mode === "--hold";
           browser.terminate();
           return;
         }

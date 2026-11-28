@@ -706,6 +706,39 @@ fn rejects_a_rehashed_read_only_trace_that_redirects_the_denial() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_send_receipt_flow() {
+    for (case, state) in [
+        ("chat-turn", "draft"),
+        ("send-once", "accepted-reply-lost"),
+        ("send-once", "reconnected"),
+    ] {
+        let fixture = Fixture::visual(case, state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_send_receipt_trace_with_a_lost_reply() {
+    let mut fixture = Fixture::visual("send-once", "reconnected", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |capture| {
+        capture["trace"][2]["observed"]["orderedMessages"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+    });
+    fixture.rejects(
+        "send receipt trace disagrees with the observed restoreAndApplyOriginalReceipt result",
+    );
+}
+
+#[test]
 fn rejects_relabeling_witnessed_display_as_a_streaming_turn() {
     let mut fixture = Fixture::visual("chat-display", "compact", "served-chromium-linux");
     fixture.relabel_visual_case("chat-turn", "streaming");

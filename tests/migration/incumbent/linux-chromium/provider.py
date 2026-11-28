@@ -413,6 +413,12 @@ def capture():
         with preview_session() as call:
             capture_read_only(ROOT, source, call, prepare, pair)
         return
+    if (ROOT / "send-once").is_file():
+        from send_once import capture_send_once
+
+        with preview_session() as call:
+            capture_send_once(ROOT, source, call, prepare, command)
+        return
     probe = Path("/fixture/settled-replay-browser.js").read_text().strip()
     if "captureRounds" in source:
         with preview_session() as call:

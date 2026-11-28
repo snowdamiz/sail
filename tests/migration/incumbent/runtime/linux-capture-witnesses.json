@@ -94,6 +94,16 @@
     "stateSha256": "25e94b71d0d8eb609a528e321e2d505b5990bf61d254a24cf1acdd06c88a1ae0",
     "caseIds": ["chat-link", "palette-link"]
   },
+  "c9f5468e-dc9a-401b-8f18-310691be84bb": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec",
+    "caseIds": ["chat-turn", "send-once"]
+  },
+  "d23d756c-02d3-4144-9e60-0895cdc4e079": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2",
+    "caseIds": ["chat-turn", "send-once"]
+  },
   "d32a3b63-4fbc-4173-a8ae-92aec9acead0": {
     "platformId": "electron-linux-arm64",
     "stateSha256": "7b3c92d6a50a1fc049bfdc9475c81e2e73b2c558e00964f92c2d664450665337",
