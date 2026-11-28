@@ -17,7 +17,8 @@ const CLIENT = NodePath.join(import.meta.dirname, "relay-client.ts");
 const HOSTS_MARKER = "# fake-boat-relay";
 
 /** The FAKE_ variables a caller may set; the relay's own home and image always win. */
-const CALLER_ENV = /^(FAKE_AUTH_[A-Z_]+|FAKE_BOAT_PLAN|FAKE_BOAT_HOST_SCHEME)$/;
+const CALLER_ENV =
+  /^(FAKE_AUTH_[A-Z_]+|FAKE_BOAT_(PLAN|HOST_SCHEME|VERSION|UPDATE_TO|UPDATE_UNSUPPORTED|UPDATE_ERROR))$/;
 const GLOBAL_FLAG = "--json";
 const REMOTE_PATH = /^bx-[0-9a-f]{12}:./;
 
@@ -120,7 +121,8 @@ function parseRequest(body: string): RelayRequest {
     throw new RequestError("container is required");
   if (!isStrings(argv)) throw new RequestError("argv must be strings");
   // The fake `boat` also runs its own background work from a leading flag; callers name commands.
-  if (subcommand(argv)?.startsWith("-"))
+  const command = subcommand(argv);
+  if (command?.startsWith("-") && command !== "--version" && command !== "-V")
     throw new RequestError("the relay runs boat subcommands only", "invalid_arguments");
   if (!isRecord(env)) throw new RequestError("env must be an object");
   const callerEnv = Object.entries(env).filter(

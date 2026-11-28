@@ -1,5 +1,5 @@
 use crate::app::{self, App, Costs, MachineView, Setup};
-use crate::boat::Boat;
+use crate::boat::{Boat, BoatCliStatus, UpdateError};
 use crate::machine::signin::{Agent, Login, Phase, Prompt};
 use crate::machine::provision::{SizeInfo, SIZES};
 use crate::machine::Event;
@@ -29,7 +29,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 const COSTS_EVERY: Duration = Duration::from_secs(300);
-const INSTALL_BOAT_TIMEOUT: Duration = Duration::from_secs(120);
+const DEFAULT_BOAT_UPDATE_INTERVAL: Duration = Duration::from_secs(3600);
 const EVENT_CHANNEL_CAPACITY: usize = 64;
 const BOAT_DAEMON_PROTOCOL_VERSION: u32 = 3;
 
@@ -41,6 +41,7 @@ pub struct DaemonConfig {
     pub data_dir: PathBuf,
     /// How long to wait for a daemon a dead server left behind to let go of the data dir.
     pub lock_wait: Duration,
+    pub boat_update_interval: Option<Duration>,
 }
 
 impl DaemonConfig {
@@ -59,7 +60,19 @@ impl DaemonConfig {
             .filter(|v| !v.is_empty())
             .unwrap_or_else(generate_hex_token);
         let data_dir = t3desktop::data_dir()?;
-        Ok(Self { control_port, mcp_port, token, data_dir, lock_wait: Duration::from_secs(10) })
+        let boat_update_interval = if std::env::var("BOAT_NO_UPDATE").is_ok_and(|v| v == "1") {
+            None
+        } else {
+            Some(DEFAULT_BOAT_UPDATE_INTERVAL)
+        };
+        Ok(Self {
+            control_port,
+            mcp_port,
+            token,
+            data_dir,
+            lock_wait: Duration::from_secs(10),
+            boat_update_interval,
+        })
     }
 }
 
@@ -92,7 +105,7 @@ pub struct McpStatus {
 #[derive(Clone, Debug, Default)]
 struct SetupState {
     setup: Setup,
-    busy: bool,
+    setup_busy_count: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -115,6 +128,7 @@ pub struct UiState {
     pub mcp: McpStatus,
     pub mcp_url: String,
     pub version: &'static str,
+    pub boat_cli: BoatCliStatus,
 }
 
 /// Sent to every client, so a link or code a command produces goes only in its `Reply`.
@@ -215,6 +229,8 @@ fn parse_args<T: for<'de> Deserialize<'de>>(name: &str, body: &Bytes) -> std::re
 }
 
 pub struct Daemon {
+    boat: Boat,
+    locate_desktop: Box<dyn Fn() -> Option<t3desktop::T3Desktop> + Send + Sync>,
     app: Arc<Mutex<Option<Arc<App>>>>,
     setup: Mutex<SetupState>,
     account: Mutex<Option<Account>>,
@@ -226,38 +242,75 @@ pub struct Daemon {
     sign_ins: tokio::sync::Mutex<HashMap<SignInTarget, Attempt>>,
     /// One `init` at a time: startup and `recheck` must not both construct an `App`.
     init_lock: tokio::sync::Mutex<()>,
-    /// One Boat CLI installation at a time so concurrent setup actions do not overlap.
-    install_lock: tokio::sync::Mutex<()>,
     shutdown_tx: watch::Sender<bool>,
     background_tasks: Mutex<Vec<JoinHandle<()>>>,
+    setup_reconcile: Mutex<SetupReconcile>,
+}
+
+#[derive(Default)]
+struct SetupReconcile {
+    pending: bool,
+    task: Option<JoinHandle<()>>,
 }
 
 struct BusyGuard<'a>(&'a Daemon);
 
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
-        self.0.set_busy(false);
+        self.0.setup.lock().unwrap().setup_busy_count -= 1;
+        self.0.emit_state();
     }
 }
 
 impl Daemon {
     pub fn new(token: String, data_dir: PathBuf, mcp_port: u16) -> Arc<Self> {
+        Self::new_with_boat(token, data_dir, mcp_port, |dir, on_change| {
+            Boat::discover(dir, on_change)
+        })
+    }
+
+    fn new_with_boat<F>(token: String, data_dir: PathBuf, mcp_port: u16, make_boat: F) -> Arc<Self>
+    where
+        F: FnOnce(&std::path::Path, Arc<dyn Fn() + Send + Sync>) -> Boat,
+    {
+        Self::new_with_boat_and_desktop(token, data_dir, mcp_port, make_boat, t3desktop::T3Desktop::locate)
+    }
+
+    fn new_with_boat_and_desktop<F>(
+        token: String, data_dir: PathBuf, mcp_port: u16, make_boat: F,
+        locate_desktop: impl Fn() -> Option<t3desktop::T3Desktop> + Send + Sync + 'static,
+    ) -> Arc<Self>
+    where
+        F: FnOnce(&std::path::Path, Arc<dyn Fn() + Send + Sync>) -> Boat,
+    {
         let (events_tx, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let (shutdown_tx, _) = watch::channel(false);
-        Arc::new(Self {
-            app: Arc::new(Mutex::new(None)),
-            setup: Mutex::new(SetupState::default()),
-            account: Mutex::new(None),
-            mcp: Mutex::new(McpStatus::default()),
-            mcp_port,
-            token,
-            data_dir,
-            events_tx,
-            sign_ins: tokio::sync::Mutex::default(),
-            init_lock: tokio::sync::Mutex::new(()),
-            install_lock: tokio::sync::Mutex::new(()),
-            shutdown_tx,
-            background_tasks: Mutex::new(Vec::new()),
+        Arc::new_cyclic(|weak: &std::sync::Weak<Self>| {
+            let weak_daemon = weak.clone();
+            let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                if let Some(daemon) = weak_daemon.upgrade() {
+                    daemon.emit_state();
+                    daemon.reconcile_boat_setup();
+                }
+            });
+            let boat = make_boat(&data_dir, on_change);
+            Self {
+                boat,
+                locate_desktop: Box::new(locate_desktop),
+                app: Arc::new(Mutex::new(None)),
+                setup: Mutex::new(SetupState::default()),
+                account: Mutex::new(None),
+                mcp: Mutex::new(McpStatus::default()),
+                mcp_port,
+                token,
+                data_dir,
+                events_tx,
+                sign_ins: tokio::sync::Mutex::default(),
+                init_lock: tokio::sync::Mutex::new(()),
+                shutdown_tx,
+                background_tasks: Mutex::new(Vec::new()),
+                setup_reconcile: Mutex::default(),
+            }
         })
     }
 
@@ -278,7 +331,7 @@ impl Daemon {
         let app = self.app.lock().unwrap().clone();
         UiState {
             setup: setup.setup,
-            setup_busy: setup.busy,
+            setup_busy: setup.setup_busy_count != 0,
             account: self.account.lock().unwrap().clone(),
             machines: app.as_ref().map(|a| a.views()).unwrap_or_default(),
             costs: app.as_ref().map(|a| a.costs()).unwrap_or_default(),
@@ -287,6 +340,7 @@ impl Daemon {
             mcp: self.mcp.lock().unwrap().clone(),
             mcp_url: mcp::url_for_port(self.mcp_port),
             version: env!("CARGO_PKG_VERSION"),
+            boat_cli: self.boat.status(),
         }
     }
 
@@ -303,13 +357,14 @@ impl Daemon {
         let _ = self.events_tx.send(StreamEvent::Notify(payload));
     }
 
-    fn set_busy(&self, busy: bool) {
-        self.setup.lock().unwrap().busy = busy;
+    fn busy(&self) -> BusyGuard<'_> {
+        self.setup.lock().unwrap().setup_busy_count += 1;
         self.emit_state();
+        BusyGuard(self)
     }
 
     pub fn request_shutdown(&self) {
-        let _ = self.shutdown_tx.send(true);
+        self.shutdown_tx.send_replace(true);
     }
 
     pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
@@ -317,6 +372,9 @@ impl Daemon {
     }
 
     pub fn shutdown_app(&self) {
+        if let Some(task) = self.setup_reconcile.lock().unwrap().task.take() {
+            task.abort();
+        }
         for task in self.background_tasks.lock().unwrap().drain(..) {
             task.abort();
         }
@@ -328,17 +386,21 @@ impl Daemon {
     /// Checks Boat and Sail desktop CLI installs and starts the engine once ready.
     pub async fn init(self: &Arc<Self>) {
         let _guard = self.init_lock.lock().await;
-        if self.app.lock().unwrap().is_some() {
+        if *self.shutdown_tx.borrow() || self.app.lock().unwrap().is_some() {
             return;
         }
-        let (setup, boat, t3) = app::check_setup().await;
-        self.setup.lock().unwrap().setup = setup;
-        if let Some(boat) = &boat {
-            self.refresh_account(boat).await;
+        let (setup, t3) = app::check_setup(&self.boat, &*self.locate_desktop).await;
+        if *self.shutdown_tx.borrow() {
+            return;
         }
-        if let (Setup::Ready, Some(boat), Some(t3)) = (setup, boat, t3) {
+        self.setup.lock().unwrap().setup = setup;
+        if self.boat.is_available() {
+            self.refresh_account(&self.boat).await;
+        }
+        if *self.shutdown_tx.borrow() { return; }
+        if let (Setup::Ready, Some(t3)) = (setup, t3) {
             let (tx, rx) = mpsc::unbounded_channel();
-            match App::new(boat, t3, self.data_dir.clone(), tx) {
+            match App::new(self.boat.clone(), t3, self.data_dir.clone(), tx) {
                 Ok(app) => {
                     *self.app.lock().unwrap() = Some(app.clone());
                     let mut tasks = self.background_tasks.lock().unwrap();
@@ -520,14 +582,15 @@ impl Daemon {
                 if attempts.values().any(|attempt| *attempt.phase.borrow() == Phase::Pending) {
                     return Err(CmdErr::BadRequest("Finish or cancel the current sign-in first".to_owned()));
                 }
-                let boat = Boat::locate().ok_or_else(sign_in_unavailable)?;
+                if !self.boat.is_available() {
+                    return Err(sign_in_unavailable());
+                }
                 let _setup = self.init_lock.lock().await;
-                self.set_busy(true);
-                let result = boat.sign_out().await;
+                let _busy = self.busy();
+                let result = self.boat.sign_out().await;
                 if result.is_ok() {
                     self.set_signed_out();
                 }
-                self.set_busy(false);
                 result.map_err(err)?;
                 Ok(Reply::default())
             }
@@ -596,6 +659,11 @@ impl Daemon {
                 let args: Args = parse_args(name, &body)?;
                 self.setup_action(&args.action, client).await
             }
+            "update_boat_cli" => match self.boat.update_now().await {
+                Ok(outcome) => Reply::data(outcome),
+                Err(UpdateError::Refused(msg)) => Err(CmdErr::BadRequest(msg)),
+                Err(UpdateError::Failed(msg)) => Err(CmdErr::Internal(msg)),
+            },
             "add_mcp" => {
                 #[derive(Deserialize)]
                 struct Args {
@@ -645,42 +713,15 @@ impl Daemon {
         }
     }
 
-    async fn ensure_boat_installed_with<Locate, Install, Fut>(
-        &self,
-        locate: Locate,
-        install: Install,
-    ) -> std::result::Result<Boat, CmdErr>
-    where
-        Locate: Fn() -> Option<Boat>,
-        Install: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<()>>,
-    {
-        if let Some(boat) = locate() {
-            return Ok(boat);
-        }
-        let _guard = self.install_lock.lock().await;
-        if let Some(boat) = locate() {
-            return Ok(boat);
-        }
-        self.set_busy(true);
-        let _busy = BusyGuard(self);
-        install().await.map_err(err)?;
-        locate().ok_or_else(|| {
-            CmdErr::Internal("Boat installed, but the boat CLI could not be found.".to_owned())
-        })
+    async fn ensure_boat_available(&self) -> std::result::Result<(), CmdErr> {
+        let _busy = self.busy();
+        self.boat.ensure_available().await.map_err(err)
     }
 
-    async fn sign_in_boat_with<Locate, Install, Fut>(
+    async fn sign_in_boat(
         self: &Arc<Self>,
         client: Option<SignInClient>,
-        locate: Locate,
-        install: Install,
-    ) -> std::result::Result<Reply, CmdErr>
-    where
-        Locate: Fn() -> Option<Boat>,
-        Install: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = Result<()>>,
-    {
+    ) -> std::result::Result<Reply, CmdErr> {
         let client = client.ok_or_else(sign_in_unavailable)?;
         if self
             .sign_ins
@@ -691,15 +732,15 @@ impl Daemon {
         {
             return Err(CmdErr::BadRequest("A sign-in is already in progress".to_owned()));
         }
-        let boat = self.ensure_boat_installed_with(locate, install).await?;
+        self.ensure_boat_available().await?;
+        let boat = self.boat.clone();
         if boat.account().await.is_ok_and(|account| account.signed_in) {
             self.recheck_setup().await;
             return Ok(Reply::default());
         }
         let daemon = self.clone();
         self.start_attempt(SignInTarget::Boat, client, false, move |prompt, _, mut cancel| async move {
-            daemon.set_busy(true);
-            let _busy = BusyGuard(&daemon);
+            let _busy = daemon.busy();
             let phase = async {
                 // Boat can reuse a pending code across daemon restarts. Start from a
                 // signed-out account with any earlier pending code cleared.
@@ -732,12 +773,12 @@ impl Daemon {
     async fn setup_action(self: &Arc<Self>, action: &str, client: Option<SignInClient>) -> std::result::Result<Reply, CmdErr> {
         match action {
             "installBoat" => {
-                let _ = self.ensure_boat_installed_with(Boat::locate, install_boat).await?;
+                self.ensure_boat_available().await?;
                 self.recheck_setup().await;
                 return Ok(Reply::default());
             }
             "signInBoat" => {
-                return self.sign_in_boat_with(client, Boat::locate, install_boat).await;
+                return self.sign_in_boat(client).await;
             }
             "installT3" => {}
             "recheck" => {}
@@ -747,7 +788,36 @@ impl Daemon {
         Ok(Reply::default())
     }
 
+    fn reconcile_boat_setup(self: &Arc<Self>) {
+        if *self.shutdown_tx.borrow() || !self.boat.is_available()
+            || self.boat.status().update == crate::boat::BoatCliUpdateState::Updating
+            || (self.setup.lock().unwrap().setup == Setup::Ready && self.app.lock().unwrap().is_some())
+        {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let mut reconcile = self.setup_reconcile.lock().unwrap();
+        reconcile.pending = true;
+        if reconcile.task.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        let daemon = self.clone();
+        reconcile.task = Some(runtime.spawn(async move {
+            loop {
+                {
+                    let mut reconcile = daemon.setup_reconcile.lock().unwrap();
+                    if *daemon.shutdown_tx.borrow() || !std::mem::take(&mut reconcile.pending) {
+                        reconcile.task = None;
+                        return;
+                    }
+                }
+                daemon.recheck_setup().await;
+            }
+        }));
+    }
+
     async fn recheck_setup(self: &Arc<Self>) {
+        self.boat.refresh_discovery().await;
         if self.app.lock().unwrap().is_none() {
             self.init().await;
         } else if let Ok(app) = self.app() {
@@ -864,23 +934,6 @@ async fn mcp_status() -> McpStatus {
     };
     let (claude_code, codex) = tokio::join!(status(mcp::Client::ClaudeCode), status(mcp::Client::Codex));
     McpStatus { claude_code, codex }
-}
-
-async fn install_boat() -> Result<()> {
-    let mut cmd = if cfg!(windows) {
-        let mut cmd = crate::process::command("powershell");
-        cmd.args(["-NoProfile", "-Command", "irm https://boat.dev/install.ps1 | iex"]);
-        cmd
-    } else {
-        let mut cmd = crate::process::command("sh");
-        cmd.args(["-c", "curl -fsSL https://boat.dev/install | sh"]);
-        cmd
-    };
-    let status = tokio::time::timeout(INSTALL_BOAT_TIMEOUT, cmd.kill_on_drop(true).status())
-        .await
-        .map_err(|_| anyhow::anyhow!("installing the Boat CLI timed out"))??;
-    anyhow::ensure!(status.success(), "the Boat installer failed");
-    Ok(())
 }
 
 async fn event_loop(daemon: Arc<Daemon>, app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
@@ -1031,6 +1084,7 @@ async fn wait_shutdown(mut rx: watch::Receiver<bool>) {
 pub struct RunningDaemon {
     pub handshake: Handshake,
     pub daemon: Arc<Daemon>,
+    maintenance_task: Option<JoinHandle<()>>,
     tasks: Vec<JoinHandle<()>>,
     _data_dir_lock: DataDirLock,
 }
@@ -1040,8 +1094,18 @@ impl RunningDaemon {
         wait_shutdown(self.daemon.subscribe_shutdown()).await;
     }
 
-    pub async fn shutdown(self) {
+    pub async fn shutdown(mut self) {
         self.daemon.request_shutdown();
+        self.daemon.boat.shutdown().await;
+        if let Some(task) = self.maintenance_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        let reconcile = self.daemon.setup_reconcile.lock().unwrap().task.take();
+        if let Some(task) = reconcile {
+            task.abort();
+            let _ = task.await;
+        }
         self.daemon.shutdown_app();
         for task in self.tasks {
             let _ = tokio::time::timeout(Duration::from_secs(5), task).await;
@@ -1100,9 +1164,19 @@ pub async fn start(config: DaemonConfig) -> Result<RunningDaemon> {
         init_daemon.init().await;
     });
 
+    let maintenance_boat = daemon.boat.clone();
+    let maintenance_shutdown = daemon.subscribe_shutdown();
+    let maintenance_interval = config.boat_update_interval;
+    let maintenance_task = tokio::spawn(async move {
+        maintenance_boat
+            .run_maintenance(maintenance_interval, maintenance_shutdown)
+            .await;
+    });
+
     Ok(RunningDaemon {
         handshake,
         daemon,
+        maintenance_task: Some(maintenance_task),
         tasks: vec![control_task, mcp_task, init_task],
         _data_dir_lock: data_dir_lock,
     })
@@ -1184,6 +1258,7 @@ mod tests {
             token: TOKEN.to_owned(),
             data_dir: dir.clone(),
             lock_wait: Duration::ZERO,
+            boat_update_interval: None,
         };
         (start(config).await.unwrap(), dir)
     }
@@ -1521,6 +1596,7 @@ esac
             token: TOKEN.to_owned(),
             data_dir: dir.clone(),
             lock_wait: Duration::ZERO,
+            boat_update_interval: None,
         };
         let refused = start(config).await.err().expect("a second daemon must not start on a locked data dir");
         assert!(format!("{refused:#}").contains("another sail-boatd is using"), "{refused:#}");
@@ -1533,6 +1609,7 @@ esac
             token: TOKEN.to_owned(),
             data_dir: dir.clone(),
             lock_wait: Duration::ZERO,
+            boat_update_interval: None,
         };
         let next = start(config).await.expect("the data dir is free once its daemon is gone");
         drop(forked_meanwhile);
@@ -1548,6 +1625,7 @@ esac
             token: TOKEN.to_owned(),
             data_dir: dir.clone(),
             lock_wait: Duration::from_secs(10),
+            boat_update_interval: None,
         };
         let mut second = tokio::spawn(start(config));
         assert!(
@@ -1691,53 +1769,169 @@ esac
     }
 
     #[cfg(unix)]
+    async fn spawn_cli_download_server(script: &str) -> String {
+        use axum::extract::Query;
+        use sha2::{Digest, Sha256};
+
+        let bytes = script.as_bytes().to_vec();
+        let digest = Sha256::digest(&bytes);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("macos", "aarch64") => "darwin-arm64",
+            ("macos", "x86_64") => "darwin-x64",
+            ("linux", "aarch64") => "linux-arm64",
+            ("linux", "x86_64") => "linux-x64",
+            _ => "linux-x64",
+        };
+        let sums = format!("{hex}  boat-{platform}\n");
+        let bytes = Arc::new(bytes);
+        let app = Router::new().route(
+            "/api/boat/cli/download",
+            get(move |Query(params): Query<HashMap<String, String>>| {
+                let bytes = bytes.clone();
+                let sums = sums.clone();
+                async move {
+                    if params.get("integrity").map(String::as_str) == Some("sha256") {
+                        sums.into_bytes()
+                    } else {
+                        (*bytes).clone()
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recheck_discovers_external_cli_installed_after_startup() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let external = dir.path().join("newly-installed-boat");
+        let discovery_path = external.clone();
+        let fake_t3 = dir.path().join("fake-t3");
+        let daemon = Daemon::new_with_boat_and_desktop(
+            TOKEN.to_owned(), dir.path().to_owned(), 0,
+            move |d, on_change| Boat::for_test(d, None, Some(discovery_path), None, String::new(), on_change),
+            move || Some(t3desktop::T3Desktop::at(fake_t3.clone())),
+        );
+        daemon.init().await;
+        assert_eq!(daemon.state().setup, Setup::SignInBoat);
+        std::fs::write(&external, r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.0.111"; exit 0; fi
+case "$*" in
+  *"status"*) echo '{"account":{"signedIn":true}}' ;;
+  *"list"*) echo '{"sandboxes":[]}' ;;
+  *) echo '{}' ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&external, std::fs::Permissions::from_mode(0o755)).unwrap();
+        daemon.recheck_setup().await;
+        assert_eq!(daemon.state().setup, Setup::Ready);
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::External);
+        assert_eq!(daemon.state().boat_cli.version.as_deref(), Some("1.0.111"));
+        assert!(daemon.app.lock().unwrap().is_some());
+        daemon.request_shutdown();
+        daemon.shutdown_app();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_cli_recovery_reconciles_setup_and_starts_app() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        std::fs::create_dir(&cli).unwrap();
+        std::fs::write(cli.join("state.json"), json!({
+            "activeId": "deadbeef", "previousId": null, "enrolled": true,
+            "lastCheckedAtMs": null, "consecutiveFailures": 0,
+        }).to_string()).unwrap();
+        let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.0.111"; exit 0; fi
+case "$*" in
+  *"status"*) echo '{"account":{"signedIn":true,"identifier":"recovered@example.com","plan":"pro"}}' ;;
+  *"list"*) echo '{"sandboxes":[]}' ;;
+  *) echo '{}' ;;
+esac
+"#;
+        let base = spawn_cli_download_server(script).await;
+        let fake_t3 = dir.path().join("fake-t3");
+        let daemon = Daemon::new_with_boat_and_desktop(
+            TOKEN.to_owned(), dir.path().to_owned(), 0,
+            move |d, on_change| Boat::for_test(d, None, None, None, base, on_change),
+            move || Some(t3desktop::T3Desktop::at(fake_t3.clone())),
+        );
+        daemon.init().await;
+        assert_eq!(daemon.state().setup, Setup::SignInBoat);
+        assert!(daemon.app.lock().unwrap().is_none());
+        let mut events = daemon.events_tx.subscribe();
+        let boat = daemon.boat.clone();
+        let shutdown = daemon.subscribe_shutdown();
+        let maintenance = tokio::spawn(async move {
+            boat.run_maintenance(Some(Duration::from_secs(3600)), shutdown).await;
+        });
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                events.recv().await.unwrap();
+                if daemon.app.lock().unwrap().is_some() && daemon.state().setup == Setup::Ready {
+                    break;
+                }
+            }
+        }).await.expect("background recovery should initialize App");
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::Managed);
+        assert_eq!(daemon.state().account.unwrap().identifier.as_deref(), Some("recovered@example.com"));
+        assert!(daemon.background_tasks.lock().unwrap().len() >= 3);
+        daemon.request_shutdown();
+        daemon.boat.shutdown().await;
+        maintenance.await.unwrap();
+        daemon.shutdown_app();
+    }
+
+    #[tokio::test]
+    async fn overlapping_busy_guards_keep_setup_busy_until_the_last_finishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.path().to_owned(), 0, |d, on_change| {
+            Boat::for_test(d, None, None, None, String::new(), on_change)
+        });
+        let first = daemon.busy();
+        let second = daemon.busy();
+        drop(first);
+        assert!(daemon.state().setup_busy);
+        drop(second);
+        assert!(!daemon.state().setup_busy);
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn sign_in_boat_auto_installs_missing_cli_before_starting_sign_in() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let dir = test_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("boat");
-        let installed = Arc::new(AtomicBool::new(false));
-        let daemon = Daemon::new(TOKEN.to_owned(), dir.clone(), 0);
-
-        let locate_flag = installed.clone();
-        let locate_bin = bin.clone();
-        let install_flag = installed.clone();
-        let install_bin = bin.clone();
-
-        let reply = daemon
-            .sign_in_boat_with(
-                Some(signin_client("first")),
-                move || locate_flag.load(Ordering::SeqCst).then(|| Boat::at(locate_bin.clone())),
-                move || async move {
-                    std::fs::write(
-                        &install_bin,
-                        r#"#!/bin/sh
+        let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.0.111"; exit 0; fi
 case "$*" in
   *"status"*) echo '{"account":{"signedIn":false}}' ;;
   *"logout"*) exit 0 ;;
   *"onboard --wait"*) sleep 60 ;;
   *"onboard"*) echo '{"url":"https://auth.localtest.me/boat/device","userCode":"WXYZ-1234"}' ;;
 esac
-"#,
-                    )
-                    .unwrap();
-                    std::fs::set_permissions(&install_bin, std::fs::Permissions::from_mode(0o700))
-                        .unwrap();
-                    install_flag.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
+"#;
+        let base_url = spawn_cli_download_server(script).await;
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, move |d, on_change| {
+            Boat::for_test(d, None, None, None, base_url, on_change)
+        });
 
-        assert!(installed.load(Ordering::SeqCst));
+        let reply = daemon.sign_in_boat(Some(signin_client("first"))).await.unwrap();
+
         let sign_in = reply.sign_in.expect("sign_in prompt should be returned");
         let attempt_id = sign_in["attemptId"].as_str().unwrap().to_owned();
         assert_eq!(sign_in["prompt"]["code"], "WXYZ-1234");
         assert_eq!(sign_in["prompt"]["url"], "https://auth.localtest.me/boat/device");
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::Managed);
+        assert_eq!(daemon.state().boat_cli.version.as_deref(), Some("1.0.111"));
 
         let mut phase = daemon.sign_ins.lock().await[&SignInTarget::Boat].phase.subscribe();
         daemon
@@ -1752,14 +1946,10 @@ esac
     #[tokio::test]
     async fn sign_in_boat_clears_busy_when_auto_install_fails() {
         let dir = test_dir();
-        let daemon = Daemon::new(TOKEN.to_owned(), dir.clone(), 0);
-        let result = daemon
-            .sign_in_boat_with(
-                Some(signin_client("first")),
-                || None,
-                || async { anyhow::bail!("the Boat installer failed") },
-            )
-            .await;
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, |d, on_change| {
+            Boat::for_test(d, None, None, None, "http://127.0.0.1:1".to_owned(), on_change)
+        });
+        let result = daemon.sign_in_boat(Some(signin_client("first"))).await;
         assert!(result.is_err());
         assert!(!daemon.state().setup_busy);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1768,46 +1958,164 @@ esac
     #[cfg(unix)]
     #[tokio::test]
     async fn sign_in_boat_skips_prompt_when_auto_installed_cli_is_already_signed_in() {
-        use std::os::unix::fs::PermissionsExt;
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let dir = test_dir();
         std::fs::create_dir_all(&dir).unwrap();
-        let bin = dir.join("boat");
-        let installed = Arc::new(AtomicBool::new(false));
-        let daemon = Daemon::new(TOKEN.to_owned(), dir.clone(), 0);
-
-        let locate_flag = installed.clone();
-        let locate_bin = bin.clone();
-        let install_flag = installed.clone();
-        let install_bin = bin.clone();
-
-        let reply = daemon
-            .sign_in_boat_with(
-                Some(signin_client("first")),
-                move || locate_flag.load(Ordering::SeqCst).then(|| Boat::at(locate_bin.clone())),
-                move || async move {
-                    std::fs::write(
-                        &install_bin,
-                        r#"#!/bin/sh
+        let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.0.111"; exit 0; fi
 case "$*" in
   *"status"*) echo '{"account":{"signedIn":true,"identifier":"sailor@example.com","plan":"pro"}}' ;;
 esac
-"#,
-                    )
-                    .unwrap();
-                    std::fs::set_permissions(&install_bin, std::fs::Permissions::from_mode(0o700))
-                        .unwrap();
-                    install_flag.store(true, Ordering::SeqCst);
-                    Ok(())
-                },
-            )
-            .await
-            .unwrap();
+"#;
+        let base_url = spawn_cli_download_server(script).await;
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, move |d, on_change| {
+            Boat::for_test(d, None, None, None, base_url, on_change)
+        });
 
-        assert!(installed.load(Ordering::SeqCst));
+        let reply = daemon.sign_in_boat(Some(signin_client("first"))).await.unwrap();
+
         assert!(reply.sign_in.is_none());
         assert!(!daemon.state().setup_busy);
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::Managed);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn update_boat_cli_http_command_updates_and_emits_sse_state() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = test_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ext_bin = dir.join("ext-boat");
+        std::fs::write(&ext_bin, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'boat 1.0.100'; fi\n").unwrap();
+        std::fs::set_permissions(&ext_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let prod_script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'boat 1.0.111'; exit 0; fi\n[ \"$1\" = \"--json\" ] && shift\nif [ \"$1\" = \"self-update\" ]; then echo '{\"event\":\"up_to_date\"}'; exit 0; fi\n";
+        let base_url = spawn_cli_download_server(prod_script).await;
+
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, move |d, on_change| {
+            Boat::for_test(d, None, Some(ext_bin), None, base_url, on_change)
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(axum::serve(listener, router(daemon.clone())).into_future());
+
+        let mut rx = daemon.events_tx.subscribe();
+        let client = reqwest::Client::new();
+        let res = client
+            .post(format!("http://127.0.0.1:{port}/api/command/update_boat_cli"))
+            .bearer_auth(TOKEN)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["data"]["outcome"], "updated");
+        assert_eq!(body["data"]["version"], "1.0.111");
+        assert_eq!(body["data"]["previousVersion"], "1.0.100");
+
+        let mut saw_updating = false;
+        let mut saw_updated = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let StreamEvent::State(payload) = ev {
+                let parsed: Value = serde_json::from_str(&payload).unwrap();
+                assert_eq!(parsed["version"], env!("CARGO_PKG_VERSION"));
+                if parsed["boatCli"]["update"]["status"] == "updating" {
+                    saw_updating = true;
+                }
+                if parsed["boatCli"]["update"]["status"] == "updated"
+                    && parsed["boatCli"]["version"] == "1.0.111"
+                    && parsed["boatCli"]["management"] == "managed"
+                {
+                    saw_updated = true;
+                }
+            }
+        }
+        assert!(saw_updating, "expected SSE state with updating status");
+        assert!(saw_updated, "expected SSE state with updated status and managed CLI");
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_boat_cli_refuses_missing_override_and_invalid_override() {
+        let dir = test_dir();
+        let daemon = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, |d, on_change| {
+            Boat::for_test(d, None, None, None, "http://127.0.0.1:1".to_owned(), on_change)
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(axum::serve(listener, router(daemon)).into_future());
+
+        let res = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/api/command/update_boat_cli"))
+            .bearer_auth(TOKEN)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+        server.abort();
+
+        let daemon_override = Daemon::new_with_boat(TOKEN.to_owned(), dir.clone(), 0, |_, _| {
+            Boat::at(dir.join("override-boat"))
+        });
+        let listener2 = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port2 = listener2.local_addr().unwrap().port();
+        let server2 = tokio::spawn(axum::serve(listener2, router(daemon_override)).into_future());
+
+        let res2 = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port2}/api/command/update_boat_cli"))
+            .bearer_auth(TOKEN)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res2.status(), StatusCode::BAD_REQUEST);
+        server2.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_boat_setup_action_repairs_damaged_managed_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        let broken = cli.join("generations").join("bbbb").join("boat");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "#!/nonexistent-interpreter\n").unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(cli.join("state.json"), json!({
+            "activeId": "bbbb", "previousId": null, "enrolled": true,
+            "lastCheckedAtMs": null, "consecutiveFailures": 0,
+        }).to_string()).unwrap();
+
+        let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.2.3"; exit 0; fi
+case "$*" in
+  *"status"*) echo '{"account":{"signedIn":true,"identifier":"repaired@example.com","plan":"pro"}}' ;;
+  *"list"*) echo '{"sandboxes":[]}' ;;
+  *) echo '{}' ;;
+esac
+"#;
+        let base = spawn_cli_download_server(script).await;
+        let fake_t3 = dir.path().join("fake-t3");
+        let daemon = Daemon::new_with_boat_and_desktop(
+            TOKEN.to_owned(), dir.path().to_owned(), 0,
+            move |d, on_change| Boat::for_test(d, None, None, None, base, on_change),
+            move || Some(t3desktop::T3Desktop::at(fake_t3.clone())),
+        );
+        daemon.setup_action("installBoat", None).await.unwrap();
+        assert_eq!(daemon.state().setup, Setup::Ready);
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::Managed);
+        assert_eq!(daemon.state().boat_cli.version.as_deref(), Some("1.2.3"));
+        assert!(!broken.parent().unwrap().exists());
+        daemon.request_shutdown();
+        daemon.shutdown_app();
     }
 }

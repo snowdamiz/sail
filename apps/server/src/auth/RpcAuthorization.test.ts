@@ -537,6 +537,7 @@ it.effect("reads Boats with read scope and gates Boat commands by what they chan
       "add_mcp",
       "manage_boat_sign_in",
       "sign_out_boat",
+      "update_boat_cli",
     ] as const) {
       expect(
         yield* operator[WS_METHODS.boatsInvoke]({ command, args: {} }).pipe(Effect.flip),
@@ -546,12 +547,14 @@ it.effect("reads Boats with read scope and gates Boat commands by what they chan
     const maintainer = yield* clientWith(AuthEnvironmentMaintainScope);
     yield* maintainer[WS_METHODS.boatsInvoke]({ command: "setup_action", args: {} });
     yield* maintainer[WS_METHODS.boatsInvoke]({ command: "add_mcp", args: {} });
+    yield* maintainer[WS_METHODS.boatsInvoke]({ command: "update_boat_cli", args: {} });
     expect(ran).toEqual([
       "get_state",
       "create_machine",
       "manage_agent_sign_in",
       "setup_action",
       "add_mcp",
+      "update_boat_cli",
     ]);
   }).pipe(Effect.scoped),
 );

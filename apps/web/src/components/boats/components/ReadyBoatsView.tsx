@@ -130,6 +130,7 @@ export function ReadyBoatsView({
           onSave={session.saveSettings}
           onAddMcp={session.addMcp}
           onSignOut={session.signOut}
+          onUpdateBoatCli={session.updateBoatCli}
         />
       ) : state.machines.length === 0 ? (
         <SettingsGroup divided={false}>

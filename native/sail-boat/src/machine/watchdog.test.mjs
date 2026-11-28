@@ -5,11 +5,18 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeStream from "node:stream";
 import { expect, test, vi } from "vite-plus/test";
 
-const { homedir, createServer } = vi.hoisted(() => ({
+const { homedir, createServer, spawn } = vi.hoisted(() => ({
   homedir: vi.fn(),
   createServer: vi.fn(() => ({ listen() {} })),
+  spawn: vi.fn(() => ({
+    once(event, cb) {
+      if (event === "close") queueMicrotask(() => cb(0));
+    },
+    kill() {},
+  })),
 }));
 
+vi.mock("node:child_process", async (importOriginal) => ({ ...(await importOriginal()), spawn }));
 vi.mock("node:os", async (importOriginal) => ({ ...(await importOriginal()), homedir }));
 vi.mock("node:http", () => ({ createServer }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -36,6 +43,7 @@ async function fixture(onTestFinished, threads = []) {
   vi.useFakeTimers();
   homedir.mockReturnValue(home);
   createServer.mockClear();
+  spawn.mockClear();
   vi.stubGlobal("fetch", async () => Response.json({ threads }));
 
   const configDir = NodePath.join(home, ".sail-boat");
@@ -155,4 +163,20 @@ test("Sleep now allows a lone held approval and blocks independent work beside i
     status: 409,
     payload: { error: "an agent is working", waitingThreads: 1, workingThreads: 1 },
   });
+});
+
+test("watchdog passes BOAT_NO_UPDATE=1 when stopping the sandbox", async ({ onTestFinished }) => {
+  const { request } = await fixture(onTestFinished);
+  expect(await request("POST", "/drain")).toMatchObject({
+    status: 200,
+    payload: { phase: "draining" },
+  });
+  await vi.advanceTimersByTimeAsync(50_000);
+  expect(spawn).toHaveBeenCalledWith(
+    "bash",
+    ["-lc", 'BOAT_NO_UPDATE=1 exec boat "$@" --json', "boat", "stop", "fixture"],
+    expect.objectContaining({
+      env: expect.objectContaining({ BOAT_NO_UPDATE: "1" }),
+    }),
+  );
 });

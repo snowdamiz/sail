@@ -70,6 +70,31 @@ export interface Size {
 
 export type McpClient = "claudeCode" | "codex";
 
+export type BoatCliManagement = "missing" | "invalidOverride" | "override" | "external" | "managed";
+
+export type BoatCliUpdateState =
+  | { readonly status: "idle" }
+  | { readonly status: "updating" }
+  | { readonly status: "upToDate" }
+  | { readonly status: "updated"; readonly previousVersion: string | null }
+  | { readonly status: "failed"; readonly message: string };
+
+export interface BoatCliStatus {
+  readonly version: string | null;
+  readonly management: BoatCliManagement;
+  readonly update: BoatCliUpdateState;
+  readonly lastCheckedAt: number | null;
+  readonly autoUpdate?: boolean;
+}
+
+export type BoatCliUpdateResult =
+  | { readonly outcome: "upToDate"; readonly version: string | null }
+  | {
+      readonly outcome: "updated";
+      readonly version: string | null;
+      readonly previousVersion: string | null;
+    };
+
 export interface UiState {
   setup: Setup;
   setupBusy: boolean;
@@ -81,6 +106,7 @@ export interface UiState {
   sizes: Size[];
   /** null = that CLI isn't installed */
   mcp: Record<McpClient, boolean | null>;
+  boatCli?: BoatCliStatus;
 }
 
 export interface MachineDetails {
@@ -123,6 +149,7 @@ export type Commands = Covering<
     manage_boat_sign_in: [BoatSignInAction, BoatSignInPhase];
     manage_agent_sign_in: [BoatSignInAction, BoatSignInPhase];
     sign_out_boat: [undefined, void];
+    update_boat_cli: [undefined, BoatCliUpdateResult];
   }
 >;
 

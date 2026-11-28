@@ -10,7 +10,7 @@ import { Button } from "../../ui/button";
 import { Spinner } from "../../ui/spinner";
 import { Switch } from "../../ui/switch";
 import { useBoatAccess } from "../access";
-import type { McpClient, Settings, UiState } from "../types";
+import type { BoatCliStatus, McpClient, Settings, UiState } from "../types";
 import { AgentName, AgentNames } from "./AgentLogos";
 
 const CLIENTS: ReadonlyArray<{ readonly id: McpClient; readonly name: string }> = [
@@ -18,16 +18,131 @@ const CLIENTS: ReadonlyArray<{ readonly id: McpClient; readonly name: string }> 
   { id: "codex", name: "Codex" },
 ];
 
+function boatCliStatusText(boatCli: BoatCliStatus, gt: ReturnType<typeof useGT>): string {
+  switch (boatCli.management) {
+    case "override":
+      return gt("Managed via SAIL_BOAT_BIN. Automatic updates are off.");
+    case "invalidOverride":
+      return gt("SAIL_BOAT_BIN does not point to an executable Boat CLI.");
+    case "missing":
+      return gt("Not installed yet. Sign in to Boat to install it.");
+    case "external":
+    case "managed":
+      switch (boatCli.update.status) {
+        case "updating":
+          return gt("Checking for updates…");
+        case "failed":
+          return boatCli.update.message;
+        case "updated":
+          if (boatCli.autoUpdate === false) {
+            if (boatCli.update.previousVersion && boatCli.version) {
+              return gt("Updated from {previous} to {version}. Automatic updates are off.", {
+                previous: boatCli.update.previousVersion,
+                version: boatCli.version,
+              });
+            }
+            return boatCli.version
+              ? gt("Updated to {version}. Automatic updates are off.", {
+                  version: boatCli.version,
+                })
+              : gt("Updated to the latest release. Automatic updates are off.");
+          }
+          if (boatCli.update.previousVersion && boatCli.version) {
+            return gt("Updated from {previous} to {version}. Checks run hourly.", {
+              previous: boatCli.update.previousVersion,
+              version: boatCli.version,
+            });
+          }
+          return boatCli.version
+            ? gt("Updated to {version}. Checks run hourly.", {
+                version: boatCli.version,
+              })
+            : gt("Updated to the latest release. Checks run hourly.");
+        case "upToDate":
+          return boatCli.autoUpdate === false
+            ? gt("Up to date. Automatic updates are off.")
+            : gt("Up to date. Checks run hourly.");
+        case "idle":
+          if (boatCli.autoUpdate === false) return gt("Automatic updates are off.");
+          return boatCli.management === "external"
+            ? gt("Using an existing installation. Sail will manage updates automatically.")
+            : gt("Managed by Sail. Checks run hourly.");
+      }
+  }
+}
+
+function BoatCliSettingsRow({
+  boatCli,
+  onUpdate,
+}: {
+  readonly boatCli: BoatCliStatus;
+  readonly onUpdate: () => Promise<void>;
+}) {
+  const gt = useGT();
+  const access = useBoatAccess();
+  const [updating, setUpdating] = useState(false);
+  const canUpdate = boatCli.management === "managed" || boatCli.management === "external";
+  const isUpdating = updating || boatCli.update.status === "updating";
+  const isFailed = canUpdate && boatCli.update.status === "failed";
+
+  return (
+    <div className={cn(ITEM_ROW_CLASSNAME, "flex items-center justify-between gap-6")}>
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-medium text-foreground">{gt("Boat CLI")}</h3>
+          {boatCli.version ? (
+            <Badge size="sm" variant="secondary">
+              {boatCli.version}
+            </Badge>
+          ) : null}
+        </div>
+        <p
+          className={cn(
+            "text-xs leading-normal",
+            isFailed ? "text-destructive" : "text-muted-foreground",
+          )}
+        >
+          {boatCliStatusText(boatCli, gt)}
+        </p>
+      </div>
+      {canUpdate ? (
+        <Button
+          size="xs"
+          variant="outline"
+          className="shrink-0"
+          disabled={isUpdating || !access.can("update_boat_cli")}
+          aria-busy={isUpdating}
+          onClick={() => {
+            setUpdating(true);
+            void onUpdate().finally(() => setUpdating(false));
+          }}
+        >
+          {isUpdating ? (
+            <>
+              <Spinner aria-hidden="true" />
+              {gt("Updating…")}
+            </>
+          ) : (
+            gt("Update now")
+          )}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 export function SettingsView({
   state,
   onSave,
   onAddMcp,
   onSignOut,
+  onUpdateBoatCli,
 }: {
   readonly state: UiState;
   readonly onSave: (settings: Settings) => Promise<void>;
   readonly onAddMcp: (client: McpClient) => Promise<void>;
   readonly onSignOut: () => Promise<void>;
+  readonly onUpdateBoatCli: () => Promise<void>;
 }) {
   const access = useBoatAccess();
   const gt = useGT();
@@ -88,6 +203,9 @@ export function SettingsView({
               onCheckedChange={(checked) => save({ startAtLogin: checked })}
             />
           </div>
+          {state.boatCli && (
+            <BoatCliSettingsRow boatCli={state.boatCli} onUpdate={onUpdateBoatCli} />
+          )}
         </SettingsGroup>
       </section>
 

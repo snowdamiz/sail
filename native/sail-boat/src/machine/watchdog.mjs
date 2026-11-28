@@ -456,8 +456,11 @@ function boat(args, timeout, fd) {
   return new Promise((resolve, reject) => {
     const child = NodeChildProcess.spawn(
       "bash",
-      ["-lc", 'exec boat "$@" --json', "boat", ...args],
-      { stdio: ["ignore", "ignore", "ignore", ...(fd === undefined ? [] : [fd])] },
+      ["-lc", 'BOAT_NO_UPDATE=1 exec boat "$@" --json', "boat", ...args],
+      {
+        env: { ...process.env, BOAT_NO_UPDATE: "1" },
+        stdio: ["ignore", "ignore", "ignore", ...(fd === undefined ? [] : [fd])],
+      },
     );
     const deadline = setTimeout(() => child.kill("SIGKILL"), timeout);
     child.once("error", reject);

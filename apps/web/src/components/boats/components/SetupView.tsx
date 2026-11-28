@@ -84,6 +84,7 @@ export function SetupBody({
       <SetupView
         setup={state.setup}
         busy={state.setupBusy}
+        invalidOverride={state.boatCli?.management === "invalidOverride"}
         signIn={
           signIn === null ? null : (
             <SignInPanel
@@ -104,12 +105,14 @@ export function SetupBody({
 function SetupView({
   setup,
   busy,
+  invalidOverride,
   signIn,
   requesting,
   onAction,
 }: {
   readonly setup: Setup;
   readonly busy: boolean;
+  readonly invalidOverride: boolean;
   readonly signIn: ReactNode;
   readonly requesting: boolean;
   readonly onAction: (action: SetupAction) => void;
@@ -144,6 +147,14 @@ function SetupView({
         </p>
       </div>
 
+      {invalidOverride && (
+        <Alert variant="warning">
+          <AlertTriangleIcon aria-hidden="true" />
+          <AlertDescription>
+            {gt("SAIL_BOAT_BIN does not point to an executable Boat CLI.")}
+          </AlertDescription>
+        </Alert>
+      )}
       <SettingsGroup divided={false}>
         {setup === "installT3" ? (
           <div className="px-4 py-4 sm:px-5">
