@@ -43,6 +43,7 @@ import type {
   ConnectionAttemptError,
   ConnectionCatalogEntry,
   EnvironmentConnectionLease,
+  EnvironmentRegistry,
   RouteCheck,
 } from "@t3tools/client-runtime/connection";
 import type { WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
@@ -54,7 +55,9 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import type * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
+import { AtomRegistry, type Atom } from "effect/reactivity";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { RpcSchema } from "effect/rpc";
 
 export const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
@@ -751,6 +754,25 @@ export function dispatchedCommands(): ReadonlyArray<OrchestrationV2Command> {
 type ThreadEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>["event"];
 
 /** Answers one RPC method with `handler` until disposed. */
+export function emitServerConfigOverrides(
+  overrides: Partial<
+    Pick<ServerConfig, "hasConfiguredBoats" | "sessionTransfer" | "portableProviderAuthSync">
+  >,
+): void {
+  baseServerConfig = {
+    ...baseServerConfig,
+    ...overrides,
+  };
+  const nextConfig = serverConfig();
+  for (const queue of serverConfigSubscribers) {
+    Queue.offerUnsafe(queue, {
+      version: 1 as const,
+      type: "snapshot" as const,
+      config: nextConfig,
+    });
+  }
+}
+
 export function answerRpc(method: string, handler: (input: never) => unknown): Disposable {
   const previous = handlers[method];
   handlers[method] = handler;
@@ -802,4 +824,59 @@ export { userItem };
 export async function emitVcsStatus(event: VcsStatusStreamEvent): Promise<void> {
   if (vcsStatusSubscriber === null) throw new Error("No VCS status subscription");
   await Effect.runPromise(Queue.offer(vcsStatusSubscriber, event));
+}
+
+/** Registers a fake catalog entry into EnvironmentRegistry for delayed-pairing browser tests. */
+export async function registerFakeCatalogEnvironment<R, E>(input: {
+  readonly atomRegistry: AtomRegistry.AtomRegistry;
+  readonly runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, E>;
+  readonly environmentId: EnvironmentId;
+  readonly enabled?: boolean;
+}): Promise<() => Promise<void>> {
+  const { EnvironmentRegistry } = await import("@t3tools/client-runtime/connection");
+  await Effect.runPromise(
+    AtomRegistry.getResult(input.atomRegistry, input.runtime).pipe(
+      Effect.flatMap((context) =>
+        Effect.provide(
+          EnvironmentRegistry.EnvironmentRegistry.pipe(
+            Effect.flatMap((registry) =>
+              SubscriptionRef.update(registry.entries, (entries) => {
+                const existing = entries.get(ENVIRONMENT_ID);
+                if (!existing) {
+                  throw new Error("Expected primary environment in catalog");
+                }
+                const next = new Map(entries);
+                next.set(input.environmentId, {
+                  ...existing,
+                  enabled: input.enabled ?? true,
+                });
+                return next;
+              }),
+            ),
+          ),
+          context,
+        ),
+      ),
+    ),
+  );
+  return async () => {
+    await Effect.runPromise(
+      AtomRegistry.getResult(input.atomRegistry, input.runtime).pipe(
+        Effect.flatMap((context) =>
+          Effect.provide(
+            EnvironmentRegistry.EnvironmentRegistry.pipe(
+              Effect.flatMap((registry) =>
+                SubscriptionRef.update(registry.entries, (entries) => {
+                  const next = new Map(entries);
+                  next.delete(input.environmentId);
+                  return next;
+                }),
+              ),
+            ),
+            context,
+          ),
+        ),
+      ),
+    );
+  };
 }

@@ -46,8 +46,12 @@ function recordEffect(action: string) {
 }
 
 vi.mock("../components/CustomSnoozeDialog", () => ({ requestCustomSnooze: vi.fn() }));
+vi.mock("../contextMenuFallback", () => ({
+  updateContextMenuFallback: vi.fn(() => false),
+}));
 vi.mock("../lib/sessionTransferMenu", () => ({
   resolveSessionTransferMenuContext: () => state.sessionTransferContext,
+  useSessionTransferBoatsVersion: () => 0,
   isSessionTransferMenuAction: (action: string) =>
     action === "move-to-local" || action.startsWith("move-to-boat:"),
   dispatchSessionTransferMenuAction: (input: {
@@ -59,7 +63,9 @@ vi.mock("../lib/sessionTransferMenu", () => ({
 }));
 vi.mock("react", () => ({
   useCallback: (callback: unknown) => callback,
+  useEffect: () => {},
   useMemo: (factory: () => unknown) => factory(),
+  useRef: <T>(initial: T) => ({ current: initial }),
 }));
 vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),

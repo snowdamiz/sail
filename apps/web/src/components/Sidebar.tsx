@@ -181,10 +181,12 @@ import {
   isThreadTriageAction,
   threadActionRequiresOperate,
 } from "./threadActionMenu.logic";
+import { updateContextMenuFallback } from "../contextMenuFallback";
 import {
   dispatchSessionTransferMenuAction,
   isSessionTransferMenuAction,
   resolveSessionTransferMenuContext,
+  subscribeSessionTransferBoatsCache,
 } from "../lib/sessionTransferMenu";
 import {
   applySidebarThreadDrop,
@@ -2721,51 +2723,58 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
-        const sessionTransferContext = resolveSessionTransferMenuContext(threadRef);
+        const baseMenuState = {
+          canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+          canTriage: threadTriagePermitted(threadRef.environmentId),
+          branch: thread.branch ?? null,
+          // An archived project is not a filter choice.
+          projectFilter:
+            threadProjectGroup && !threadProjectGroup.archived
+              ? {
+                  label: threadProjectGroup.displayName,
+                  isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
+                }
+              : null,
+          isPinned,
+          isSettled,
+          autoSettleEnabled: thread.autoSettleDisabledAt == null,
+          isSnoozed,
+          canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+          isRegeneratingTitle,
+          isRunning: !threadRuntimeCanArchive(thread.runtime),
+          hasCompletedRun: thread.latestRun?.completedAt != null,
+          canShareWithGuest: appAtomRegistry.get(canShareWithGuestAtom(threadRef.environmentId)),
+          canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+          canRename: !fromSearch,
+          supports: {
+            settlement: configLoaded,
+            autoSettleOptOut: supportsAutoSettleOptOut,
+            snooze: configLoaded,
+            pinning: configLoaded,
+            titleRegeneration: configLoaded,
+          },
+          snoozePresets,
+        } as const;
+        let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
+          revalidate: true,
+        });
+        let lastTransferStateJson = JSON.stringify(sessionTransferContext?.menuState ?? null);
+        const buildMenuItems = () =>
+          buildThreadActionMenuItems({
+            ...baseMenuState,
+            sessionTransfer: sessionTransferContext?.menuState ?? null,
+          });
+        const unsubscribeBoats = subscribeSessionTransferBoatsCache(() => {
+          const nextContext = resolveSessionTransferMenuContext(threadRef, { revalidate: false });
+          const nextJson = JSON.stringify(nextContext?.menuState ?? null);
+          if (nextJson === lastTransferStateJson) return;
+          lastTransferStateJson = nextJson;
+          sessionTransferContext = nextContext;
+          updateContextMenuFallback(buildMenuItems());
+        });
         const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            buildThreadActionMenuItems({
-              canOperate: readEnvironmentScope(
-                threadRef.environmentId,
-                AuthOrchestrationOperateScope,
-              ),
-              canTriage: threadTriagePermitted(threadRef.environmentId),
-              branch: thread.branch ?? null,
-              // An archived project is not a filter choice.
-              projectFilter:
-                threadProjectGroup && !threadProjectGroup.archived
-                  ? {
-                      label: threadProjectGroup.displayName,
-                      isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
-                    }
-                  : null,
-              isPinned,
-              isSettled,
-              autoSettleEnabled: thread.autoSettleDisabledAt == null,
-              isSnoozed,
-              canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isRegeneratingTitle,
-              isRunning: !threadRuntimeCanArchive(thread.runtime),
-              hasCompletedRun: thread.latestRun?.completedAt != null,
-              canShareWithGuest: appAtomRegistry.get(
-                canShareWithGuestAtom(threadRef.environmentId),
-              ),
-              canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-              canRename: !fromSearch,
-              supports: {
-                settlement: configLoaded,
-                autoSettleOptOut: supportsAutoSettleOptOut,
-                snooze: configLoaded,
-                pinning: configLoaded,
-                titleRegeneration: configLoaded,
-              },
-              snoozePresets,
-              sessionTransfer: sessionTransferContext?.menuState ?? null,
-            }),
-            position,
-            source,
-          ),
-        );
+          api.contextMenu.show(buildMenuItems(), position, source),
+        ).finally(unsubscribeBoats);
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (
           threadActionRequiresOperate(clicked.value) &&

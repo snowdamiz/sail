@@ -258,6 +258,7 @@ function isNodeWithinMenuStack(target: EventTarget | null, menuStack: readonly H
 }
 
 let activeContextMenuDismiss: ((restoreFocus?: boolean) => void) | null = null;
+let activeContextMenuUpdate: ((items: readonly ContextMenuItem<string>[]) => void) | null = null;
 
 export function isContextMenuOpen(): boolean {
   return activeContextMenuDismiss !== null;
@@ -266,6 +267,15 @@ export function isContextMenuOpen(): boolean {
 export function dismissContextMenu(restoreFocus = true): void {
   activeContextMenuDismiss?.(restoreFocus);
   activeContextMenuDismiss = null;
+  activeContextMenuUpdate = null;
+}
+
+export function updateContextMenuFallback<T extends string>(
+  items: readonly ContextMenuItem<T>[],
+): boolean {
+  if (activeContextMenuUpdate === null) return false;
+  activeContextMenuUpdate(items);
+  return true;
 }
 
 export function showContextMenuFallback<T extends string>(
@@ -283,6 +293,7 @@ export function showContextMenuFallback<T extends string>(
     const menuStack: HTMLDivElement[] = [];
     const submenuTriggerStack: Array<HTMLButtonElement | undefined> = [];
     let isDisposed = false;
+    let isUpdating = false;
     let canDismissFromPointer = false;
 
     const dismiss = (restoreFocus = true) => cleanup(null, restoreFocus);
@@ -294,6 +305,9 @@ export function showContextMenuFallback<T extends string>(
       isDisposed = true;
       if (activeContextMenuDismiss === dismiss) {
         activeContextMenuDismiss = null;
+      }
+      if (activeContextMenuUpdate === update) {
+        activeContextMenuUpdate = null;
       }
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("pointerdown", onPointerDown, true);
@@ -380,6 +394,7 @@ export function showContextMenuFallback<T extends string>(
     };
 
     const onFocusIn = (event: FocusEvent) => {
+      if (isUpdating) return;
       if (!isNodeWithinMenuStack(event.target, menuStack)) cleanup(null, false);
     };
     const onWindowBlur = () => cleanup(null, false);
@@ -459,6 +474,7 @@ export function showContextMenuFallback<T extends string>(
 
         const button = document.createElement("button");
         button.type = "button";
+        button.dataset.contextMenuItemId = item.id;
         const isDisabled = item.disabled === true;
         button.disabled = isDisabled;
         button.tabIndex = -1;
@@ -600,6 +616,9 @@ export function showContextMenuFallback<T extends string>(
               event.preventDefault();
               openSubmenu(true);
             });
+            button.addEventListener("t3:reopen-submenu", () => {
+              openSubmenu(false);
+            });
           } else {
             button.addEventListener("mouseenter", () => {
               closeMenusFromLevel(level + 1);
@@ -646,11 +665,62 @@ export function showContextMenuFallback<T extends string>(
       });
     };
 
+    const update = (nextItems: readonly ContextMenuItem<string>[]) => {
+      if (isDisposed) return;
+      const hadFocus = isNodeWithinMenuStack(document.activeElement, menuStack);
+      const activeButtonItemId =
+        document.activeElement instanceof HTMLButtonElement
+          ? (document.activeElement.dataset.contextMenuItemId ?? null)
+          : null;
+      const openSubmenuIds = submenuTriggerStack
+        .slice(1)
+        .map((trigger) => trigger?.dataset.contextMenuItemId ?? null);
+
+      isUpdating = true;
+      try {
+        openMenu(nextItems as readonly ContextMenuItem<T>[], position?.x ?? 0, position?.y ?? 0, 0);
+        for (let level = 0; level < openSubmenuIds.length; level += 1) {
+          const triggerId = openSubmenuIds[level];
+          if (!triggerId) break;
+          const levelMenu = menuStack[level];
+          const triggerButton = levelMenu
+            ? [...levelMenu.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")].find(
+                (button) =>
+                  button.dataset.contextMenuItemId === triggerId &&
+                  button.getAttribute("aria-haspopup") === "menu",
+              )
+            : undefined;
+          if (!triggerButton) break;
+          triggerButton.dispatchEvent(new Event("t3:reopen-submenu"));
+        }
+        if (hadFocus) {
+          let restoredTarget: HTMLElement | null = null;
+          if (activeButtonItemId !== null) {
+            for (let level = menuStack.length - 1; level >= 0; level -= 1) {
+              const found = [
+                ...(menuStack[level]?.querySelectorAll<HTMLButtonElement>(
+                  "button:not(:disabled)",
+                ) ?? []),
+              ].find((button) => button.dataset.contextMenuItemId === activeButtonItemId);
+              if (found) {
+                restoredTarget = found;
+                break;
+              }
+            }
+          }
+          (restoredTarget ?? menuStack[0])?.focus({ preventScroll: true });
+        }
+      } finally {
+        isUpdating = false;
+      }
+    };
+
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("contextmenu", onContextMenu, true);
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
     activeContextMenuDismiss = dismiss;
+    activeContextMenuUpdate = update;
     // A keyboard-opened menu starts on its first action, a pointer-opened one on the menu itself.
     // Without a source, guess from :focus-visible, which screen reader browse mode does not set.
     // Text fields always match :focus-visible, so they say nothing about how the menu opened.

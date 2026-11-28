@@ -48,7 +48,7 @@ const state = vi.hoisted(() => ({
   invokedOn: [] as EnvironmentId[],
   retryNow: vi.fn(),
   openExternal: vi.fn(async (_url: string) => undefined),
-  pairFromLink: vi.fn(async (_url: string) => undefined),
+  pairFromLink: vi.fn(async (_url: string) => "paired" as const),
 }));
 
 vi.mock(import("../../state/boats"), async (original) => ({

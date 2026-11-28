@@ -14,6 +14,7 @@ import {
   type SessionTransferTarget,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
+import { useSyncExternalStore } from "react";
 
 import type { MachineState, MachineView, UiState } from "../components/boats/types";
 import {
@@ -50,11 +51,40 @@ interface BoatsMachinesCacheEntry {
 }
 
 const boatsMachinesCache = new Map<EnvironmentId, BoatsMachinesCacheEntry>();
+const boatsMachinesListeners = new Set<() => void>();
 let boatsMachinesCacheGeneration = 0;
+let boatsMachinesCacheVersion = 0;
+
+function notifyBoatsMachinesListeners(): void {
+  boatsMachinesCacheVersion += 1;
+  for (const listener of boatsMachinesListeners) {
+    listener();
+  }
+}
+
+export function subscribeSessionTransferBoatsCache(listener: () => void): () => void {
+  boatsMachinesListeners.add(listener);
+  return () => {
+    boatsMachinesListeners.delete(listener);
+  };
+}
+
+function getSessionTransferBoatsCacheVersion(): number {
+  return boatsMachinesCacheVersion;
+}
+
+export function useSessionTransferBoatsVersion(): number {
+  return useSyncExternalStore(
+    subscribeSessionTransferBoatsCache,
+    getSessionTransferBoatsCacheVersion,
+    getSessionTransferBoatsCacheVersion,
+  );
+}
 
 export function clearSessionTransferBoatsCache(): void {
   boatsMachinesCacheGeneration += 1;
   boatsMachinesCache.clear();
+  notifyBoatsMachinesListeners();
 }
 
 const VALID_MACHINE_STATES: ReadonlySet<string> = new Set<MachineState>([
@@ -92,12 +122,32 @@ function extractMachinesFromUiState(data: unknown): ReadonlyArray<MachineView> {
   return Array.isArray(machines) ? machines : [];
 }
 
-function ensureBoatsStateWarm(coordinatorId: EnvironmentId): void {
+function areMachineListsEquivalent(
+  left: ReadonlyArray<MachineView>,
+  right: ReadonlyArray<MachineView>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.state !== b.state ||
+      a.environmentId !== b.environmentId
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function ensureBoatsStateWarm(coordinatorId: EnvironmentId, forceRefresh: boolean): void {
   let entry = boatsMachinesCache.get(coordinatorId);
-  if (entry?.machines !== null && entry !== undefined) {
+  if (entry?.inFlight !== null && entry !== undefined) {
     return;
   }
-  if (entry?.inFlight !== null && entry !== undefined) {
+  if (!forceRefresh && entry?.machines !== null && entry !== undefined) {
     return;
   }
 
@@ -119,13 +169,26 @@ function ensureBoatsStateWarm(coordinatorId: EnvironmentId): void {
       if (boatsMachinesCache.get(coordinatorId) !== currentEntry) return;
       currentEntry.inFlight = null;
       if (stateResult._tag === "Success") {
-        currentEntry.machines = extractMachinesFromUiState(stateResult.value.data);
+        const previousMachines = currentEntry.machines;
+        const nextMachines = extractMachinesFromUiState(stateResult.value.data);
+        currentEntry.machines = nextMachines;
+        if (
+          previousMachines === null ||
+          !areMachineListsEquivalent(previousMachines, nextMachines)
+        ) {
+          notifyBoatsMachinesListeners();
+        }
+      } else if (currentEntry.machines === null) {
+        notifyBoatsMachinesListeners();
       }
     })
     .catch(() => {
       if (boatsMachinesCacheGeneration !== capturedGeneration) return;
       if (boatsMachinesCache.get(coordinatorId) !== currentEntry) return;
       currentEntry.inFlight = null;
+      if (currentEntry.machines === null) {
+        notifyBoatsMachinesListeners();
+      }
     });
 
   currentEntry.inFlight = request;
@@ -151,8 +214,11 @@ function buildBoatTargetsFromMachines(
 }
 
 // Synchronous cache read so opening a thread menu never blocks on sail-boatd.
+// Pass `{ revalidate: true }` on menu open to trigger a deduplicated background `get_state`
+// refresh (stale-while-revalidate) while still returning cached/loading state immediately.
 export function resolveSessionTransferMenuContext(
   threadRef: ScopedThreadRef,
+  options?: { readonly revalidate?: boolean },
 ): ResolvedSessionTransferMenuContext | null {
   const coordinatorId = readSessionTransferCoordinatorId();
   if (coordinatorId === null) return null;
@@ -199,7 +265,12 @@ export function resolveSessionTransferMenuContext(
     return null;
   }
 
+  const shouldRevalidate = options?.revalidate === true;
+
   if (cachedMachines !== null) {
+    if (shouldRevalidate) {
+      ensureBoatsStateWarm(coordinatorId, true);
+    }
     const boatTargets = buildBoatTargetsFromMachines(cachedMachines, threadRef.environmentId);
     if (boatTargets.length === 0) {
       return null;
@@ -215,7 +286,14 @@ export function resolveSessionTransferMenuContext(
     };
   }
 
-  ensureBoatsStateWarm(coordinatorId);
+  if (shouldRevalidate) {
+    ensureBoatsStateWarm(coordinatorId, false);
+  }
+
+  if (boatsMachinesCache.get(coordinatorId)?.inFlight == null) {
+    return null;
+  }
+
   return {
     coordinatorId,
     menuState: {

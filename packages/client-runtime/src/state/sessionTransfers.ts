@@ -15,9 +15,12 @@ import { scopedThreadKey } from "../environment/index.ts";
 import { sessionTransfer as sessionTransferRpc } from "../rpc/client.ts";
 import { createEnvironmentRpcCommand, createEnvironmentSubscriptionAtomFamily } from "./runtime.ts";
 
+export type SessionTransferRecordOrigin = "snapshot" | "live";
+
 export interface SessionTransfersState {
   readonly transfers: ReadonlyArray<SessionTransferRecord>;
   readonly byId: ReadonlyMap<SessionTransferId, SessionTransferRecord>;
+  readonly originById: ReadonlyMap<SessionTransferId, SessionTransferRecordOrigin>;
   readonly activeByThreadKey: ReadonlyMap<string, SessionTransferRecord>;
   readonly receivedSnapshot: boolean;
 }
@@ -25,6 +28,7 @@ export interface SessionTransfersState {
 export const EMPTY_SESSION_TRANSFERS_STATE: SessionTransfersState = {
   transfers: [],
   byId: new Map(),
+  originById: new Map(),
   activeByThreadKey: new Map(),
   receivedSnapshot: false,
 };
@@ -48,8 +52,8 @@ const PHASE_RANK: Record<SessionTransferPhase, number> = {
 function compareIsoTimestamps(left: string, right: string): number {
   const leftMs = Date.parse(left);
   const rightMs = Date.parse(right);
-  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
-    return leftMs - rightMs;
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs)) {
+    return Math.sign(leftMs - rightMs);
   }
   return left.localeCompare(right);
 }
@@ -68,9 +72,18 @@ function shouldIgnoreTransferUpdate(
     return true;
   }
   if (timeComparison === 0) {
+    // Allow valid retries of failed or cancelled transfers that re-enter `queued` within the same millisecond.
+    if (
+      (existing.phase === "failed" || existing.phase === "cancelled") &&
+      incoming.phase === "queued"
+    ) {
+      return false;
+    }
+    // Block oscillation between different terminal phases (e.g. failed <-> cancelled) at the same timestamp.
     if (
       isTerminalSessionTransferPhase(existing.phase) &&
-      !isTerminalSessionTransferPhase(incoming.phase)
+      isTerminalSessionTransferPhase(incoming.phase) &&
+      incoming.phase !== existing.phase
     ) {
       return true;
     }
@@ -85,6 +98,7 @@ function shouldIgnoreTransferUpdate(
 function buildState(
   transfers: ReadonlyArray<SessionTransferRecord>,
   receivedSnapshot: boolean,
+  originById: ReadonlyMap<SessionTransferId, SessionTransferRecordOrigin>,
 ): SessionTransfersState {
   const byId = new Map<SessionTransferId, SessionTransferRecord>();
   const activeByThreadKey = new Map<string, SessionTransferRecord>();
@@ -114,6 +128,7 @@ function buildState(
   return {
     transfers,
     byId,
+    originById,
     activeByThreadKey,
     receivedSnapshot,
   };
@@ -127,7 +142,11 @@ export function applySessionTransferEvent(
     const sorted = [...event.transfers].sort((left, right) =>
       compareIsoTimestamps(right.updatedAt, left.updatedAt),
     );
-    return buildState(sorted, true);
+    const originById = new Map<SessionTransferId, SessionTransferRecordOrigin>();
+    for (const transfer of sorted) {
+      originById.set(transfer.transferId, "snapshot");
+    }
+    return buildState(sorted, true, originById);
   }
 
   const next = event.transfer;
@@ -145,7 +164,9 @@ export function applySessionTransferEvent(
           ...state.transfers.slice(0, existingIndex),
           ...state.transfers.slice(existingIndex + 1),
         ];
-  return buildState(transfers, state.receivedSnapshot);
+  const originById = new Map(state.originById);
+  originById.set(next.transferId, "live");
+  return buildState(transfers, state.receivedSnapshot, originById);
 }
 
 export const foldSessionTransferEvents = <E, R>(

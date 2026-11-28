@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { ConnectionCatalogEntry } from "@t3tools/client-runtime/connection";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -9,6 +10,7 @@ import {
 import {
   isTerminalSessionTransferPhase,
   type EnvironmentId,
+  type ScopedThreadRef,
   type SessionTransferId,
   type SessionTransferPhase,
   type SessionTransferRecord,
@@ -31,10 +33,23 @@ import {
   useSessionTransfers,
 } from "../state/sessionTransfers";
 import { useAtomCommand } from "../state/use-atom-command";
-import { buildThreadRouteParams } from "../threadRoutes";
+import { buildThreadRouteParams, isThreadRoutePathname } from "../threadRoutes";
 import { classifyBoatLink } from "./boats/reply";
 import { usePairFromLink } from "./desktop/DesktopWebLinkCoordinator";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+
+const DEFAULT_ENVIRONMENT_CATALOG_WAIT_TIMEOUT_MS = 8_000;
+let environmentCatalogWaitTimeoutMs = DEFAULT_ENVIRONMENT_CATALOG_WAIT_TIMEOUT_MS;
+
+export function __setSessionTransferCatalogWaitTimeoutForTests(timeoutMs: number): Disposable {
+  const previous = environmentCatalogWaitTimeoutMs;
+  environmentCatalogWaitTimeoutMs = timeoutMs;
+  return {
+    [Symbol.dispose]() {
+      environmentCatalogWaitTimeoutMs = previous;
+    },
+  };
+}
 
 interface TrackedTransferToast {
   readonly toastId: ReturnType<typeof toastManager.add>;
@@ -97,6 +112,40 @@ function transferRenderKey(transfer: SessionTransferRecord): string {
   return `${transfer.phase}:${transfer.phaseDetail ?? ""}:${transfer.errorMessage ?? ""}:${transfer.destinationEnvironmentId ?? ""}:${transfer.destinationThreadId ?? ""}`;
 }
 
+function waitForEnvironmentCatalogEntry(
+  environmentId: EnvironmentId,
+  timeoutMs = environmentCatalogWaitTimeoutMs,
+): Promise<ConnectionCatalogEntry | null> {
+  const readEntry = () =>
+    appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(environmentId) ?? null;
+  const immediate = readEntry();
+  if (immediate !== null) {
+    return Promise.resolve(immediate);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    const finish = (entry: ConnectionCatalogEntry | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      unsubscribe?.();
+      resolve(entry);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    unsubscribe = appAtomRegistry.subscribe(environmentCatalog.catalogValueAtom, (catalog) => {
+      const entry = catalog.entries.get(environmentId) ?? null;
+      if (entry !== null) {
+        finish(entry);
+      }
+    });
+    const recheck = readEntry();
+    if (recheck !== null) {
+      finish(recheck);
+    }
+  });
+}
+
 async function runTransferCommand(
   failureTitle: string,
   run: () => Promise<ReturnType<typeof runAtomCommand> extends Promise<infer R> ? R : never>,
@@ -125,16 +174,23 @@ export function useOpenTransferredThread() {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
     readonly machineId?: string | null;
+    readonly autoNavigateSource?: ScopedThreadRef;
   }) => {
-    const navigateToThread = () =>
-      router.navigate({
+    const canStillNavigate = () =>
+      target.autoNavigateSource === undefined ||
+      isThreadRoutePathname(router.state.location.pathname, target.autoNavigateSource);
+
+    const navigateToThread = async () => {
+      if (!canStillNavigate()) return;
+      await router.navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(scopeThreadRef(target.environmentId, target.threadId)),
       });
+    };
 
-    const isCatalogEnabled = () =>
-      appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(target.environmentId)
-        ?.enabled === true;
+    const readCatalogEntry = () =>
+      appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.get(target.environmentId) ??
+      null;
 
     const reportOpenFailure = (error?: unknown) => {
       toastManager.add(
@@ -148,43 +204,57 @@ export function useOpenTransferredThread() {
       );
     };
 
-    const catalogEntry = appAtomRegistry
-      .get(environmentCatalog.catalogValueAtom)
-      .entries.get(target.environmentId);
-    if (catalogEntry?.enabled === true) {
+    const openRegisteredEntry = async (entry: ConnectionCatalogEntry): Promise<void> => {
+      if (!entry.enabled) {
+        if (entry.unsupportedReason !== undefined) {
+          if (canStillNavigate()) {
+            reportOpenFailure(new Error(entry.unsupportedReason));
+          }
+          return;
+        }
+        const enabledResult = await setEnabled({
+          environmentId: target.environmentId,
+          enabled: true,
+        });
+        if (enabledResult._tag === "Failure") {
+          if (!isAtomCommandInterrupted(enabledResult) && canStillNavigate()) {
+            reportOpenFailure(squashAtomCommandFailure(enabledResult));
+          }
+          return;
+        }
+      }
       await navigateToThread();
-      return;
-    }
+    };
 
-    if (
-      catalogEntry !== undefined &&
-      !catalogEntry.enabled &&
-      catalogEntry.unsupportedReason === undefined
-    ) {
-      const enabledResult = await setEnabled({
-        environmentId: target.environmentId,
-        enabled: true,
-      });
-      if (enabledResult._tag === "Success") {
-        await navigateToThread();
-        return;
-      }
-      if (!isAtomCommandInterrupted(enabledResult)) {
-        reportOpenFailure(squashAtomCommandFailure(enabledResult));
-      }
+    if (!canStillNavigate()) return;
+
+    const immediateEntry = readCatalogEntry();
+    if (immediateEntry !== null) {
+      await openRegisteredEntry(immediateEntry);
       return;
     }
 
     if (coordinatorId === null || !target.machineId) {
-      reportOpenFailure();
+      if (canStillNavigate()) {
+        reportOpenFailure();
+      }
       return;
     }
 
     const completePairingAndNavigate = async (pairingUrl: string): Promise<void> => {
-      await pairFromLink(pairingUrl, target.environmentId);
-      if (isCatalogEnabled()) {
-        await navigateToThread();
+      if (!canStillNavigate()) return;
+      const outcome = await pairFromLink(pairingUrl, target.environmentId);
+      if (outcome === "cancelled" || outcome === "failed") {
+        return;
       }
+      if (!canStillNavigate()) return;
+      const entry = await waitForEnvironmentCatalogEntry(target.environmentId);
+      if (!canStillNavigate()) return;
+      if (entry === null) {
+        reportOpenFailure();
+        return;
+      }
+      await openRegisteredEntry(entry);
     };
 
     let lastError: unknown = null;
@@ -201,14 +271,16 @@ export function useOpenTransferredThread() {
       },
       { reportFailure: false },
     );
+    if (!canStillNavigate()) return;
     if (openReply._tag === "Success") {
       const openLink = classifyBoatLink(openReply.value.openUrl, onHost);
       if (openLink.kind === "pairing") {
         await completePairingAndNavigate(openLink.pairingUrl);
         return;
       }
-      if (isCatalogEnabled()) {
-        await navigateToThread();
+      const entryAfterOpen = readCatalogEntry();
+      if (entryAfterOpen !== null) {
+        await openRegisteredEntry(entryAfterOpen);
         return;
       }
     } else if (isAtomCommandInterrupted(openReply)) {
@@ -226,14 +298,16 @@ export function useOpenTransferredThread() {
       },
       { reportFailure: false },
     );
+    if (!canStillNavigate()) return;
     if (pairReply._tag === "Success") {
       const pairLink = classifyBoatLink(pairReply.value.openUrl, onHost);
       if (pairLink.kind === "pairing") {
         await completePairingAndNavigate(pairLink.pairingUrl);
         return;
       }
-      if (isCatalogEnabled()) {
-        await navigateToThread();
+      const entryAfterPair = readCatalogEntry();
+      if (entryAfterPair !== null) {
+        await openRegisteredEntry(entryAfterPair);
         return;
       }
     } else if (isAtomCommandInterrupted(pairReply)) {
@@ -242,62 +316,49 @@ export function useOpenTransferredThread() {
       lastError = squashAtomCommandFailure(pairReply);
     }
 
-    reportOpenFailure(lastError);
+    if (canStillNavigate()) {
+      reportOpenFailure(lastError);
+    }
   };
 }
 
 export function SessionTransferToasts() {
   const router = useRouter();
   const coordinatorId = useSessionTransferCoordinatorId();
-  const { transfers, receivedSnapshot } = useSessionTransfers();
+  const { transfers, originById, receivedSnapshot } = useSessionTransfers();
   const routeThreadRef = useThreadRouteRef();
   const openTransferredThread = useOpenTransferredThread();
 
   const toastsRef = useRef(new Map<SessionTransferId, TrackedTransferToast>());
-  const initializedRef = useRef(false);
-  const suppressedInitialTerminalIdsRef = useRef(new Set<SessionTransferId>());
   const autoNavigatedIdsRef = useRef(new Set<SessionTransferId>());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reconciles live session transfer records with imperative toastManager toasts and auto-navigation
   useEffect(() => {
     if (!receivedSnapshot && transfers.length === 0 && toastsRef.current.size === 0) return;
 
-    // On the initial snapshot (even if empty), suppress historical already-terminal records so
-    // reconnecting does not replay old completion/error toasts, while subsequent live terminal
-    // updates after an empty initial snapshot still emit toasts and trigger navigation.
-    if (receivedSnapshot && !initializedRef.current) {
-      initializedRef.current = true;
-      for (const transfer of transfers) {
-        if (
-          isTerminalSessionTransferPhase(transfer.phase) &&
-          !toastsRef.current.has(transfer.transferId)
-        ) {
-          suppressedInitialTerminalIdsRef.current.add(transfer.transferId);
-        }
-      }
-    }
-
     const seen = new Set<SessionTransferId>();
     for (const transfer of transfers) {
       seen.add(transfer.transferId);
-      if (suppressedInitialTerminalIdsRef.current.has(transfer.transferId)) {
-        if (!isTerminalSessionTransferPhase(transfer.phase)) {
-          suppressedInitialTerminalIdsRef.current.delete(transfer.transferId);
-        } else {
-          continue;
-        }
+      const origin = originById.get(transfer.transferId) ?? "snapshot";
+      const tracked = toastsRef.current.get(transfer.transferId);
+
+      // Unseen terminal records from any snapshot (initial mount or later resubscription) are
+      // historical state and must not emit toasts or auto-navigate.
+      if (isTerminalSessionTransferPhase(transfer.phase) && origin === "snapshot" && !tracked) {
+        continue;
       }
 
       const key = transferRenderKey(transfer);
-      const tracked = toastsRef.current.get(transfer.transferId);
       if (tracked && tracked.renderedKey === key) continue;
-      if (
-        tracked?.closed &&
-        !(
-          !isTerminalSessionTransferPhase(tracked.phase) &&
-          isTerminalSessionTransferPhase(transfer.phase)
-        )
-      ) {
+      const transitionedToTerminal =
+        tracked !== undefined &&
+        !isTerminalSessionTransferPhase(tracked.phase) &&
+        isTerminalSessionTransferPhase(transfer.phase);
+      const restartedFromTerminal =
+        tracked !== undefined &&
+        isTerminalSessionTransferPhase(tracked.phase) &&
+        !isTerminalSessionTransferPhase(transfer.phase);
+      if (tracked?.closed && !transitionedToTerminal && !restartedFromTerminal) {
         continue;
       }
 
@@ -403,13 +464,16 @@ export function SessionTransferToasts() {
           }),
         );
 
+        const sourceRef = scopeThreadRef(transfer.sourceEnvironmentId, transfer.sourceThreadId);
         const isViewingSource =
           routeThreadRef !== null &&
-          routeThreadRef.environmentId === transfer.sourceEnvironmentId &&
-          routeThreadRef.threadId === transfer.sourceThreadId;
+          routeThreadRef.environmentId === sourceRef.environmentId &&
+          routeThreadRef.threadId === sourceRef.threadId;
+        const canAutoNavigate = origin === "live" || transitionedToTerminal;
         if (
           hasDestination &&
           isViewingSource &&
+          canAutoNavigate &&
           !autoNavigatedIdsRef.current.has(transfer.transferId)
         ) {
           autoNavigatedIdsRef.current.add(transfer.transferId);
@@ -417,6 +481,7 @@ export function SessionTransferToasts() {
             environmentId: destinationEnvironmentId,
             threadId: destinationThreadId,
             machineId: transfer.destinationMachineId,
+            autoNavigateSource: sourceRef,
           });
         }
         continue;
@@ -483,7 +548,15 @@ export function SessionTransferToasts() {
       if (tracked.phase !== "completed") toastManager.close(tracked.toastId);
       toastsRef.current.delete(transferId);
     }
-  }, [coordinatorId, openTransferredThread, receivedSnapshot, routeThreadRef, router, transfers]);
+  }, [
+    coordinatorId,
+    openTransferredThread,
+    originById,
+    receivedSnapshot,
+    routeThreadRef,
+    router,
+    transfers,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cleans up active session transfer toasts and menu cache on unmount
   useEffect(

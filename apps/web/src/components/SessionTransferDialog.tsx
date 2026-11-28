@@ -51,11 +51,11 @@ export interface SessionTransferDialogRequest {
 
 const useSessionTransferDialogStore = create<{
   request: SessionTransferDialogRequest | null;
-  dialogRequestId: number;
+  dialogRequestId: number | null;
   latestRequestId: number;
 }>(() => ({
   request: null,
-  dialogRequestId: 0,
+  dialogRequestId: null,
   latestRequestId: 0,
 }));
 
@@ -92,14 +92,23 @@ export function openSessionTransferDialog(
   return opened;
 }
 
-function closeSessionTransferDialog(expectedRequestId?: number) {
+function closeSessionTransferDialog(forRequestId?: number) {
   useSessionTransferDialogStore.setState((state) => {
-    if (expectedRequestId !== undefined && state.dialogRequestId !== expectedRequestId) {
-      return state;
+    if (forRequestId !== undefined) {
+      if (state.dialogRequestId !== forRequestId) {
+        return state;
+      }
+      return {
+        request: null,
+        dialogRequestId: null,
+      };
     }
+    const hasNewerPreflightInFlight =
+      state.dialogRequestId !== null && state.latestRequestId > state.dialogRequestId;
     return {
       request: null,
-      latestRequestId: state.latestRequestId + 1,
+      dialogRequestId: null,
+      ...(hasNewerPreflightInFlight ? {} : { latestRequestId: state.latestRequestId + 1 }),
     };
   });
 }
@@ -129,7 +138,7 @@ export function SessionTransferDialogHost() {
   const dialogRequestId = useSessionTransferDialogStore((state) => state.dialogRequestId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any open transfer dialog request when the host unmounts
   useEffect(() => () => closeSessionTransferDialog(), []);
-  return request ? (
+  return request && dialogRequestId !== null ? (
     <SessionTransferDialog key={dialogRequestId} requestId={dialogRequestId} request={request} />
   ) : null;
 }

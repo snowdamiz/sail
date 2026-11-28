@@ -361,12 +361,23 @@ const resolveEditorConfig = Effect.fn("ws.resolveEditorConfig")(function* <E, R>
   };
 });
 
+function boatStateHasConfiguredBoats(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "machines" in state &&
+    Array.isArray(state.machines) &&
+    state.machines.length > 0
+  );
+}
+
 export const withLateConfigDiscovery = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
   remoteOpenTargets: RemoteOpenTargets.RemoteOpenTargets["Service"],
   directEndpoints: Pick<DirectEndpoints.DirectEndpoints["Service"], "resolve">,
+  configuredBoatsUpdates: Stream.Stream<boolean> = Stream.empty,
 ) => {
   const lateEditorConfig = Stream.fromEffect(launcher.resolveAvailableEditors()).pipe(
     Stream.filter(
@@ -399,14 +410,31 @@ export const withLateConfigDiscovery = <E, R>(
     Stream.map((endpoints) => ({ type: "directEndpointsResolved" as const, endpoints })),
   );
 
+  const boatPresenceUpdates = configuredBoatsUpdates.pipe(
+    Stream.map((hasConfiguredBoats) => ({
+      type: "hasConfiguredBoatsChanged" as const,
+      hasConfiguredBoats,
+    })),
+  );
+
   return Stream.merge(
     liveUpdates,
-    Stream.merge(lateEditorConfig, Stream.merge(lateRemoteOpenTargets, lateDirectEndpoints)),
+    Stream.merge(
+      lateEditorConfig,
+      Stream.merge(lateRemoteOpenTargets, Stream.merge(lateDirectEndpoints, boatPresenceUpdates)),
+    ),
   ).pipe(
     Stream.mapAccum(
       (): ClientServerConfig => config,
       (current, event): readonly [ClientServerConfig, ReadonlyArray<ServerConfigStreamEvent>] => {
         switch (event.type) {
+          case "hasConfiguredBoatsChanged": {
+            if ((current.hasConfiguredBoats === true) === event.hasConfiguredBoats) {
+              return [current, []];
+            }
+            const next = { ...current, hasConfiguredBoats: event.hasConfiguredBoats };
+            return [next, [{ version: 1, type: "snapshot", config: next }]];
+          }
           case "editorsResolved": {
             const {
               availableEditors: _editors,
@@ -3874,6 +3902,25 @@ export const layerWsRpc = (
               // Buffer changes through discovery and the initial snapshot's send.
               const keybindingsChanges = yield* keybindings.subscribeChanges;
               const settingsChanges = yield* serverSettings.subscribeChanges;
+              const configuredBoatsQueue =
+                !isBoatServer &&
+                Object.hasOwn(boats, "passiveEvents") &&
+                boats.passiveEvents !== undefined
+                  ? yield* Queue.unbounded<boolean>()
+                  : null;
+              if (configuredBoatsQueue !== null && boats.passiveEvents !== undefined) {
+                yield* Effect.forkScoped(
+                  boats.passiveEvents.pipe(
+                    Stream.filter((event) => event._tag === "state"),
+                    Stream.map((event) => boatStateHasConfiguredBoats(event.state)),
+                    Stream.runForEach((hasConfiguredBoats) =>
+                      Queue.offer(configuredBoatsQueue, hasConfiguredBoats),
+                    ),
+                    Effect.ignoreCause,
+                  ),
+                  { startImmediately: true },
+                );
+              }
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -3997,6 +4044,9 @@ export const layerWsRpc = (
                   resolveTargets: () => Fiber.join(remoteTargets),
                 },
                 { resolve: () => Fiber.join(directResult) },
+                configuredBoatsQueue !== null
+                  ? Stream.fromQueue(configuredBoatsQueue)
+                  : Stream.empty,
               );
               return Stream.concat(
                 rpcInitialItems([

@@ -22,11 +22,14 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
+import { AsyncResult } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { environmentCatalog } from "~/connection/catalog";
+import { connectionAtomRuntime } from "~/connection/runtime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import {
@@ -38,16 +41,21 @@ import {
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentServerConfigsAtom } from "~/state/server";
+import { sessionTransferEnvironment } from "~/state/sessionTransfers";
 import {
   answerRpc,
+  emitServerConfigOverrides,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   PROJECT_ID,
+  registerFakeCatalogEnvironment,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
 import { render } from "../../test/render";
 import { openSessionTransferDialog } from "./SessionTransferDialog";
+import { __setSessionTransferCatalogWaitTimeoutForTests } from "./SessionTransferToasts";
+import type { PairFromLinkOutcome } from "./desktop/DesktopWebLinkCoordinator";
 
 vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (importOriginal) => {
   const [actual, { fakeDriver }, Layer] = await Promise.all([
@@ -62,6 +70,30 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   ...(await original()),
   trackRpcRequestSent: () => {},
 }));
+
+const testHooks = vi.hoisted(() => ({
+  pairFromLinkOverride: null as
+    | ((pairingUrl: string, expectedEnvironmentId?: EnvironmentId) => Promise<PairFromLinkOutcome>)
+    | null,
+}));
+
+vi.mock(import("./desktop/DesktopWebLinkCoordinator"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    usePairFromLink: (
+      ...args: Parameters<typeof actual.usePairFromLink>
+    ): ReturnType<typeof actual.usePairFromLink> => {
+      const realPairFromLink = actual.usePairFromLink(...args);
+      return async (pairingUrl, expectedEnvironmentId) => {
+        if (testHooks.pairFromLinkOverride !== null) {
+          return await testHooks.pairFromLinkOverride(pairingUrl, expectedEnvironmentId);
+        }
+        return await realPairFromLink(pairingUrl, expectedEnvironmentId);
+      };
+    },
+  };
+});
 
 const AT = IsoDateTime.make("2026-03-17T19:12:28.000Z");
 
@@ -141,6 +173,28 @@ function setupSettings() {
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+}
+
+function scheduleNextTurn(task: () => void): void {
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    channel.port1.close();
+    channel.port2.close();
+    task();
+  };
+  channel.port2.postMessage(null);
+}
+
+function registerCatalogEnvironment(
+  environmentId: EnvironmentId,
+  options?: { readonly enabled?: boolean },
+): Promise<() => Promise<void>> {
+  return registerFakeCatalogEnvironment({
+    atomRegistry: appAtomRegistry,
+    runtime: connectionAtomRuntime,
+    environmentId,
+    ...(options?.enabled === undefined ? {} : { enabled: options.enabled }),
   });
 }
 
@@ -347,7 +401,8 @@ it("keeps Sidebar and Chat Header menus non-blocking while get_state is pending,
   await userEvent.click(page.getByText("Thread beta").first(), { button: "right" });
   const moveToBoat = page.getByRole("menuitem", { name: "Move to Boat" });
   await expect.element(moveToBoat).toBeVisible();
-  expect(boatsCommands).toHaveLength(1);
+  // Reopening triggers a single non-blocking background refresh (stale-while-revalidate).
+  expect(boatsCommands).toHaveLength(2);
 
   await userEvent.click(moveToBoat);
   const skiffItem = page.getByRole("menuitem", { name: "skiff, Idle" });
@@ -398,8 +453,8 @@ it("keeps Sidebar and Chat Header menus non-blocking while get_state is pending,
     confirmedRunningPause: true,
     autoResume: false,
   });
-  // Zero additional get_state RPCs across the entire flow.
-  expect(boatsCommands).toHaveLength(1);
+  // No additional get_state RPCs during submenu expansion or dialog submission.
+  expect(boatsCommands).toHaveLength(2);
 });
 
 it("ignores stale preflight and stale start responses so older targets never take over or close a newer dialog", async () => {
@@ -968,4 +1023,662 @@ it("invokes Boat pairing instead of navigating to Thread unavailable when destin
   await expect.element(page.getByText("Could not open transferred session")).toBeVisible();
   await expect.element(page.getByText("Boat machine is unreachable.")).toBeVisible();
   expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/src-unpaired`);
+});
+
+it("updates an open Chat Header menu in place when get_state resolves, refreshes Boats on reopen without blocking, and reacts to live hasConfiguredBoats config updates", async () => {
+  const sourceThread = threadWithHistory("reactive-boats", 1);
+  using _environment = installFakeEnvironment([sourceThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let boatsSubscribed = false;
+  const boatsCommands: unknown[] = [];
+  const preflightCalls: SessionTransferPreflightInput[] = [];
+  const getStateGate1 = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  const getStateGate2 = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  const getStateGate3 = Promise.withResolvers<{
+    readonly data: { readonly machines: unknown[] };
+  }>();
+  let getStateCallCount = 0;
+
+  using _boatsSub = answerRpc(WS_METHODS.subscribeBoats, () => {
+    boatsSubscribed = true;
+    return Stream.never;
+  });
+  using _boatsInvoke = answerRpc(WS_METHODS.boatsInvoke, (input: unknown) => {
+    boatsCommands.push(input);
+    getStateCallCount += 1;
+    if (getStateCallCount === 1) return Effect.promise(() => getStateGate1.promise);
+    if (getStateCallCount === 2) return Effect.promise(() => getStateGate2.promise);
+    return Effect.promise(() => getStateGate3.promise);
+  });
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.concat(Stream.make({ _tag: "snapshot" as const, transfers: [] }), Stream.never),
+  );
+  using _preflight = answerRpc(
+    WS_METHODS.sessionTransferPreflight,
+    (input: SessionTransferPreflightInput) => {
+      preflightCalls.push(input);
+      return Effect.succeed({
+        ready: true,
+        warnings: ["Confirm transfer to Boat B."],
+        needsProjectSelection: false,
+        candidateProjects: [],
+        needsCloneDestination: false,
+        needsModelSelection: false,
+        availableModels: [],
+        needsRunningConfirmation: false,
+        unsupportedReason: null,
+      } satisfies SessionTransferPreflightResult);
+    },
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/reactive-boats`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  // 1. Hold Chat Header menu OPEN while get_state #1 is pending -> sees disabled "Loading Boats…".
+  await userEvent.click(
+    page.getByRole("button", { name: "Thread actions for Thread reactive-boats" }),
+  );
+  const loadingItem = page.getByRole("menuitem", { name: /Move to Boat.*Loading Boats/i });
+  await expect.element(loadingItem).toBeVisible();
+  await expect.element(loadingItem).toHaveAttribute("aria-disabled", "true");
+  expect(boatsCommands).toHaveLength(1);
+
+  // Resolve get_state #1 with Boat A (creating) WITHOUT closing the Chat Header menu.
+  getStateGate1.resolve({
+    data: {
+      machines: [
+        makeMachine({
+          id: "machine-boat-a",
+          environmentId: "env-boat-a",
+          name: "Boat A",
+          state: "creating",
+        }),
+      ],
+    },
+  });
+
+  // The already-open Chat Header menu MUST update in place to enabled "Move to Boat".
+  const moveToBoat = page.getByRole("menuitem", { name: "Move to Boat" });
+  await expect.element(moveToBoat).toBeVisible();
+  await expect.element(moveToBoat).not.toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(moveToBoat);
+  const boatAItem = page.getByRole("menuitem", { name: "Boat A, Creating" });
+  await expect.element(boatAItem).toBeVisible();
+  await expect.element(boatAItem).toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+
+  // 2. Reopen Chat Header menu while get_state #2 (Boat B, idle) is pending:
+  // menu opens immediately without blocking, triggers background refresh, and updates in place.
+  await userEvent.click(
+    page.getByRole("button", { name: "Thread actions for Thread reactive-boats" }),
+  );
+  await expect.element(page.getByRole("menuitem", { name: "Move to Boat" })).toBeVisible();
+  expect(boatsCommands).toHaveLength(2);
+
+  getStateGate2.resolve({
+    data: {
+      machines: [
+        makeMachine({
+          id: "machine-boat-b",
+          environmentId: "env-boat-b",
+          name: "Boat B",
+          state: "idle",
+        }),
+      ],
+    },
+  });
+
+  await userEvent.click(page.getByRole("menuitem", { name: "Move to Boat" }));
+  const boatBItem = page.getByRole("menuitem", { name: "Boat B, Idle" });
+  await expect.element(boatBItem).toBeVisible();
+  expect(page.getByRole("menuitem", { name: /Boat A/i }).query()).toBeNull();
+
+  await userEvent.click(boatBItem);
+  await vi.waitFor(() => expect(preflightCalls).toHaveLength(1));
+  expect(preflightCalls[0]).toMatchObject({
+    target: {
+      kind: "boat",
+      machineId: "machine-boat-b",
+      machineName: "Boat B",
+      environmentId: EnvironmentId.make("env-boat-b"),
+    },
+  });
+  await expect.element(page.getByRole("heading", { name: "Move session to Boat B" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+
+  // 3. Live config update flipping hasConfiguredBoats to false clears cache and issues zero RPCs;
+  // flipping back to true immediately re-enables Boat discovery.
+  emitServerConfigOverrides({ hasConfiguredBoats: false });
+  await vi.waitFor(() => {
+    expect(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(ENVIRONMENT_ID)?.hasConfiguredBoats,
+    ).toBe(false);
+  });
+
+  const countBeforeDisabledOpen = boatsCommands.length;
+  await userEvent.click(
+    page.getByRole("button", { name: "Thread actions for Thread reactive-boats" }),
+  );
+  await expect.element(page.getByRole("menuitem", { name: "Archive thread" })).toBeVisible();
+  expect(page.getByRole("menuitem", { name: /Move to Boat/i }).query()).toBeNull();
+  expect(boatsCommands).toHaveLength(countBeforeDisabledOpen);
+  await userEvent.keyboard("{Escape}");
+
+  emitServerConfigOverrides({ hasConfiguredBoats: true });
+  await vi.waitFor(() => {
+    expect(
+      appAtomRegistry.get(environmentServerConfigsAtom).get(ENVIRONMENT_ID)?.hasConfiguredBoats,
+    ).toBe(true);
+  });
+
+  await userEvent.click(
+    page.getByRole("button", { name: "Thread actions for Thread reactive-boats" }),
+  );
+  await expect
+    .element(page.getByRole("menuitem", { name: /Move to Boat.*Loading Boats/i }))
+    .toBeVisible();
+  expect(boatsCommands).toHaveLength(countBeforeDisabledOpen + 1);
+  getStateGate3.resolve({
+    data: {
+      machines: [
+        makeMachine({
+          id: "machine-boat-c",
+          environmentId: "env-boat-c",
+          name: "Boat C",
+          state: "idle",
+        }),
+      ],
+    },
+  });
+  await expect.element(page.getByRole("menuitem", { name: "Move to Boat" })).toBeVisible();
+  await userEvent.click(page.getByRole("menuitem", { name: "Move to Boat" }));
+  await expect.element(page.getByRole("menuitem", { name: "Boat C, Idle" })).toBeVisible();
+  expect(boatsSubscribed).toBe(false);
+});
+
+it("keeps a newer preflight B alive when an older dialog A start resolves first, and ignores stale start errors", async () => {
+  const sourceThread = threadWithHistory("race-r2", 1);
+  using _environment = installFakeEnvironment([sourceThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  const preflightB = Promise.withResolvers<SessionTransferPreflightResult>();
+  const startA = Promise.withResolvers<SessionTransferRecord>();
+  const startB = Promise.withResolvers<SessionTransferRecord>();
+  let startASettled = false;
+  let startBSettled = false;
+
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.concat(Stream.make({ _tag: "snapshot" as const, transfers: [] }), Stream.never),
+  );
+  using _preflight = answerRpc(
+    WS_METHODS.sessionTransferPreflight,
+    (input: SessionTransferPreflightInput) => {
+      if (input.target.kind === "boat" && input.target.machineId === "machine-cutter") {
+        return Effect.promise(() => preflightB.promise);
+      }
+      return Effect.succeed({
+        ready: true,
+        warnings: [
+          `Confirm transfer to ${input.target.kind === "boat" ? input.target.machineName : "Local"}.`,
+        ],
+        needsProjectSelection: false,
+        candidateProjects: [],
+        needsCloneDestination: false,
+        needsModelSelection: false,
+        availableModels: [],
+        needsRunningConfirmation: false,
+        unsupportedReason: null,
+      } satisfies SessionTransferPreflightResult);
+    },
+  );
+  using _start = answerRpc(WS_METHODS.sessionTransferStart, (input: SessionTransferStartInput) => {
+    if (input.target.kind === "boat" && input.target.machineId === "machine-skiff") {
+      return Effect.promise(() => startA.promise).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            startASettled = true;
+          }),
+        ),
+      );
+    }
+    return Effect.tryPromise({
+      try: () => startB.promise,
+      catch: (cause) =>
+        new BoatError({ message: cause instanceof Error ? cause.message : String(cause) }),
+    }).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          startBSettled = true;
+        }),
+      ),
+    );
+  });
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/race-r2`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const threadRef = { environmentId: ENVIRONMENT_ID, threadId: sourceThread.id };
+  const context: ResolvedSessionTransferMenuContext = {
+    coordinatorId: ENVIRONMENT_ID,
+    menuState: {
+      sourceIsBoat: false,
+      isTransferring: false,
+      canMoveToLocal: false,
+      boatTargets: [
+        { machineId: "machine-skiff", name: "skiff", state: "asleep" },
+        { machineId: "machine-cutter", name: "cutter", state: "asleep" },
+      ],
+    },
+  };
+
+  // Open dialog A (skiff) and submit it while holding startA.
+  await dispatchSessionTransferMenuAction({
+    action: "move-to-boat:machine-skiff",
+    context,
+    threadRef,
+    threadTitle: sourceThread.title,
+  });
+  await expect.element(page.getByRole("heading", { name: "Move session to skiff" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Move to Boat" }));
+
+  // While startA is in flight, initiate transfer B (cutter) whose preflight is pending.
+  const preflightBDispatch = dispatchSessionTransferMenuAction({
+    action: "move-to-boat:machine-cutter",
+    context,
+    threadRef,
+    threadTitle: sourceThread.title,
+  });
+
+  // Resolve startA BEFORE preflightB resolves. Dialog A closes without discarding preflightB.
+  startA.resolve(
+    makeTransferRecord({
+      transferId: SessionTransferId.make("transfer-a-r2"),
+      sourceThreadId: sourceThread.id,
+      phase: "queued",
+    }),
+  );
+  await vi.waitFor(() => expect(startASettled).toBe(true));
+  await vi.waitFor(() =>
+    expect(page.getByRole("heading", { name: "Move session to skiff" }).query()).toBeNull(),
+  );
+
+  // Now resolve preflightB -> dialog B MUST open cleanly.
+  preflightB.resolve({
+    ready: true,
+    warnings: ["Confirm transfer to cutter."],
+    needsProjectSelection: false,
+    candidateProjects: [],
+    needsCloneDestination: false,
+    needsModelSelection: false,
+    availableModels: [],
+    needsRunningConfirmation: false,
+    unsupportedReason: null,
+  });
+  await preflightBDispatch;
+  await expect.element(page.getByRole("heading", { name: "Move session to cutter" })).toBeVisible();
+
+  // Also verify a stale start rejection does not write an error into a newer dialog.
+  await userEvent.click(page.getByRole("button", { name: "Move to Boat" }));
+  openSessionTransferDialog({
+    coordinatorId: ENVIRONMENT_ID,
+    direction: "local_to_boat",
+    sourceThreadRef: threadRef,
+    sourceThreadTitle: sourceThread.title,
+    target: {
+      kind: "boat",
+      machineId: TrimmedNonEmptyString.make("machine-sloop"),
+      machineName: TrimmedNonEmptyString.make("sloop"),
+    },
+    targetLabel: "sloop",
+    preflight: {
+      ready: true,
+      warnings: ["Confirm transfer to sloop."],
+      needsProjectSelection: false,
+      candidateProjects: [],
+      needsCloneDestination: false,
+      needsModelSelection: false,
+      availableModels: [],
+      needsRunningConfirmation: false,
+      unsupportedReason: null,
+    },
+  });
+  await expect.element(page.getByRole("heading", { name: "Move session to sloop" })).toBeVisible();
+
+  startB.reject(new Error("Stale cutter start failure"));
+  await vi.waitFor(() => expect(startBSettled).toBe(true));
+  await Promise.resolve();
+
+  await expect.element(page.getByRole("heading", { name: "Move session to sloop" })).toBeVisible();
+  expect(page.getByText("Stale cutter start failure").query()).toBeNull();
+});
+
+it("emits toast and navigates when empty snapshot and live completed arrive before mount, and ignores historical completed transfers in resubscription snapshots", async () => {
+  const sourceThread1 = threadWithHistory("hist-src-1", 1);
+  const destThread1 = threadWithHistory("hist-dest-1", 1);
+  const sourceThread2 = threadWithHistory("hist-src-2", 1);
+  const destThread2 = threadWithHistory("hist-dest-2", 1);
+  using _environment = installFakeEnvironment(
+    [sourceThread1, destThread1, sourceThread2, destThread2],
+    {
+      serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+    },
+  );
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let eventQueue: Queue.Queue<SessionTransferProgressEvent> | null = null;
+  const earlyLiveCompleted = makeTransferRecord({
+    transferId: SessionTransferId.make("transfer-early-live"),
+    sourceThreadId: sourceThread1.id,
+    destinationThreadId: destThread1.id,
+    destinationEnvironmentName: TrimmedNonEmptyString.make("skiff"),
+    phase: "completed",
+    completedAt: IsoDateTime.make("2026-03-17T19:20:00.000Z"),
+    updatedAt: IsoDateTime.make("2026-03-17T19:20:00.000Z"),
+  });
+
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<SessionTransferProgressEvent>();
+        eventQueue = queue;
+        // Emit BOTH the empty initial snapshot AND the live completed update back-to-back
+        // before SessionTransferToasts's first useEffect runs.
+        yield* Queue.offer(queue, { _tag: "snapshot", transfers: [] });
+        yield* Queue.offer(queue, { _tag: "updated", transfer: earlyLiveCompleted });
+        return Stream.fromQueue(queue);
+      }),
+    ),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/hist-src-1`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  // Live completion arriving right after empty snapshot MUST emit toast and auto-navigate.
+  await expect.element(page.getByText("Moved session to skiff")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/hist-dest-1`),
+  );
+
+  // Now move to sourceThread2 while host is mounted and initialized, then deliver a
+  // resubscription snapshot containing an unseen historical completed transfer for sourceThread2.
+  await router.navigate({
+    to: "/$environmentId/$threadId",
+    params: { environmentId: ENVIRONMENT_ID, threadId: sourceThread2.id },
+  });
+  await vi.waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/hist-src-2`),
+  );
+  await vi.waitFor(() => expect(eventQueue).not.toBeNull());
+
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "snapshot",
+    transfers: [
+      makeTransferRecord({
+        transferId: SessionTransferId.make("transfer-resub-history"),
+        sourceThreadId: sourceThread2.id,
+        destinationThreadId: destThread2.id,
+        destinationEnvironmentName: TrimmedNonEmptyString.make("dinghy"),
+        destinationMachineId: TrimmedNonEmptyString.make("machine-dinghy"),
+        phase: "completed",
+        completedAt: IsoDateTime.make("2026-03-17T19:10:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-03-17T19:10:00.000Z"),
+      }),
+    ],
+  });
+
+  await vi.waitFor(() => {
+    const state = AsyncResult.getOrElse(
+      appAtomRegistry.get(
+        sessionTransferEnvironment.transfers({ environmentId: ENVIRONMENT_ID, input: {} }),
+      ),
+      () => null,
+    );
+    expect(state?.byId.has(SessionTransferId.make("transfer-resub-history"))).toBe(true);
+  });
+  // Emit an unrelated live active transfer to prove SessionTransferToasts flushed after the snapshot.
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId: SessionTransferId.make("transfer-sentinel-live"),
+      sourceThreadId: sourceThread1.id,
+      destinationThreadId: destThread1.id,
+      destinationEnvironmentName: TrimmedNonEmptyString.make("sloop"),
+      phase: "exporting_source",
+      updatedAt: IsoDateTime.make("2026-03-17T19:21:00.000Z"),
+    }),
+  });
+  await expect.element(page.getByText("Moving session to sloop")).toBeVisible();
+  expect(page.getByText("Moved session to dinghy").query()).toBeNull();
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/hist-src-2`);
+});
+
+it("waits for delayed environment catalog registration after pairing, never yanks user out of Settings during auto-navigation, and surfaces timeout error on manual open", async () => {
+  const destEnvA = EnvironmentId.make("env-delayed-a");
+  const destEnvB = EnvironmentId.make("env-delayed-b");
+  const destEnvC = EnvironmentId.make("env-delayed-c");
+  const destEnvTimeout = EnvironmentId.make("env-timeout-d");
+
+  const srcDelay = threadWithHistory("src-delay", 1);
+  const srcSettings = threadWithHistory("src-settings", 1);
+  const srcManual = {
+    ...threadWithHistory("src-manual", 1),
+    archived: true,
+    transferredTo: {
+      transferId: SessionTransferId.make("transfer-manual-c"),
+      environmentId: destEnvC,
+      environmentName: TrimmedNonEmptyString.make("skiff-c"),
+      machineId: TrimmedNonEmptyString.make("machine-c"),
+      projectId: PROJECT_ID,
+      threadId: ThreadId.make("dst-manual"),
+      transferredAt: AT,
+    },
+  };
+  const srcTimeout = {
+    ...threadWithHistory("src-timeout", 1),
+    archived: true,
+    transferredTo: {
+      transferId: SessionTransferId.make("transfer-timeout-d"),
+      environmentId: destEnvTimeout,
+      environmentName: TrimmedNonEmptyString.make("skiff-d"),
+      machineId: TrimmedNonEmptyString.make("machine-d"),
+      projectId: PROJECT_ID,
+      threadId: ThreadId.make("dst-timeout"),
+      transferredAt: AT,
+    },
+  };
+
+  using _environment = installFakeEnvironment([srcDelay, srcSettings, srcManual, srcTimeout], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let eventQueue: Queue.Queue<SessionTransferProgressEvent> | null = null;
+  const cleanups: Array<() => Promise<void>> = [];
+
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<SessionTransferProgressEvent>();
+        eventQueue = queue;
+        yield* Queue.offer(queue, { _tag: "snapshot", transfers: [] });
+        return Stream.fromQueue(queue);
+      }),
+    ),
+  );
+  using _boatsInvoke = answerRpc(
+    WS_METHODS.boatsInvoke,
+    (input: {
+      readonly command: string;
+      readonly args?: { readonly id?: string; readonly thread?: string };
+    }) => {
+      if (input.command === "open_machine") {
+        return Effect.succeed({
+          data: null,
+          openUrl: `sail://threads/unpaired/${input.args?.thread ?? "dst"}`,
+        });
+      }
+      if (input.command === "pair_machine") {
+        return Effect.succeed({
+          data: null,
+          openUrl: `https://${input.args?.id ?? "boat"}.boat.example/pair#token=pair-secret`,
+        });
+      }
+      return Effect.succeed({ data: null });
+    },
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/src-delay`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await vi.waitFor(() => expect(eventQueue).not.toBeNull());
+
+  try {
+    // 1. Controlled catalog timing on auto-navigation: pairing resolves BEFORE destEnvA appears
+    // in environmentCatalog; destEnvA registers on a later tick and navigation succeeds.
+    testHooks.pairFromLinkOverride = async (_pairingUrl, expectedEnvId) => {
+      if (expectedEnvId === destEnvA) {
+        scheduleNextTurn(() => {
+          void registerCatalogEnvironment(destEnvA, { enabled: true }).then((cleanup) => {
+            cleanups.push(cleanup);
+          });
+        });
+      }
+      return "paired";
+    };
+
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: SessionTransferId.make("transfer-delay-a"),
+        sourceThreadId: srcDelay.id,
+        destinationEnvironmentId: destEnvA,
+        destinationEnvironmentName: TrimmedNonEmptyString.make("skiff-a"),
+        destinationMachineId: TrimmedNonEmptyString.make("machine-a"),
+        destinationThreadId: ThreadId.make("dst-delay"),
+        phase: "completed",
+        completedAt: IsoDateTime.make("2026-03-17T19:25:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-03-17T19:25:00.000Z"),
+      }),
+    });
+
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/${destEnvA}/dst-delay`));
+
+    // 2. User navigates to /settings while pairing is in flight; resolving pairing + catalog
+    // MUST NOT yank the user out of /settings!
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: srcSettings.id },
+    });
+    await vi.waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/src-settings`),
+    );
+
+    const pairGateB = Promise.withResolvers<PairFromLinkOutcome>();
+    let pairBStarted = false;
+    testHooks.pairFromLinkOverride = async () => {
+      pairBStarted = true;
+      return await pairGateB.promise;
+    };
+
+    Queue.offerUnsafe(eventQueue!, {
+      _tag: "updated",
+      transfer: makeTransferRecord({
+        transferId: SessionTransferId.make("transfer-settings-b"),
+        sourceThreadId: srcSettings.id,
+        destinationEnvironmentId: destEnvB,
+        destinationEnvironmentName: TrimmedNonEmptyString.make("skiff-b"),
+        destinationMachineId: TrimmedNonEmptyString.make("machine-b"),
+        destinationThreadId: ThreadId.make("dst-settings"),
+        phase: "completed",
+        completedAt: IsoDateTime.make("2026-03-17T19:26:00.000Z"),
+        updatedAt: IsoDateTime.make("2026-03-17T19:26:00.000Z"),
+      }),
+    });
+
+    await vi.waitFor(() => expect(pairBStarted).toBe(true));
+
+    await router.navigate({ to: "/settings" });
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe("/settings/general"));
+
+    cleanups.push(await registerCatalogEnvironment(destEnvB, { enabled: true }));
+    await vi.waitFor(() =>
+      expect(appAtomRegistry.get(environmentCatalog.catalogValueAtom).entries.has(destEnvB)).toBe(
+        true,
+      ),
+    );
+    pairGateB.resolve("paired");
+    await pairGateB.promise;
+    // Wait one macrotask turn so any post-pairing continuation settles, then assert still on Settings.
+    await new Promise<void>((resolve) => scheduleNextTurn(resolve));
+    await expect.element(page.getByText("Moved session to skiff-b")).toBeVisible();
+    expect(router.state.location.pathname).toBe("/settings/general");
+
+    // 3. Manual "Open session" navigates after delayed catalog registration.
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: srcManual.id },
+    });
+    await expect.element(page.getByTestId("session-transfer-banner-destination")).toBeVisible();
+
+    testHooks.pairFromLinkOverride = async () => {
+      scheduleNextTurn(() => {
+        void registerCatalogEnvironment(destEnvC, { enabled: true }).then((cleanup) => {
+          cleanups.push(cleanup);
+        });
+      });
+      return "paired";
+    };
+
+    await userEvent.click(
+      page
+        .getByTestId("session-transfer-banner-destination")
+        .getByRole("button", { name: "Open session" }),
+    );
+    await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/${destEnvC}/dst-manual`));
+
+    // 4. Manual "Open session" surfaces an error toast when destination never appears in catalog.
+    await router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: srcTimeout.id },
+    });
+    await expect.element(page.getByTestId("session-transfer-banner-destination")).toBeVisible();
+
+    using _shortTimeout = __setSessionTransferCatalogWaitTimeoutForTests(60);
+    testHooks.pairFromLinkOverride = async () => "paired";
+
+    await userEvent.click(
+      page
+        .getByTestId("session-transfer-banner-destination")
+        .getByRole("button", { name: "Open session" }),
+    );
+    await expect.element(page.getByText("Could not open transferred session")).toBeVisible();
+    expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/src-timeout`);
+  } finally {
+    testHooks.pairFromLinkOverride = null;
+    for (const cleanup of cleanups) {
+      await cleanup();
+    }
+  }
 });

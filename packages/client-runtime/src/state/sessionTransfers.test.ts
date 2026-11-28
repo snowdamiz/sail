@@ -51,101 +51,108 @@ function makeRecord(overrides: Partial<SessionTransferRecord> = {}): SessionTran
   };
 }
 
-it.effect("folds snapshots and incremental updates into reactive transfer state", () =>
-  Effect.gen(function* () {
-    const initial = makeRecord({
-      transferId: SessionTransferId.make("tx-1"),
-      phase: "queued",
-      updatedAt: IsoDateTime.make("2026-05-01T10:00:00.000Z"),
-    });
-    const olderCompleted = makeRecord({
-      transferId: SessionTransferId.make("tx-0"),
-      sourceThreadId: ThreadId.make("thread-old"),
-      destinationThreadId: ThreadId.make("thread-old-boat"),
-      phase: "completed",
-      updatedAt: IsoDateTime.make("2026-05-01T09:00:00.000Z"),
-      completedAt: IsoDateTime.make("2026-05-01T09:01:00.000Z"),
-    });
-    const progressing = makeRecord({
-      transferId: SessionTransferId.make("tx-1"),
-      phase: "transferring_workspace",
-      updatedAt: IsoDateTime.make("2026-05-01T10:00:05.000Z"),
-    });
-    const completed = makeRecord({
-      transferId: SessionTransferId.make("tx-1"),
-      phase: "completed",
-      updatedAt: IsoDateTime.make("2026-05-01T10:00:10.000Z"),
-      completedAt: IsoDateTime.make("2026-05-01T10:00:10.000Z"),
-    });
+it.effect(
+  "folds snapshots and incremental updates into reactive transfer state with provenance",
+  () =>
+    Effect.gen(function* () {
+      const initial = makeRecord({
+        transferId: SessionTransferId.make("tx-1"),
+        phase: "queued",
+        updatedAt: IsoDateTime.make("2026-05-01T10:00:00.000Z"),
+      });
+      const olderCompleted = makeRecord({
+        transferId: SessionTransferId.make("tx-0"),
+        sourceThreadId: ThreadId.make("thread-old"),
+        destinationThreadId: ThreadId.make("thread-old-boat"),
+        phase: "completed",
+        updatedAt: IsoDateTime.make("2026-05-01T09:00:00.000Z"),
+        completedAt: IsoDateTime.make("2026-05-01T09:01:00.000Z"),
+      });
+      const progressing = makeRecord({
+        transferId: SessionTransferId.make("tx-1"),
+        phase: "transferring_workspace",
+        updatedAt: IsoDateTime.make("2026-05-01T10:00:05.000Z"),
+      });
+      const completed = makeRecord({
+        transferId: SessionTransferId.make("tx-1"),
+        phase: "completed",
+        updatedAt: IsoDateTime.make("2026-05-01T10:00:10.000Z"),
+        completedAt: IsoDateTime.make("2026-05-01T10:00:10.000Z"),
+      });
 
-    const events: SessionTransferProgressEvent[] = [
-      { _tag: "snapshot", transfers: [olderCompleted, initial] },
-      { _tag: "updated", transfer: progressing },
-      { _tag: "updated", transfer: completed },
-    ];
+      const events: SessionTransferProgressEvent[] = [
+        { _tag: "snapshot", transfers: [olderCompleted, initial] },
+        { _tag: "updated", transfer: progressing },
+        { _tag: "updated", transfer: completed },
+      ];
 
-    const states = yield* Stream.fromIterable(events).pipe(
-      foldSessionTransferEvents,
-      Stream.runCollect,
-    );
+      const states = yield* Stream.fromIterable(events).pipe(
+        foldSessionTransferEvents,
+        Stream.runCollect,
+      );
 
-    expect(states).toHaveLength(4);
-    expect(states[0]).toEqual(EMPTY_SESSION_TRANSFERS_STATE);
+      expect(states).toHaveLength(4);
+      expect(states[0]).toEqual(EMPTY_SESSION_TRANSFERS_STATE);
 
-    // Snapshot sorts newest first and marks active thread keys for non-terminal transfers only.
-    const afterSnapshot = states[1]!;
-    expect(afterSnapshot.receivedSnapshot).toBe(true);
-    expect(afterSnapshot.transfers.map((item) => item.transferId)).toEqual(["tx-1", "tx-0"]);
-    expect(
-      findActiveTransferForThread(afterSnapshot, {
-        environmentId: EnvironmentId.make("env-local"),
-        threadId: ThreadId.make("thread-1"),
-      })?.phase,
-    ).toBe("queued");
-    expect(
-      findActiveTransferForThread(afterSnapshot, {
-        environmentId: EnvironmentId.make("env-boat"),
-        threadId: ThreadId.make("thread-boat-1"),
-      })?.phase,
-    ).toBe("queued");
-    expect(
-      findActiveTransferForThread(afterSnapshot, {
-        environmentId: EnvironmentId.make("env-local"),
-        threadId: ThreadId.make("thread-old"),
-      }),
-    ).toBeNull();
+      // Snapshot sorts newest first, tags snapshot provenance, and marks active thread keys for non-terminal transfers only.
+      const afterSnapshot = states[1]!;
+      expect(afterSnapshot.receivedSnapshot).toBe(true);
+      expect(afterSnapshot.transfers.map((item) => item.transferId)).toEqual(["tx-1", "tx-0"]);
+      expect(afterSnapshot.originById.get(SessionTransferId.make("tx-1"))).toBe("snapshot");
+      expect(afterSnapshot.originById.get(SessionTransferId.make("tx-0"))).toBe("snapshot");
+      expect(
+        findActiveTransferForThread(afterSnapshot, {
+          environmentId: EnvironmentId.make("env-local"),
+          threadId: ThreadId.make("thread-1"),
+        })?.phase,
+      ).toBe("queued");
+      expect(
+        findActiveTransferForThread(afterSnapshot, {
+          environmentId: EnvironmentId.make("env-boat"),
+          threadId: ThreadId.make("thread-boat-1"),
+        })?.phase,
+      ).toBe("queued");
+      expect(
+        findActiveTransferForThread(afterSnapshot, {
+          environmentId: EnvironmentId.make("env-local"),
+          threadId: ThreadId.make("thread-old"),
+        }),
+      ).toBeNull();
 
-    // Update transitions phase in-place.
-    const afterProgress = states[2]!;
-    expect(afterProgress.byId.get(SessionTransferId.make("tx-1"))?.phase).toBe(
-      "transferring_workspace",
-    );
-    expect(
-      findActiveTransferForThread(afterProgress, {
-        environmentId: EnvironmentId.make("env-local"),
-        threadId: ThreadId.make("thread-1"),
-      })?.phase,
-    ).toBe("transferring_workspace");
+      // Update transitions phase in-place and marks only the updated transfer as live.
+      const afterProgress = states[2]!;
+      expect(afterProgress.byId.get(SessionTransferId.make("tx-1"))?.phase).toBe(
+        "transferring_workspace",
+      );
+      expect(afterProgress.originById.get(SessionTransferId.make("tx-1"))).toBe("live");
+      expect(afterProgress.originById.get(SessionTransferId.make("tx-0"))).toBe("snapshot");
+      expect(
+        findActiveTransferForThread(afterProgress, {
+          environmentId: EnvironmentId.make("env-local"),
+          threadId: ThreadId.make("thread-1"),
+        })?.phase,
+      ).toBe("transferring_workspace");
 
-    // Terminal update clears the active thread mapping.
-    const afterComplete = states[3]!;
-    expect(afterComplete.byId.get(SessionTransferId.make("tx-1"))?.phase).toBe("completed");
-    expect(
-      findActiveTransferForThread(afterComplete, {
-        environmentId: EnvironmentId.make("env-local"),
-        threadId: ThreadId.make("thread-1"),
-      }),
-    ).toBeNull();
-    expect(
-      findActiveTransferForThread(afterComplete, {
-        environmentId: EnvironmentId.make("env-boat"),
-        threadId: ThreadId.make("thread-boat-1"),
-      }),
-    ).toBeNull();
-  }),
+      // Terminal update clears the active thread mapping and keeps live provenance.
+      const afterComplete = states[3]!;
+      expect(afterComplete.byId.get(SessionTransferId.make("tx-1"))?.phase).toBe("completed");
+      expect(afterComplete.originById.get(SessionTransferId.make("tx-1"))).toBe("live");
+      expect(
+        findActiveTransferForThread(afterComplete, {
+          environmentId: EnvironmentId.make("env-local"),
+          threadId: ThreadId.make("thread-1"),
+        }),
+      ).toBeNull();
+      expect(
+        findActiveTransferForThread(afterComplete, {
+          environmentId: EnvironmentId.make("env-boat"),
+          threadId: ThreadId.make("thread-boat-1"),
+        }),
+      ).toBeNull();
+    }),
 );
 
-it("inserts brand-new updates and replaces state cleanly on reconnect snapshot", () => {
+it("inserts brand-new updates as live and replaces state and provenance cleanly on reconnect snapshot", () => {
   const created = makeRecord({
     transferId: SessionTransferId.make("tx-new"),
     phase: "waking_target",
@@ -158,6 +165,7 @@ it("inserts brand-new updates and replaces state cleanly on reconnect snapshot",
     transfer: created,
   });
   expect(afterUpdate.transfers).toHaveLength(1);
+  expect(afterUpdate.originById.get(SessionTransferId.make("tx-new"))).toBe("live");
   expect(
     findActiveTransferForThread(afterUpdate, {
       environmentId: EnvironmentId.make("env-local"),
@@ -165,11 +173,19 @@ it("inserts brand-new updates and replaces state cleanly on reconnect snapshot",
     })?.transferId,
   ).toBe("tx-new");
 
+  const historical = makeRecord({
+    transferId: SessionTransferId.make("tx-hist"),
+    phase: "completed",
+    completedAt: IsoDateTime.make("2026-05-01T10:01:00.000Z"),
+    updatedAt: IsoDateTime.make("2026-05-01T10:01:00.000Z"),
+  });
   const afterReconnectSnapshot = applySessionTransferEvent(afterUpdate, {
     _tag: "snapshot",
-    transfers: [],
+    transfers: [historical],
   });
-  expect(afterReconnectSnapshot.transfers).toEqual([]);
+  expect(afterReconnectSnapshot.transfers).toEqual([historical]);
+  expect(afterReconnectSnapshot.originById.get(SessionTransferId.make("tx-hist"))).toBe("snapshot");
+  expect(afterReconnectSnapshot.originById.has(SessionTransferId.make("tx-new"))).toBe(false);
   expect(afterReconnectSnapshot.activeByThreadKey.size).toBe(0);
   expect(afterReconnectSnapshot.receivedSnapshot).toBe(true);
 });
@@ -200,6 +216,7 @@ it("ignores older or same-timestamp regressing updates and treats completed as s
   });
   expect(afterOlderQueued).toBe(afterSnapshot);
   expect(afterOlderQueued.byId.get(transferId)?.phase).toBe("completed");
+  expect(afterOlderQueued.originById.get(transferId)).toBe("snapshot");
   expect(afterOlderQueued.activeByThreadKey.size).toBe(0);
 
   // Same-timestamp earlier-phase update must not reactivate the completed transfer.
@@ -229,8 +246,7 @@ it("ignores older or same-timestamp regressing updates and treats completed as s
   expect(afterNewerFailed.byId.get(transferId)?.phase).toBe("completed");
   expect(afterNewerFailed.activeByThreadKey.size).toBe(0);
 
-  // Non-terminal transfers ignore strictly older and same-timestamp earlier-phase updates,
-  // while failed transfers can still transition forward on a strictly newer retry.
+  // Non-terminal transfers ignore strictly older and same-timestamp earlier-phase updates.
   const exporting = makeRecord({
     transferId: SessionTransferId.make("tx-retry"),
     phase: "exporting_source",
@@ -250,35 +266,129 @@ it("ignores older or same-timestamp regressing updates and treats completed as s
   });
   expect(s1SameTsEarlier).toBe(s1);
   expect(s1SameTsEarlier.byId.get(exporting.transferId)?.phase).toBe("exporting_source");
+});
 
-  const sFailed = applySessionTransferEvent(s1, {
+it("accepts same-millisecond retries from failed or cancelled to queued, blocks tied terminal oscillation, and treats equivalent ISO offsets as tied", () => {
+  const retryId = SessionTransferId.make("tx-same-ms-retry");
+  const sameTs = IsoDateTime.make("2026-05-01T10:11:00.000Z");
+
+  // 1. Same-millisecond `failed` -> `queued` retry is accepted.
+  const sFailed = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
     _tag: "updated",
     transfer: makeRecord({
-      transferId: exporting.transferId,
+      transferId: retryId,
       phase: "failed",
-      updatedAt: IsoDateTime.make("2026-05-01T10:11:00.000Z"),
+      updatedAt: sameTs,
+      errorMessage: "transient failure",
     }),
   });
   expect(sFailed.activeByThreadKey.size).toBe(0);
 
-  const sFailedSameTsQueued = applySessionTransferEvent(sFailed, {
+  const sRetriedFromFailed = applySessionTransferEvent(sFailed, {
     _tag: "updated",
     transfer: makeRecord({
-      transferId: exporting.transferId,
+      transferId: retryId,
       phase: "queued",
-      updatedAt: IsoDateTime.make("2026-05-01T10:11:00.000Z"),
+      updatedAt: sameTs,
     }),
   });
-  expect(sFailedSameTsQueued).toBe(sFailed);
+  expect(sRetriedFromFailed.byId.get(retryId)?.phase).toBe("queued");
+  expect(sRetriedFromFailed.originById.get(retryId)).toBe("live");
+  expect(sRetriedFromFailed.activeByThreadKey.size).toBe(2);
 
-  const sRetried = applySessionTransferEvent(sFailed, {
+  // Non-queued same-ms regressions from failed remain rejected.
+  const sFailedToExporting = applySessionTransferEvent(sFailed, {
     _tag: "updated",
     transfer: makeRecord({
-      transferId: exporting.transferId,
-      phase: "queued",
-      updatedAt: IsoDateTime.make("2026-05-01T10:12:00.000Z"),
+      transferId: retryId,
+      phase: "exporting_source",
+      updatedAt: sameTs,
     }),
   });
-  expect(sRetried.byId.get(exporting.transferId)?.phase).toBe("queued");
-  expect(sRetried.activeByThreadKey.size).toBe(2);
+  expect(sFailedToExporting).toBe(sFailed);
+
+  // 2. Same-millisecond `cancelled` -> `queued` retry is accepted.
+  const cancelRetryId = SessionTransferId.make("tx-same-ms-cancel-retry");
+  const sCancelled = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelRetryId,
+      phase: "cancelled",
+      updatedAt: sameTs,
+    }),
+  });
+  const sRetriedFromCancelled = applySessionTransferEvent(sCancelled, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelRetryId,
+      phase: "queued",
+      updatedAt: sameTs,
+    }),
+  });
+  expect(sRetriedFromCancelled.byId.get(cancelRetryId)?.phase).toBe("queued");
+  expect(sRetriedFromCancelled.activeByThreadKey.size).toBe(2);
+
+  // 3. Same-millisecond `failed` <-> `cancelled` keeps existing in either order (no oscillation).
+  const sFailedThenCancelled = applySessionTransferEvent(sFailed, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: retryId,
+      phase: "cancelled",
+      updatedAt: sameTs,
+    }),
+  });
+  expect(sFailedThenCancelled).toBe(sFailed);
+  expect(sFailedThenCancelled.byId.get(retryId)?.phase).toBe("failed");
+
+  const sCancelledThenFailed = applySessionTransferEvent(sCancelled, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelRetryId,
+      phase: "failed",
+      updatedAt: sameTs,
+    }),
+  });
+  expect(sCancelledThenFailed).toBe(sCancelled);
+  expect(sCancelledThenFailed.byId.get(cancelRetryId)?.phase).toBe("cancelled");
+
+  // 4. Equivalent ISO instants with different timezone offsets are treated as tied (0),
+  // rejecting phase regressions regardless of lexical offset spelling.
+  const tzId = SessionTransferId.make("tx-tz-tie");
+  const sUtc = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: tzId,
+      phase: "transferring_workspace",
+      updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+    }),
+  });
+  const sPlusOffsetRegression = applySessionTransferEvent(sUtc, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: tzId,
+      phase: "exporting_source",
+      updatedAt: IsoDateTime.make("2026-01-01T01:00:00.000+01:00"),
+    }),
+  });
+  expect(sPlusOffsetRegression).toBe(sUtc);
+  expect(sPlusOffsetRegression.byId.get(tzId)?.phase).toBe("transferring_workspace");
+
+  const sMinusOffset = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: tzId,
+      phase: "transferring_workspace",
+      updatedAt: IsoDateTime.make("2025-12-31T19:00:00.000-05:00"),
+    }),
+  });
+  const sUtcRegression = applySessionTransferEvent(sMinusOffset, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: tzId,
+      phase: "exporting_source",
+      updatedAt: IsoDateTime.make("2026-01-01T00:00:00.000Z"),
+    }),
+  });
+  expect(sUtcRegression).toBe(sMinusOffset);
+  expect(sUtcRegression.byId.get(tzId)?.phase).toBe("transferring_workspace");
 });
