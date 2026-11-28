@@ -403,6 +403,7 @@ export const SessionTransferAbortResult = Schema.Struct({
 export type SessionTransferAbortResult = typeof SessionTransferAbortResult.Type;
 
 export const SessionTransferErrorCode = Schema.Literals([
+  "invalid_request",
   "not_found",
   "already_in_flight",
   "invalid_phase",

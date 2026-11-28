@@ -2,12 +2,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  type AuthMcpClientAccess,
   EnvironmentId,
   IsoDateTime,
   type ModelSelection,
+  type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
   SessionTransferError,
   SessionTransferId,
   type SessionTransferPreflightInput,
@@ -17,14 +21,26 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import { Tool } from "effect/ai";
 
 import * as BoatSupervisor from "../../../boat/BoatSupervisor.ts";
 import * as SessionTransferCoordinator from "../../../boat/SessionTransferCoordinator.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
+import * as ProjectionStoreV2 from "../../../orchestration-v2/ProjectionStore.ts";
+import * as SessionTransferEndpointService from "../../../orchestration-v2/SessionTransferEndpointService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as SessionTransferRepository from "../../../persistence/SessionTransferRepository.ts";
+import * as SqlitePersistence from "../../../persistence/Sqlite.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { liveThreadShell } from "../../McpToolAccess.testkit.ts";
@@ -36,6 +52,8 @@ const BOAT_ENV_ID = EnvironmentId.make("env-boat-mcp");
 const LOCAL_PROJECT_ID = ProjectId.make("proj-local-mcp");
 const BOAT_PROJECT_ID = ProjectId.make("proj-boat-mcp");
 const CALLER_THREAD_ID = ThreadId.make("thread-caller-mcp");
+const FULL_ACCESS_THREAD_ID = ThreadId.make("thread-full-access-mcp");
+const SUPERVISED_PLAN_THREAD_ID = ThreadId.make("thread-supervised-plan-mcp");
 const BOAT_THREAD_ID = ThreadId.make("thread-boat-mcp");
 const NOW_ISO = IsoDateTime.make("2026-11-28T05:00:00.000Z");
 
@@ -138,7 +156,12 @@ function makeBoatsHarness(options?: {
   readonly preflightHandler?: (
     input: SessionTransferPreflightInput,
   ) => Effect.Effect<SessionTransferPreflightResult, SessionTransferError>;
-  readonly clientAccess?: "read-only" | "full-access";
+  readonly clientAccess?: AuthMcpClientAccess;
+  readonly callerRuntimeMode?: RuntimeMode;
+  readonly callerInteractionMode?: ProviderInteractionMode;
+  readonly runtimeModeCeiling?: RuntimeMode;
+  readonly extraThreads?: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>;
+  readonly initialRecords?: ReadonlyArray<SessionTransferRecord>;
   readonly requestNamespace?: string;
 }): Effect.Effect<BoatsHarness> {
   return Effect.gen(function* () {
@@ -146,11 +169,46 @@ function makeBoatsHarness(options?: {
     const startCalls: Array<SessionTransferStartInput> = [];
     const cancelCalls: Array<SessionTransferId> = [];
     const records = new Map<SessionTransferId, SessionTransferRecord>();
+    for (const initial of options?.initialRecords ?? []) {
+      records.set(initial.transferId, initial);
+    }
     let seq = 0;
+
+    const threads = new Map<ThreadId, OrchestrationV2ThreadShell>([
+      [
+        CALLER_THREAD_ID,
+        liveThreadShell(CALLER_THREAD_ID, {
+          ...(options?.callerRuntimeMode !== undefined
+            ? { runtimeMode: options.callerRuntimeMode }
+            : {}),
+          ...(options?.callerInteractionMode !== undefined
+            ? { interactionMode: options.callerInteractionMode }
+            : {}),
+        }),
+      ],
+      [
+        FULL_ACCESS_THREAD_ID,
+        liveThreadShell(FULL_ACCESS_THREAD_ID, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        }),
+      ],
+      [
+        SUPERVISED_PLAN_THREAD_ID,
+        liveThreadShell(SUPERVISED_PLAN_THREAD_ID, {
+          runtimeMode: "approval-required",
+          interactionMode: "plan",
+        }),
+      ],
+      ...(options?.extraThreads ?? []),
+    ]);
 
     const invocationScope: McpInvocationContext.McpInvocationScope = {
       environmentId: LOCAL_ENV_ID,
       requestNamespace: options?.requestNamespace ?? "provider:session-boats-test",
+      ...(options?.runtimeModeCeiling !== undefined
+        ? { runtimeModeCeiling: options.runtimeModeCeiling }
+        : {}),
       thread:
         options?.clientAccess === undefined
           ? {
@@ -174,8 +232,7 @@ function makeBoatsHarness(options?: {
     const dependencies = Layer.mergeAll(
       Layer.succeed(McpInvocationContext.McpInvocationContext, invocationScope),
       Layer.mock(ThreadManagement.ThreadManagementService)({
-        getThreadShell: (threadId) =>
-          Effect.succeed(threadId === CALLER_THREAD_ID ? liveThreadShell(CALLER_THREAD_ID) : null),
+        getThreadShell: (threadId) => Effect.succeed(threads.get(threadId) ?? null),
       }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
@@ -235,6 +292,7 @@ function makeBoatsHarness(options?: {
           records.set(updated.transferId, updated);
           return Effect.succeed(updated);
         },
+        get: (transferId) => Effect.succeed(Option.fromNullishOr(records.get(transferId))),
         list: (input) =>
           Effect.succeed({
             transfers: [...records.values()].filter((record) =>
@@ -406,6 +464,40 @@ it.effect("replays repeated requestId idempotently without starting a duplicate 
     expect(status.result.transferId).toBe(first.result.transferId);
     expect(status.result.status).toBe("completed");
   }),
+);
+
+it.effect(
+  "advertises idempotentHint: false and creates distinct transfers on unkeyed repeats",
+  () =>
+    Effect.gen(function* () {
+      expect(
+        Context.getOrUndefined(BoatsToolkit.tools.t3_session_transfer.annotations, Tool.Idempotent),
+      ).toBe(false);
+
+      const harness = yield* makeBoatsHarness();
+
+      const first = yield* harness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      const second = yield* harness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+
+      expect(first.isFailure).toBe(false);
+      expect(second.isFailure).toBe(false);
+      expect(first.result.replayed).toBe(false);
+      expect(second.result.replayed).toBe(false);
+      expect(second.result.transferId).not.toBe(first.result.transferId);
+      expect(harness.startCalls).toHaveLength(2);
+    }),
 );
 
 it.effect("surfaces preflight model override blocker clearly and succeeds once supplied", () =>
@@ -619,7 +711,7 @@ it.effect("supports list, cancel, and read-only preflight actions cleanly", () =
 );
 
 it.effect(
-  "rejects direction/target mismatches, conflicting IDs, and clone-destination blockers",
+  "rejects direction/target mismatches, mismatched local_to_boat sourceEnvironmentId, conflicting IDs, and clone-destination blockers",
   () =>
     Effect.gen(function* () {
       const harness = yield* makeBoatsHarness();
@@ -645,6 +737,36 @@ it.effect(
       });
       expect(wrongTargetForLocal.isFailure).toBe(true);
       expect(wrongTargetForLocal.result.code).toBe("invalid_request");
+
+      const mismatchedSourceEnvPreflight = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        action: "preflight",
+        direction: "local_to_boat",
+        sourceEnvironmentId: EnvironmentId.make("different-environment"),
+        sourceThreadId: CALLER_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(mismatchedSourceEnvPreflight.isFailure).toBe(true);
+      expect(mismatchedSourceEnvPreflight.result.code).toBe("invalid_request");
+      expect(mismatchedSourceEnvPreflight.result.message).toContain("different-environment");
+      expect(harness.preflightCalls).toHaveLength(0);
+
+      const mismatchedSourceEnvTransfer = yield* harness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceEnvironmentId: EnvironmentId.make("different-environment"),
+        sourceThreadId: CALLER_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(mismatchedSourceEnvTransfer.isFailure).toBe(true);
+      expect(mismatchedSourceEnvTransfer.result.code).toBe("invalid_request");
+      expect(mismatchedSourceEnvTransfer.result.message).toContain("different-environment");
+      expect(harness.preflightCalls).toHaveLength(0);
+      expect(harness.startCalls).toHaveLength(0);
 
       const bothIds = yield* harness.call<{
         readonly code: string;
@@ -693,4 +815,415 @@ it.effect(
       expect(cloneHarness.startCalls).toHaveLength(1);
       expect(cloneHarness.startCalls[0]?.cloneDestinationPath).toBe("/tmp/cloned-repo");
     }),
+);
+
+it.effect(
+  "enforces caller runtime and interaction mode ceilings on transfer writes, cancels, and keyed replays",
+  () =>
+    Effect.gen(function* () {
+      const fullAccessLocalTransfer = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-existing-full-access"),
+          direction: "local_to_boat",
+          sourceEnvironmentId: LOCAL_ENV_ID,
+          sourceThreadId: FULL_ACCESS_THREAD_ID,
+          target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+        },
+        1,
+      );
+      const boatToLocalTransfer = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-existing-boat-to-local"),
+          direction: "boat_to_local",
+          sourceEnvironmentId: BOAT_ENV_ID,
+          sourceThreadId: BOAT_THREAD_ID,
+          target: { kind: "local" },
+        },
+        2,
+      );
+
+      // 1. Runtime mode below target local thread (approval-required and auto-accept-edits) refused before preflight/start.
+      for (const callerRuntimeMode of ["approval-required", "auto-accept-edits"] as const) {
+        const harness = yield* makeBoatsHarness({
+          callerRuntimeMode,
+          callerInteractionMode: "default",
+          initialRecords: [fullAccessLocalTransfer, boatToLocalTransfer],
+        });
+
+        const refusedTransfer = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          direction: "local_to_boat",
+          sourceThreadId: FULL_ACCESS_THREAD_ID,
+          target: { kind: "boat", machineId: "machine-1" },
+        });
+        expect(refusedTransfer.isFailure).toBe(true);
+        expect(refusedTransfer.result.code).toBe("runtime_mode_escalation_denied");
+        expect(harness.preflightCalls).toHaveLength(0);
+        expect(harness.startCalls).toHaveLength(0);
+
+        const refusedReplay = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          transferId: fullAccessLocalTransfer.transferId,
+        });
+        expect(refusedReplay.isFailure).toBe(true);
+        expect(refusedReplay.result.code).toBe("runtime_mode_escalation_denied");
+
+        const refusedCancelLocal = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          action: "cancel",
+          transferId: fullAccessLocalTransfer.transferId,
+        });
+        expect(refusedCancelLocal.isFailure).toBe(true);
+        expect(refusedCancelLocal.result.code).toBe("runtime_mode_escalation_denied");
+        expect(harness.cancelCalls).toHaveLength(0);
+
+        const refusedBoatToLocal = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          direction: "boat_to_local",
+          sourceEnvironmentId: BOAT_ENV_ID,
+          sourceThreadId: BOAT_THREAD_ID,
+        });
+        expect(refusedBoatToLocal.isFailure).toBe(true);
+        expect(refusedBoatToLocal.result.code).toBe("capability_denied");
+        expect(harness.preflightCalls).toHaveLength(0);
+        expect(harness.startCalls).toHaveLength(0);
+
+        const refusedCancelBoatToLocal = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          action: "cancel",
+          transferId: boatToLocalTransfer.transferId,
+        });
+        expect(refusedCancelBoatToLocal.isFailure).toBe(true);
+        expect(refusedCancelBoatToLocal.result.code).toBe("capability_denied");
+        expect(harness.cancelCalls).toHaveLength(0);
+
+        const refusedReplayBoatToLocal = yield* harness.call<{
+          readonly code: string;
+          readonly message: string;
+        }>("t3_session_transfer", {
+          transferId: boatToLocalTransfer.transferId,
+        });
+        expect(refusedReplayBoatToLocal.isFailure).toBe(true);
+        expect(refusedReplayBoatToLocal.result.code).toBe("capability_denied");
+      }
+
+      // 2. Plan-mode caller targeting a default-mode local thread or boat_to_local is refused before preflight/start.
+      const planHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "full-access",
+        callerInteractionMode: "plan",
+        initialRecords: [fullAccessLocalTransfer, boatToLocalTransfer],
+      });
+
+      const planTargetingDefault = yield* planHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: FULL_ACCESS_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(planTargetingDefault.isFailure).toBe(true);
+      expect(planTargetingDefault.result.code).toBe("interaction_mode_escalation_denied");
+      expect(planHarness.preflightCalls).toHaveLength(0);
+      expect(planHarness.startCalls).toHaveLength(0);
+
+      const planCancelDefault = yield* planHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        action: "cancel",
+        transferId: fullAccessLocalTransfer.transferId,
+      });
+      expect(planCancelDefault.isFailure).toBe(true);
+      expect(planCancelDefault.result.code).toBe("interaction_mode_escalation_denied");
+      expect(planHarness.cancelCalls).toHaveLength(0);
+
+      const planBoatToLocal = yield* planHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+      });
+      expect(planBoatToLocal.isFailure).toBe(true);
+      expect(planBoatToLocal.result.code).toBe("capability_denied");
+      expect(planHarness.preflightCalls).toHaveLength(0);
+      expect(planHarness.startCalls).toHaveLength(0);
+
+      // Plan-mode caller transferring itself succeeds because its own modes stay within its ceiling.
+      const planSelfTransfer = yield* planHarness.call<{
+        readonly transferId: SessionTransferId;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(planSelfTransfer.isFailure).toBe(false);
+      expect(planHarness.startCalls).toHaveLength(1);
+
+      // 3. Lower-mode caller whose limits cover the selected local thread succeeds (transfer + cancel).
+      const coveredLocalHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "auto-accept-edits",
+        callerInteractionMode: "default",
+      });
+      const coveredStart = yield* coveredLocalHarness.call<{
+        readonly transferId: SessionTransferId;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        sourceThreadId: SUPERVISED_PLAN_THREAD_ID,
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(coveredStart.isFailure).toBe(false);
+      expect(coveredLocalHarness.startCalls).toHaveLength(1);
+
+      const coveredCancel = yield* coveredLocalHarness.call<{
+        readonly status: string;
+      }>("t3_session_transfer", {
+        action: "cancel",
+        transferId: coveredStart.result.transferId,
+      });
+      expect(coveredCancel.isFailure).toBe(false);
+      expect(coveredCancel.result.status).toBe("cancelled");
+      expect(coveredLocalHarness.cancelCalls).toEqual([coveredStart.result.transferId]);
+
+      // 4. Broadest-access caller (including under an admin runtimeModeCeiling) succeeds for boat_to_local transfer + cancel.
+      const ceilingHarness = yield* makeBoatsHarness({
+        callerRuntimeMode: "auto",
+        callerInteractionMode: "default",
+        runtimeModeCeiling: "auto",
+      });
+      const ceilingBoatToLocal = yield* ceilingHarness.call<{
+        readonly transferId: SessionTransferId;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+      });
+      expect(ceilingBoatToLocal.isFailure).toBe(false);
+      expect(ceilingHarness.startCalls).toHaveLength(1);
+
+      const ceilingCancel = yield* ceilingHarness.call<{
+        readonly status: string;
+      }>("t3_session_transfer", {
+        action: "cancel",
+        transferId: ceilingBoatToLocal.result.transferId,
+      });
+      expect(ceilingCancel.isFailure).toBe(false);
+      expect(ceilingCancel.result.status).toBe("cancelled");
+      expect(ceilingHarness.cancelCalls).toEqual([ceilingBoatToLocal.result.transferId]);
+    }),
+);
+
+it.effect(
+  "finds and replays the oldest of 51 persisted terminal transfers via direct SQLite lookup",
+  () =>
+    Effect.gen(function* () {
+      const requestNamespace = "provider:session-boats-51-test";
+      const oldestRequestId = "oldest-transfer-replay-key";
+      const crypto = yield* Digest.Digest;
+      const keyBytes = new TextEncoder().encode(
+        JSON.stringify([requestNamespace, oldestRequestId]),
+      );
+      const digest = yield* crypto.digest(Digest.sha256, keyBytes);
+      const oldestTransferId = SessionTransferId.make(`tx-mcp-${Hex.encode(digest).slice(0, 24)}`);
+
+      const baseServices = Layer.mergeAll(
+        SqlitePersistence.layerMemory,
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getDescriptor: Effect.succeed({
+            environmentId: LOCAL_ENV_ID,
+            label: "Local Mac",
+            platform: { os: "darwin", arch: "arm64" },
+            serverVersion: "0.0.0-test",
+          } as never),
+        }),
+        Layer.mock(BoatSupervisor.BoatSupervisor)({}),
+        Layer.mock(SessionTransferEndpointService.SessionTransferEndpointService)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectionStoreV2.ProjectionStoreV2)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({}),
+      );
+
+      const repoLayer = SessionTransferRepository.layer.pipe(Layer.provide(baseServices));
+      const realCoordinatorLayer = SessionTransferCoordinator.layer.pipe(
+        Layer.provide(Layer.mergeAll(baseServices, repoLayer)),
+      );
+
+      let spyPreflightCount = 0;
+      let spyStartCount = 0;
+
+      const spyCoordinatorLayer = Layer.effect(
+        SessionTransferCoordinator.SessionTransferCoordinator,
+        Effect.gen(function* () {
+          const real = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+          return SessionTransferCoordinator.SessionTransferCoordinator.of({
+            ...real,
+            preflight: (input) => {
+              spyPreflightCount += 1;
+              return real.preflight(input);
+            },
+            start: (input) => {
+              spyStartCount += 1;
+              return real.start(input);
+            },
+          });
+        }),
+      ).pipe(Layer.provide(realCoordinatorLayer));
+
+      const invocationScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: LOCAL_ENV_ID,
+        requestNamespace,
+        thread: {
+          threadId: CALLER_THREAD_ID,
+          providerSessionId: requestNamespace,
+          providerInstanceId: CODEX_MODEL.instanceId,
+        },
+        client: undefined,
+        capabilities: new Set(["orchestration"] as const),
+        issuedAt: 1,
+      };
+
+      const fullDeps = Layer.mergeAll(
+        baseServices,
+        repoLayer,
+        spyCoordinatorLayer,
+        Layer.succeed(McpInvocationContext.McpInvocationContext, invocationScope),
+        Layer.mock(ThreadManagement.ThreadManagementService)({
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              threadId === CALLER_THREAD_ID ? liveThreadShell(CALLER_THREAD_ID) : null,
+            ),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const repo = yield* SessionTransferRepository.SessionTransferRepository;
+        const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+        for (let i = 0; i < 51; i += 1) {
+          const ts = IsoDateTime.make(`2026-11-28T05:00:${String(i).padStart(2, "0")}.000Z`);
+          const transferId =
+            i === 0
+              ? oldestTransferId
+              : SessionTransferId.make(`tx-terminal-${String(i).padStart(2, "0")}`);
+          yield* repo.insertIfAbsent({
+            transferId,
+            direction: "local_to_boat",
+            sourceEnvironmentId: LOCAL_ENV_ID,
+            sourceEnvironmentName: TrimmedNonEmptyString.make("Local Mac"),
+            sourceMachineId: null,
+            sourceProjectId: LOCAL_PROJECT_ID,
+            sourceThreadId: CALLER_THREAD_ID,
+            destinationEnvironmentId: BOAT_ENV_ID,
+            destinationEnvironmentName: TrimmedNonEmptyString.make("dev-boat"),
+            destinationMachineId: TrimmedNonEmptyString.make("machine-1"),
+            destinationProjectId: BOAT_PROJECT_ID,
+            destinationThreadId: ThreadId.make(`thread-dest-${i}`),
+            phase: "completed",
+            phaseDetail: null,
+            sourceWasRunning: false,
+            autoResume: true,
+            hadPendingRuntimeRequest: false,
+            destinationBranch: null,
+            destinationWorktreePath: null,
+            modelSelectionOverride: null,
+            cloneDestinationPath: null,
+            warnings: [],
+            errorMessage: null,
+            createdAt: ts,
+            updatedAt: ts,
+            completedAt: ts,
+          });
+        }
+
+        // Confirm the list endpoint itself truncates at 50 and omits the oldest record.
+        const { transfers: recent } = yield* coordinator.list({ activeOnly: false });
+        expect(recent).toHaveLength(50);
+        expect(recent.some((record) => record.transferId === oldestTransferId)).toBe(false);
+
+        const toolkit = yield* BoatsToolkit.pipe(
+          Effect.provide(McpToolAccess.HandlersLayer.layer(BoatsHandlers.layer)),
+        );
+
+        const callTool = <A>(params: Record<string, unknown>) =>
+          toolkit.handle("t3_session_transfer" as never, params as never).pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.orDie,
+            Effect.map((results) => {
+              const first = results[0];
+              if (first === undefined) {
+                throw new Error("No handler result returned for t3_session_transfer");
+              }
+              return { isFailure: first.isFailure, result: first.result as A };
+            }),
+          );
+
+        const statusByRequestId = yield* callTool<{
+          readonly transferId: SessionTransferId;
+          readonly status: string;
+        }>({
+          action: "status",
+          requestId: oldestRequestId,
+        });
+        expect(statusByRequestId.isFailure).toBe(false);
+        expect(statusByRequestId.result.transferId).toBe(oldestTransferId);
+        expect(statusByRequestId.result.status).toBe("completed");
+
+        const statusByTransferId = yield* callTool<{
+          readonly transferId: SessionTransferId;
+          readonly status: string;
+        }>({
+          action: "status",
+          transferId: oldestTransferId,
+        });
+        expect(statusByTransferId.isFailure).toBe(false);
+        expect(statusByTransferId.result.transferId).toBe(oldestTransferId);
+        expect(statusByTransferId.result.status).toBe("completed");
+
+        const replayByRequestId = yield* callTool<{
+          readonly transferId: SessionTransferId;
+          readonly status: string;
+          readonly replayed: boolean;
+        }>({
+          action: "transfer",
+          direction: "local_to_boat",
+          target: { kind: "boat", machineId: "machine-1" },
+          requestId: oldestRequestId,
+        });
+        expect(replayByRequestId.isFailure).toBe(false);
+        expect(replayByRequestId.result.replayed).toBe(true);
+        expect(replayByRequestId.result.transferId).toBe(oldestTransferId);
+        expect(replayByRequestId.result.status).toBe("completed");
+
+        const replayByTransferId = yield* callTool<{
+          readonly transferId: SessionTransferId;
+          readonly status: string;
+          readonly replayed: boolean;
+        }>({
+          action: "transfer",
+          transferId: oldestTransferId,
+        });
+        expect(replayByTransferId.isFailure).toBe(false);
+        expect(replayByTransferId.result.replayed).toBe(true);
+        expect(replayByTransferId.result.transferId).toBe(oldestTransferId);
+        expect(replayByTransferId.result.status).toBe("completed");
+
+        expect(spyPreflightCount).toBe(0);
+        expect(spyStartCount).toBe(0);
+      }).pipe(Effect.provide(fullDeps));
+    }).pipe(Effect.provide(NodeCrypto.layer)),
 );

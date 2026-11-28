@@ -1882,70 +1882,98 @@ function setupTwoServerEnvironment(options?: {
 }): Effect.Effect<TwoServerEnvironment> {
   return Effect.gen(function* () {
     const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-xfer-e2e-"));
-    const localStateDir = NodePath.join(rootDir, "local-state");
-    const boatStateDir = NodePath.join(rootDir, "boat-state");
-    NodeFS.mkdirSync(localStateDir, { recursive: true });
-    NodeFS.mkdirSync(boatStateDir, { recursive: true });
+    let boatNode: SailServerNode | null = null;
+    let proxy: BoatDaemonProxyHandle | null = null;
+    let localNode: SailServerNode | null = null;
 
-    const localEnvId = EnvironmentId.make("env-local-e2e");
-    const boatEnvId = EnvironmentId.make("env-boat-e2e");
-    const boatMachineId = "boat-machine-e2e";
-    const upstreamBearerToken = `boat-upstream-${NodeCrypto.randomBytes(8).toString("hex")}`;
-    const proxyBearerToken = `boat-proxy-${NodeCrypto.randomBytes(8).toString("hex")}`;
-
-    const defaultProviders = [
-      makeServerProvider("claudeAgent", "claudeAgent", ["claude-sonnet-4-6"]),
-      makeServerProvider("codex", "codex", ["gpt-5.4"]),
-    ];
-
-    const boatNode = yield* startSailServerNode({
-      role: "boat",
-      environmentId: boatEnvId,
-      label: "dev-boat",
-      stateDir: boatStateDir,
-      providers: options?.boatProviders ?? defaultProviders,
-      upstreamBearerToken,
+    const cleanupPartial = Effect.gen(function* () {
+      if (localNode !== null) {
+        yield* localNode.close().pipe(Effect.ignore);
+      }
+      if (proxy !== null) {
+        const activeProxy = proxy;
+        yield* Effect.promise(() => activeProxy.close()).pipe(Effect.ignore);
+      }
+      if (boatNode !== null) {
+        yield* boatNode.close().pipe(Effect.ignore);
+      }
+      yield* Effect.sync(() => {
+        NodeFS.rmSync(rootDir, { recursive: true, force: true });
+      }).pipe(Effect.ignore);
     });
 
-    const proxy = yield* Effect.promise(() =>
-      startBoatDaemonProxy({
-        upstreamBaseUrl: boatNode.baseUrl,
+    return yield* Effect.gen(function* () {
+      const localStateDir = NodePath.join(rootDir, "local-state");
+      const boatStateDir = NodePath.join(rootDir, "boat-state");
+      NodeFS.mkdirSync(localStateDir, { recursive: true });
+      NodeFS.mkdirSync(boatStateDir, { recursive: true });
+
+      const localEnvId = EnvironmentId.make("env-local-e2e");
+      const boatEnvId = EnvironmentId.make("env-boat-e2e");
+      const boatMachineId = "boat-machine-e2e";
+      const upstreamBearerToken = `boat-upstream-${NodeCrypto.randomBytes(8).toString("hex")}`;
+      const proxyBearerToken = `boat-proxy-${NodeCrypto.randomBytes(8).toString("hex")}`;
+
+      const defaultProviders = [
+        makeServerProvider("claudeAgent", "claudeAgent", ["claude-sonnet-4-6"]),
+        makeServerProvider("codex", "codex", ["gpt-5.4"]),
+      ];
+
+      boatNode = yield* startSailServerNode({
+        role: "boat",
+        environmentId: boatEnvId,
+        label: "dev-boat",
+        stateDir: boatStateDir,
+        providers: options?.boatProviders ?? defaultProviders,
         upstreamBearerToken,
-        proxyBearerToken,
-        initialState: options?.initialBoatState ?? "idle",
-      }),
-    );
+      });
 
-    const localNode = yield* startSailServerNode({
-      role: "local",
-      environmentId: localEnvId,
-      label: "Local MacBook",
-      stateDir: localStateDir,
-      providers: options?.localProviders ?? defaultProviders,
-      boatProxy: proxy,
-      boatMachineId,
-      boatMachineName: "dev-boat",
-      boatEnvironmentId: boatEnvId,
-      ...(options?.daemonProjects !== undefined ? { daemonProjects: options.daemonProjects } : {}),
-    });
-
-    return {
-      rootDir,
-      localNode,
-      boatNode,
-      proxy,
-      localEnvId,
-      boatEnvId,
-      boatMachineId,
-      teardown: () =>
-        Effect.gen(function* () {
-          yield* localNode.close();
-          yield* Effect.promise(() => proxy.close());
-          yield* boatNode.close();
-          expect(proxy.isListening()).toBe(false);
-          NodeFS.rmSync(rootDir, { recursive: true, force: true });
+      const startedBoatNode = boatNode;
+      proxy = yield* Effect.promise(() =>
+        startBoatDaemonProxy({
+          upstreamBaseUrl: startedBoatNode.baseUrl,
+          upstreamBearerToken,
+          proxyBearerToken,
+          initialState: options?.initialBoatState ?? "idle",
         }),
-    };
+      );
+
+      const startedProxy = proxy;
+      localNode = yield* startSailServerNode({
+        role: "local",
+        environmentId: localEnvId,
+        label: "Local MacBook",
+        stateDir: localStateDir,
+        providers: options?.localProviders ?? defaultProviders,
+        boatProxy: startedProxy,
+        boatMachineId,
+        boatMachineName: "dev-boat",
+        boatEnvironmentId: boatEnvId,
+        ...(options?.daemonProjects !== undefined
+          ? { daemonProjects: options.daemonProjects }
+          : {}),
+      });
+
+      const startedLocalNode = localNode;
+
+      return {
+        rootDir,
+        localNode: startedLocalNode,
+        boatNode: startedBoatNode,
+        proxy: startedProxy,
+        localEnvId,
+        boatEnvId,
+        boatMachineId,
+        teardown: () =>
+          Effect.gen(function* () {
+            yield* startedLocalNode.close();
+            yield* Effect.promise(() => startedProxy.close());
+            yield* startedBoatNode.close();
+            expect(startedProxy.isListening()).toBe(false);
+            NodeFS.rmSync(rootDir, { recursive: true, force: true });
+          }),
+      };
+    }).pipe(Effect.onError(() => cleanupPartial));
   });
 }
 

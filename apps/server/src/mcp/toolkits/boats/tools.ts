@@ -51,7 +51,7 @@ const SessionTransferTool = Tool.make("t3_session_transfer", {
     Digest.Digest,
   ],
   description:
-    "Transfer a thread between Local and a Boat machine (`local_to_boat` or `boat_to_local`), or inspect/cancel transfers. Pass `requestId` for idempotent retries.",
+    "Transfer a thread between Local and Boat, or inspect/cancel transfers. Pass `requestId`/`transferId` to replay an existing transfer (not retry a failed one).",
   parameters: Schema.Struct({
     action: Schema.optional(SessionTransferAction),
     direction: Schema.optional(SessionTransferDirection),
@@ -78,6 +78,6 @@ const SessionTransferTool = Tool.make("t3_session_transfer", {
 })
   .annotate(Tool.Readonly, false)
   .annotate(Tool.Destructive, true)
-  .annotate(Tool.Idempotent, true);
+  .annotate(Tool.Idempotent, false);
 
 export const BoatsToolkit = Toolkit.make(BoatsReadTool, SessionTransferTool);

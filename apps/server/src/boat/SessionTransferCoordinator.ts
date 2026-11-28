@@ -1955,6 +1955,9 @@ export interface SessionTransferCoordinatorShape {
   readonly retry: (
     input: SessionTransferRetryInput,
   ) => Effect.Effect<SessionTransferRecord, SessionTransferError>;
+  readonly get: (
+    transferId: SessionTransferId,
+  ) => Effect.Effect<Option.Option<SessionTransferRecord>, SessionTransferError>;
   readonly list: (
     input: SessionTransferListInput,
   ) => Effect.Effect<SessionTransferListResult, SessionTransferError>;
@@ -2943,6 +2946,15 @@ const make = Effect.gen(function* () {
         "unsupported",
         "boat_to_local transfer requires a local target.",
       );
+    }
+    if (input.direction === "local_to_boat") {
+      const localEnv = yield* serverEnvironment.getDescriptor;
+      if (input.sourceEnvironmentId !== localEnv.environmentId) {
+        return yield* toSessionTransferError(
+          "invalid_request",
+          `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${localEnv.environmentId}).`,
+        );
+      }
     }
 
     const boatAccess = yield* input.target.kind === "boat"
@@ -4660,6 +4672,18 @@ const make = Effect.gen(function* () {
     input: SessionTransferStartInput,
     transferId: SessionTransferId,
   ) {
+    const localEnv = yield* serverEnvironment.getDescriptor;
+    if (
+      input.direction === "local_to_boat" &&
+      input.sourceEnvironmentId !== localEnv.environmentId
+    ) {
+      return yield* toSessionTransferError(
+        "invalid_request",
+        `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${localEnv.environmentId}).`,
+        transferId,
+      );
+    }
+
     // Idempotent retry by transferId.
     const existingById = yield* repository
       .getById(transferId)
@@ -4690,8 +4714,6 @@ const make = Effect.gen(function* () {
         existingForThread.value.transferId,
       );
     }
-
-    const localEnv = yield* serverEnvironment.getDescriptor;
 
     // Resolve initial source projectId & environment names, and enforce running confirmation +
     // destination model validation BEFORE persisting / launching the worker or calling prepareSource.
@@ -5383,6 +5405,18 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const get: SessionTransferCoordinatorShape["get"] = Effect.fn("SessionTransferCoordinator.get")(
+    function* (transferId) {
+      return yield* repository
+        .getById(transferId)
+        .pipe(
+          Effect.mapError((error) =>
+            toSessionTransferError("internal", error.message, transferId, error),
+          ),
+        );
+    },
+  );
+
   const list: SessionTransferCoordinatorShape["list"] = Effect.fn(
     "SessionTransferCoordinator.list",
   )(function* (input) {
@@ -5614,6 +5648,7 @@ const make = Effect.gen(function* () {
     start,
     cancel,
     retry,
+    get,
     list,
     subscribe,
     reconcileOnStartup,

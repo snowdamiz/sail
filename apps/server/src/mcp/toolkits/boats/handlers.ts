@@ -13,12 +13,18 @@ import {
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
+import * as Option from "effect/Option";
 import * as BoatSupervisor from "../../../boat/BoatSupervisor.ts";
 import * as SessionTransferCoordinator from "../../../boat/SessionTransferCoordinator.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { unavailable } from "../../threadAccess.ts";
+import {
+  assertBroadestAccess,
+  assertTargetWithinLimits,
+  type Caller,
+  unavailable,
+} from "../../threadAccess.ts";
 import { BoatsToolkit } from "./tools.ts";
 
 function mapSessionTransferError(error: SessionTransferError): OrchestratorMcpFailure {
@@ -30,6 +36,7 @@ function mapSessionTransferError(error: SessionTransferError): OrchestratorMcpFa
           : "invalid_request",
         message: error.message,
       });
+    case "invalid_request":
     case "unsupported":
     case "preflight_required":
     case "invalid_phase":
@@ -93,17 +100,27 @@ const resolveTransferCoordinates = Effect.fn("mcp.resolveSessionTransferCoordina
   const scope = yield* McpInvocationContext.McpInvocationContext;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
 
-  let sourceEnvironmentId = input.sourceEnvironmentId;
-  if (sourceEnvironmentId === undefined) {
-    if (direction === "local_to_boat") {
-      const descriptor = yield* serverEnvironment.getDescriptor;
-      sourceEnvironmentId = descriptor.environmentId;
-    } else {
+  let sourceEnvironmentId: EnvironmentId;
+  if (direction === "local_to_boat") {
+    const descriptor = yield* serverEnvironment.getDescriptor;
+    if (
+      input.sourceEnvironmentId !== undefined &&
+      input.sourceEnvironmentId !== descriptor.environmentId
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${descriptor.environmentId}).`,
+      });
+    }
+    sourceEnvironmentId = descriptor.environmentId;
+  } else {
+    if (input.sourceEnvironmentId === undefined) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: "sourceEnvironmentId is required for boat_to_local transfers.",
       });
     }
+    sourceEnvironmentId = input.sourceEnvironmentId;
   }
 
   const sourceThreadId =
@@ -139,6 +156,35 @@ const resolveTransferCoordinates = Effect.fn("mcp.resolveSessionTransferCoordina
   }
 
   return { direction, sourceEnvironmentId, sourceThreadId, target };
+});
+
+const assertSessionTransferAccess = Effect.fn("mcp.assertSessionTransferAccess")(function* (
+  caller: Caller,
+  target: {
+    readonly direction: SessionTransferDirection;
+    readonly sourceThreadId: ThreadId;
+    readonly action: "transfer" | "cancel";
+  },
+) {
+  if (target.direction === "boat_to_local") {
+    yield* assertBroadestAccess(
+      caller,
+      target.action === "cancel"
+        ? "cancel a Boat-to-Local session transfer"
+        : "transfer a Boat session to Local",
+    );
+    return;
+  }
+
+  const sourceThread =
+    target.sourceThreadId === caller.scope.thread?.threadId
+      ? (caller.caller ?? null)
+      : yield* caller.threads
+          .getThreadShell(target.sourceThreadId)
+          .pipe(Effect.mapError(unavailable));
+  if (sourceThread !== null && sourceThread.deletedAt === null) {
+    yield* assertTargetWithinLimits(caller.limits, sourceThread);
+  }
 });
 
 function formatPreflightBlockerFailure(
@@ -262,16 +308,16 @@ const handleSessionTransferRead = Effect.fn("mcp.sessionTransferRead")(function*
         message: "status requires transferId or requestId.",
       });
     }
-    const { transfers } = yield* coordinator
-      .list({ activeOnly: false })
+    const foundOption = yield* coordinator
+      .get(lookupId)
       .pipe(Effect.mapError(mapSessionTransferError));
-    const found = transfers.find((record) => record.transferId === lookupId);
-    if (found === undefined) {
+    if (Option.isNone(foundOption)) {
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message: `Session transfer '${lookupId}' was not found.`,
       });
     }
+    const found = foundOption.value;
     return {
       transferId: found.transferId,
       status: found.phase,
@@ -295,6 +341,7 @@ const handleSessionTransferRead = Effect.fn("mcp.sessionTransferRead")(function*
 
 const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(function* (
   input: SessionTransferToolInput,
+  caller: Caller,
 ) {
   const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
   const action = input.action ?? "transfer";
@@ -307,6 +354,20 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
         message: "cancel requires transferId or requestId.",
       });
     }
+    const existingOption = yield* coordinator
+      .get(lookupId)
+      .pipe(Effect.mapError(mapSessionTransferError));
+    if (Option.isNone(existingOption)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `Session transfer '${lookupId}' was not found.`,
+      });
+    }
+    yield* assertSessionTransferAccess(caller, {
+      direction: existingOption.value.direction,
+      sourceThreadId: existingOption.value.sourceThreadId,
+      action: "cancel",
+    });
     const cancelled = yield* coordinator
       .cancel({ transferId: lookupId })
       .pipe(Effect.mapError(mapSessionTransferError));
@@ -317,14 +378,19 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
     };
   }
 
-  // Idempotent lookup by requestId or explicit transferId before running preflight/start.
+  // Direct lookup by requestId or explicit transferId before running preflight/start.
   const effectiveTransferId = yield* resolveExplicitTransferId(input);
   if (effectiveTransferId !== undefined) {
-    const { transfers } = yield* coordinator
-      .list({ activeOnly: false })
+    const existingOption = yield* coordinator
+      .get(effectiveTransferId)
       .pipe(Effect.mapError(mapSessionTransferError));
-    const existing = transfers.find((record) => record.transferId === effectiveTransferId);
-    if (existing !== undefined) {
+    if (Option.isSome(existingOption)) {
+      const existing = existingOption.value;
+      yield* assertSessionTransferAccess(caller, {
+        direction: existing.direction,
+        sourceThreadId: existing.sourceThreadId,
+        action: "transfer",
+      });
       return {
         transferId: existing.transferId,
         status: existing.phase,
@@ -335,6 +401,12 @@ const handleSessionTransferWrite = Effect.fn("mcp.sessionTransferWrite")(functio
   }
 
   const coords = yield* resolveTransferCoordinates(input);
+  yield* assertSessionTransferAccess(caller, {
+    direction: coords.direction,
+    sourceThreadId: coords.sourceThreadId,
+    action: "transfer",
+  });
+
   const preflight = yield* coordinator
     .preflight({
       ...coords,
@@ -402,6 +474,8 @@ export const layer = McpToolAccess.toLayer(BoatsToolkit, {
   t3_session_transfer: McpToolAccess.either(
     (input) => input.action === "list" || input.action === "status" || input.action === "preflight",
     McpToolAccess.reads((input) => handleSessionTransferRead(input)),
-    McpToolAccess.writes((input) => handleSessionTransferWrite(input)),
+    McpToolAccess.writes((input, caller) => handleSessionTransferWrite(input, caller), {
+      what: "transfer sessions",
+    }),
   ),
 });
