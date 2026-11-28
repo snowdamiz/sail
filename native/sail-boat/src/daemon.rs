@@ -714,12 +714,6 @@ impl Daemon {
     }
 
     async fn ensure_boat_available(&self) -> std::result::Result<(), CmdErr> {
-        if self.boat.is_available() {
-            self.boat.refresh_discovery().await;
-            if self.boat.is_available() {
-                return Ok(());
-            }
-        }
         let _busy = self.busy();
         self.boat.ensure_available().await.map_err(err)
     }

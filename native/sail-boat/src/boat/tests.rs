@@ -384,9 +384,7 @@ fi
             Duration::from_millis(80),
         )
         .await;
-
         let mgr = manager(dir.path(), base, Some(ext_bin));
-
         let barrier = Arc::new(tokio::sync::Barrier::new(3));
         let launch = || {
             let mgr = mgr.clone();
@@ -409,7 +407,6 @@ fi
         let dir = tempfile::tempdir().unwrap();
         let ext_bin = dir.path().join("ext-boat");
         write_script(&ext_bin, &make_version_script("1.0.0", ""));
-
         let prod_script = make_version_script("1.0.10", "echo '{\"event\":\"up_to_date\"}'");
         let base = spawn_download_server(
             prod_script.into_bytes(),
@@ -418,7 +415,6 @@ fi
             Duration::from_secs(5),
         )
         .await;
-
         let admitted = Arc::new(Notify::new());
         let signal = admitted.clone();
         let mgr = Manager::new_for_test(
@@ -427,7 +423,6 @@ fi
             Arc::new(|| 1000),
             Arc::new(move || signal.notify_one()),
         );
-
         let mgr_bg = mgr.clone();
         let task = tokio::spawn(async move {
             let _ = mgr_bg.update_now().await;
@@ -436,7 +431,6 @@ fi
             .await
             .unwrap();
         assert_eq!(mgr.status().update, BoatCliUpdateState::Updating);
-
         task.abort();
         let _ = task.await;
         assert_eq!(mgr.status().update, BoatCliUpdateState::Idle);
@@ -501,7 +495,6 @@ fi
             .unwrap();
         assert!(promoted.join(EXE_NAME).is_file());
         assert_eq!(std::fs::read_dir(&promoted).unwrap().count(), 1);
-
         std::fs::remove_file(cli.join("state.json")).unwrap();
         std::fs::create_dir(cli.join("state.json")).unwrap();
         assert!(
@@ -516,7 +509,6 @@ fi
         assert!(mgr.commit_up_to_date(&cli, Some("1.0.0".into())).is_err());
         mgr.record_failure();
         assert_eq!(mgr.state.lock().unwrap().receipt, previous);
-
         std::fs::remove_dir(cli.join("state.json")).unwrap();
         let staged = StagingDirGuard::create(&cli).unwrap();
         write_script(&staged.bin().unwrap(), &make_version_script("2.0.0", ""));
@@ -648,7 +640,6 @@ fi
             "truncated"
         );
         assert!(bin.exists());
-
         persist_receipt(
             &cli,
             &Receipt {
@@ -667,7 +658,6 @@ fi
         ));
         assert_eq!(receipt(&cli).active_id.as_deref(), Some("aaaa"));
         assert_eq!(receipt(&cli).previous_id, None);
-
         for alias in ["aaaa", "AAAA"] {
             persist_receipt(
                 &cli,
@@ -781,7 +771,6 @@ fi
         write_script(&external, &make_version_script("1.0.0", ""));
         mgr.refresh_discovery().await;
         assert_eq!(mgr.acquire_lease().unwrap().path(), external);
-
         let outside = dir.path().join("outside");
         let bin = outside.join("aaaa").join(EXE_NAME);
         write_script(&bin, &make_version_script("1.0.0", ""));
@@ -800,7 +789,6 @@ fi
         assert!(load_generation(&cli, "aaaa").is_none());
         assert!(remove_generation(&cli, "aaaa").is_err());
         assert!(bin.exists());
-
         let staging = cli.join("staging");
         std::fs::create_dir_all(&staging).unwrap();
         write_script(&staging.join("stray"), "");
@@ -824,7 +812,6 @@ fi
         write_script(&bin, "#!/nonexistent-interpreter\n");
         mgr.refresh_discovery().await;
         assert_eq!(mgr.status().management, BoatCliManagement::External);
-
         let override_bin = dir.path().join("override");
         let mut config = discovery(String::new(), None);
         config.override_bin = Some(override_bin.clone().into_os_string());
@@ -886,12 +873,24 @@ fi
         write_script(&prev, &make_version_script("1.0.0", ""));
         let broken = seed(&cli, "bbbb", Some("aaaa"), "#!/nonexistent-interpreter\n");
         let mgr = manager(dir.path(), String::new(), None);
+        let receipt_path = cli.join("state.json");
+        let original = receipt(&cli);
+        std::fs::remove_file(&receipt_path).unwrap();
+        std::fs::create_dir(&receipt_path).unwrap();
+        mgr.probe_initial_version().await;
+        mgr.collect_retired();
+        assert_eq!(mgr.acquire_lease().unwrap().path(), broken);
+        assert_eq!(mgr.state.lock().unwrap().receipt, original);
+        assert!(broken.exists() && prev.exists());
+        std::fs::remove_dir(&receipt_path).unwrap();
+        persist_receipt(&cli, &original).unwrap();
         mgr.probe_initial_version().await;
         assert_eq!(mgr.status().management, BoatCliManagement::Managed);
         assert_eq!(mgr.status().version.as_deref(), Some("1.0.0"));
         assert_eq!(mgr.acquire_lease().unwrap().path(), prev);
         assert!(mgr.state.lock().unwrap().previous_gen.is_none());
-        assert!(!broken.parent().unwrap().exists());
+        mgr.collect_retired();
+        assert!(broken.exists());
         assert_eq!(receipt(&cli).active_id.as_deref(), Some("aaaa"));
         assert_eq!(receipt(&cli).previous_id, None);
     }
@@ -900,23 +899,35 @@ fi
     async fn damaged_active_without_rollback_repairs_via_ensure_available_with_no_update() {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("cli");
-        let broken = seed(&cli, "bbbb", None, "#!/nonexistent-interpreter\n");
+        let prev = cli.join("generations/aaaa").join(EXE_NAME);
+        write_script(&prev, "#!/bin/sh\nexit 1\n");
+        let broken = seed(&cli, "bbbb", Some("aaaa"), "#!/bin/sh\nexit 1\n");
         let base = spawn_download_server(
             make_version_script("1.2.0", "").into_bytes(), None, Arc::new(AtomicUsize::new(0)), Duration::ZERO,
         ).await;
         let mgr = Manager::new_inner(
             Some(cli.clone()), discovery(base, None), Arc::new(|| 1000), Arc::new(|| {}), false, automatic_updates_enabled(Some("1")),
         );
+        let original = receipt(&cli);
         mgr.probe_initial_version().await;
+        mgr.collect_retired();
         assert!(!mgr.is_available());
-        assert_eq!(mgr.status().management, BoatCliManagement::Missing);
-        assert!(receipt(&cli).enrolled && receipt(&cli).active_id.is_none());
-        assert!(!broken.parent().unwrap().exists());
-        mgr.ensure_available().await.unwrap();
+        assert_eq!(receipt(&cli), original);
+        assert!(broken.exists() && prev.exists());
+        let mgr = Manager::new_inner(Some(cli.clone()), mgr.discovery.clone(), Arc::new(|| 1000), Arc::new(|| {}), false, false);
+        let (tx, rx) = watch::channel(None);
+        mgr.state.lock().unwrap().in_flight = Some(rx);
+        let setup = mgr.ensure_available();
+        tokio::pin!(setup);
+        assert!(futures_util::poll!(&mut setup).is_pending());
+        mgr.state.lock().unwrap().in_flight = None;
+        tx.send(Some(Err(UpdateError::Failed("transient".into())))).unwrap();
+        setup.await.unwrap();
+        assert!(!mgr.status().auto_update);
         assert!(mgr.is_available());
         assert_eq!(mgr.status().management, BoatCliManagement::Managed);
         assert_eq!(mgr.status().version.as_deref(), Some("1.2.0"));
-        assert!(!mgr.status().auto_update);
+        assert!(!broken.exists() && !prev.exists());
     }
 
     #[tokio::test]
@@ -959,6 +970,15 @@ fi
             mgr.refresh_discovery().await;
             assert_eq!(mgr.status().version.as_deref(), Some("1.1.0"));
             assert!(changes.load(AtomicOrdering::SeqCst) > before);
+            let marker = bin.with_extension("started");
+            let release = bin.with_extension("release");
+            write_script(&bin, &format!("#!/bin/sh\nif [ ! -f '{0}' ]; then touch '{0}'; while [ ! -f '{1}' ]; do sleep 0.01; done; echo boat 1.2.0; else echo boat 1.3.0; fi\n", marker.display(), release.display()));
+            let stale = tokio::spawn({ let mgr = mgr.clone(); async move { mgr.refresh_discovery().await } });
+            tokio::time::timeout(Duration::from_secs(2), async { while !marker.exists() { tokio::time::sleep(Duration::from_millis(5)).await; } }).await.unwrap();
+            mgr.refresh_discovery().await;
+            std::fs::write(release, "").unwrap();
+            stale.await.unwrap();
+            assert_eq!(mgr.status().version.as_deref(), Some("1.3.0"));
         }
     }
 }

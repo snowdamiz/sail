@@ -45,6 +45,9 @@ struct ManagerState {
     selection: Selection,
     previous_gen: Option<Arc<Generation>>,
     retired: Vec<Arc<Generation>>,
+    // Probe failures do not authorize GC; a durable promotion does.
+    deferred_retirement: Vec<Arc<Generation>>,
+    discovery_epoch: u64,
     receipt: Receipt,
     receipt_corrupt: bool,
     failures: u32,
@@ -159,6 +162,8 @@ impl Manager {
                 selection,
                 previous_gen,
                 retired: Vec::new(),
+                deferred_retirement: Vec::new(),
+                discovery_epoch: 0,
                 receipt,
                 receipt_corrupt,
                 failures,
@@ -193,18 +198,20 @@ impl Manager {
     }
 
     pub(super) async fn probe_initial_version(&self) {
-        let target = {
-            let st = self.state.lock().unwrap();
-            if st.selection.version().is_some() {
+        let (target, epoch) = {
+            let mut st = self.state.lock().unwrap();
+            if st.selection.version().is_some() || st.in_flight.is_some() || st.shutting_down {
                 return;
             }
-            match &st.selection {
+            st.discovery_epoch += 1;
+            let target = match &st.selection {
                 Selection::Managed(generation) => Some(ProbeTarget::Managed(generation.clone())),
                 Selection::Override { path, .. } | Selection::External { path, .. } => {
                     Some(ProbeTarget::Path(path.clone()))
                 }
                 Selection::InvalidOverride | Selection::Missing => None,
-            }
+            };
+            (target, st.discovery_epoch)
         };
         let Some(target) = target else { return };
         match target {
@@ -214,16 +221,18 @@ impl Manager {
                 {
                     let changed = {
                         let st = self.state.lock().unwrap();
-                        matches!(
-                            &st.selection,
-                            Selection::Managed(current) if Arc::ptr_eq(current, &generation)
-                        ) && generation.set_version_if_empty(version)
+                        st.discovery_epoch == epoch
+                            && matches!(
+                                &st.selection,
+                                Selection::Managed(current) if Arc::ptr_eq(current, &generation)
+                            )
+                            && generation.set_version_if_empty(version)
                     };
                     if changed {
                         self.notify_change();
                     }
                 } else {
-                    self.recover_damaged_managed(generation).await;
+                    let _ = self.recover_damaged_managed(generation, epoch).await;
                 }
             }
             ProbeTarget::Path(path) => {
@@ -232,6 +241,9 @@ impl Manager {
                 };
                 let changed = {
                     let mut st = self.state.lock().unwrap();
+                    if st.discovery_epoch != epoch {
+                        return;
+                    }
                     match &mut st.selection {
                         Selection::Override {
                             path: current,
@@ -269,118 +281,79 @@ impl Manager {
         next
     }
 
-    async fn recover_damaged_managed(&self, broken: Arc<Generation>) {
+    async fn recover_damaged_managed(
+        &self,
+        broken: Arc<Generation>,
+        epoch: u64,
+    ) -> Result<Option<u64>> {
         let prev = {
             let st = self.state.lock().unwrap();
-            if st.in_flight.is_some() || st.shutting_down {
-                return;
+            if st.discovery_epoch != epoch || st.in_flight.is_some() || st.shutting_down {
+                return Ok(None);
             }
             match &st.selection {
                 Selection::Managed(current) if Arc::ptr_eq(current, &broken) => {
                     st.previous_gen.clone()
                 }
-                _ => return,
+                _ => return Ok(None),
             }
         };
-
-        if let Some(prev_gen) = &prev
+        let committed_epoch = if let Some(prev_gen) = &prev
             && prev_gen.validate().is_ok()
             && let Ok(prev_version) = probe_version(&prev_gen.bin).await
         {
-            let changed = {
-                let mut st = self.state.lock().unwrap();
-                let still_same = st.in_flight.is_none()
-                    && !st.shutting_down
-                    && matches!(
-                        &st.selection,
-                        Selection::Managed(current) if Arc::ptr_eq(current, &broken)
-                    )
-                    && st
-                        .previous_gen
-                        .as_ref()
-                        .is_some_and(|p| Arc::ptr_eq(p, prev_gen));
-                if !still_same {
-                    return;
-                }
-                prev_gen.set_version(prev_version);
-                if !st.receipt_corrupt
-                    && let Some(cli_dir) = self.cli_dir.as_deref()
-                {
-                    let mut next_receipt = st.receipt.clone();
-                    next_receipt.active_id = Some(prev_gen.id.clone());
-                    next_receipt.previous_id = None;
-                    match persist_receipt(cli_dir, &next_receipt) {
-                        Ok(()) => st.receipt = next_receipt,
-                        Err(e) => tracing::warn!(
-                            "persisting Boat CLI receipt after rollback to previous generation: {e:#}"
-                        ),
-                    }
-                }
-                st.selection = Selection::Managed(prev_gen.clone());
-                st.previous_gen = None;
-                st.retired.push(broken);
-                true
-            };
-            if changed {
-                self.collect_retired();
-                self.notify_change();
-                self.wake_maintenance.notify_one();
-            }
-            return;
-        }
-
-        let next = self.resolve_and_probe_external().await;
-        let changed = {
             let mut st = self.state.lock().unwrap();
-            if st.in_flight.is_some()
+            if st.discovery_epoch != epoch
+                || st.in_flight.is_some()
+                || st.shutting_down
+                || !matches!(&st.selection, Selection::Managed(current) if Arc::ptr_eq(current, &broken))
+                || !st
+                    .previous_gen
+                    .as_ref()
+                    .is_some_and(|p| Arc::ptr_eq(p, prev_gen))
+            {
+                return Ok(None);
+            }
+            let cli_dir = self
+                .cli_dir
+                .as_deref()
+                .filter(|_| !st.receipt_corrupt)
+                .context("Boat CLI rollback receipt is unavailable")?;
+            let mut next_receipt = st.receipt.clone();
+            next_receipt.active_id = Some(prev_gen.id.clone());
+            next_receipt.previous_id = None;
+            if let Err(e) = persist_receipt(cli_dir, &next_receipt) {
+                tracing::warn!("persisting Boat CLI receipt after rollback: {e:#}");
+                return Err(e);
+            }
+            prev_gen.set_version(prev_version);
+            st.receipt = next_receipt;
+            st.selection = Selection::Managed(prev_gen.clone());
+            st.previous_gen = None;
+            st.discovery_epoch += 1;
+            st.deferred_retirement.push(broken);
+            st.discovery_epoch
+        } else {
+            let next = self.resolve_and_probe_external().await;
+            let mut st = self.state.lock().unwrap();
+            if st.discovery_epoch != epoch
+                || st.in_flight.is_some()
                 || st.shutting_down
                 || !matches!(&st.selection, Selection::Managed(current) if Arc::ptr_eq(current, &broken))
             {
-                return;
-            }
-            let retire_prev = prev.as_ref().is_some_and(|p| {
-                st.previous_gen
-                    .as_ref()
-                    .is_some_and(|cur| Arc::ptr_eq(cur, p))
-            });
-            if !st.receipt_corrupt
-                && let Some(cli_dir) = self.cli_dir.as_deref()
-                && !matches!(next, Selection::Override { .. } | Selection::InvalidOverride)
-            {
-                let mut next_receipt = st.receipt.clone();
-                next_receipt.active_id = None;
-                if retire_prev || st.previous_gen.is_none() {
-                    next_receipt.previous_id = None;
-                }
-                match persist_receipt(cli_dir, &next_receipt) {
-                    Ok(()) => st.receipt = next_receipt,
-                    Err(e) => tracing::warn!(
-                        "persisting Boat CLI receipt after retiring damaged generation: {e:#}"
-                    ),
-                }
-            }
-            if retire_prev && let Some(bad_prev) = st.previous_gen.take() {
-                st.retired.push(bad_prev);
+                return Ok(None);
             }
             st.selection = next;
-            st.retired.push(broken);
-            true
+            st.discovery_epoch += 1;
+            st.deferred_retirement.push(broken);
+            st.discovery_epoch
         };
-        if changed {
-            drop(prev);
-            self.collect_retired();
-            self.notify_change();
-            self.wake_maintenance.notify_one();
-        }
+        self.notify_change();
+        self.wake_maintenance.notify_one();
+        Ok(Some(committed_epoch))
     }
 
     pub(super) async fn ensure_available(&self) -> Result<()> {
-        if matches!(
-            self.state.lock().unwrap().selection,
-            Selection::Managed(_)
-        ) {
-            self.refresh_discovery().await;
-        }
         self.run_single_flight(UpdateTrigger::Install)
             .await
             .map(|_| ())
@@ -451,15 +424,24 @@ impl Manager {
     }
 
     pub(super) async fn refresh_discovery(&self) {
-        let managed = {
-            let st = self.state.lock().unwrap();
-            if st.in_flight.is_some() || st.shutting_down || self.cli_dir.is_none() {
-                return;
+        let _ = self.refresh_discovery_epoch().await;
+    }
+
+    async fn refresh_discovery_epoch(&self) -> Result<Option<u64>> {
+        let (managed, epoch) = {
+            let mut st = self.state.lock().unwrap();
+            if st.in_flight.is_some() || st.shutting_down {
+                return Ok(None);
             }
-            match &st.selection {
+            if self.cli_dir.is_none() {
+                return Ok(Some(st.discovery_epoch));
+            }
+            st.discovery_epoch += 1;
+            let managed = match &st.selection {
                 Selection::Managed(generation) => Some(generation.clone()),
                 _ => None,
-            }
+            };
+            (managed, st.discovery_epoch)
         };
         if let Some(generation) = managed {
             if generation.validate().is_ok()
@@ -467,6 +449,9 @@ impl Manager {
             {
                 let changed = {
                     let st = self.state.lock().unwrap();
+                    if st.discovery_epoch != epoch || st.shutting_down {
+                        return Ok(None);
+                    }
                     matches!(
                         &st.selection,
                         Selection::Managed(current) if Arc::ptr_eq(current, &generation)
@@ -475,20 +460,20 @@ impl Manager {
                 if changed {
                     self.notify_change();
                 }
-                return;
+                return Ok(Some(epoch));
             }
-            self.recover_damaged_managed(generation).await;
-            return;
+            return self.recover_damaged_managed(generation, epoch).await;
         }
 
         let next = self.resolve_and_probe_external().await;
-        let (selection_changed, version_changed) = {
+        let (selection_changed, version_changed, committed_epoch) = {
             let mut st = self.state.lock().unwrap();
-            if st.in_flight.is_some()
+            if st.discovery_epoch != epoch
+                || st.in_flight.is_some()
                 || st.shutting_down
                 || matches!(st.selection, Selection::Managed(_))
             {
-                return;
+                return Ok(None);
             }
             let same_target = match (&st.selection, &next) {
                 (Selection::External { path: a, .. }, Selection::External { path: b, .. })
@@ -501,7 +486,8 @@ impl Manager {
             };
             if !same_target {
                 st.selection = next;
-                (true, false)
+                st.discovery_epoch += 1;
+                (true, false, st.discovery_epoch)
             } else {
                 let next_version = next.version();
                 let updated = match &mut st.selection {
@@ -514,7 +500,7 @@ impl Manager {
                     }
                     _ => false,
                 };
-                (false, updated)
+                (false, updated, st.discovery_epoch)
             }
         };
         if selection_changed {
@@ -523,6 +509,7 @@ impl Manager {
         } else if version_changed {
             self.notify_change();
         }
+        Ok(Some(committed_epoch))
     }
 
     pub(super) async fn shutdown(&self) {
@@ -539,6 +526,18 @@ impl Manager {
 
     async fn run_single_flight(&self, trigger: UpdateTrigger) -> InFlightResult {
         loop {
+            let setup_epoch = if trigger == UpdateTrigger::Install {
+                let in_flight = self.state.lock().unwrap().in_flight.clone();
+                if let Some(mut rx) = in_flight {
+                    let _ = rx.wait_for(Option::is_some).await;
+                    continue;
+                }
+                self.refresh_discovery_epoch()
+                    .await
+                    .map_err(|e| UpdateError::Failed(sanitize_error(&e)))?
+            } else {
+                None
+            };
             let admission = {
                 let mut st = self.state.lock().unwrap();
                 if st.shutting_down {
@@ -548,6 +547,10 @@ impl Manager {
                 }
                 if let Some(rx) = &st.in_flight {
                     Admission::Wait(rx.clone())
+                } else if trigger == UpdateTrigger::Install
+                    && setup_epoch != Some(st.discovery_epoch)
+                {
+                    continue;
                 } else {
                     match (&st.selection, trigger) {
                         (
@@ -587,6 +590,7 @@ impl Manager {
                     }
                     let prior_update = st.update.clone();
                     let (tx, rx) = watch::channel(None);
+                    st.discovery_epoch += 1;
                     st.in_flight = Some(rx);
                     st.update = BoatCliUpdateState::Updating;
                     Admission::Lead(
@@ -601,7 +605,9 @@ impl Manager {
             };
             let (selection, guard) = match admission {
                 Admission::Wait(mut rx) => {
-                    if let Ok(result) = rx.wait_for(Option::is_some).await {
+                    if let Ok(result) = rx.wait_for(Option::is_some).await
+                        && trigger != UpdateTrigger::Install
+                    {
                         return result.clone().unwrap();
                     }
                     continue;
@@ -767,17 +773,21 @@ impl Manager {
         if let Selection::Managed(current) = &st.selection {
             next_receipt.active_id = Some(current.id.clone());
             next_receipt.previous_id = st.previous_gen.as_ref().map(|g| g.id.clone());
-        } else if matches!(st.selection, Selection::External { .. }) {
+        } else if matches!(st.selection, Selection::External { .. })
+            && st.deferred_retirement.is_empty()
+        {
             next_receipt.active_id = None;
             next_receipt.previous_id = None;
         }
         next_receipt.last_checked_at_ms = Some((self.clock)());
         next_receipt.consecutive_failures = 0;
         persist_receipt(cli_dir, &next_receipt)?;
+        st.discovery_epoch += 1;
         st.receipt = next_receipt;
         st.receipt_corrupt = false;
         st.failures = 0;
         if matches!(st.selection, Selection::External { .. })
+            && st.deferred_retirement.is_empty()
             && let Some(older) = st.previous_gen.take()
         {
             st.retired.push(older);
@@ -829,6 +839,7 @@ impl Manager {
                     compare_semver(previous, candidate) == Some(Ordering::Equal)
                 },
             );
+        st.discovery_epoch += 1;
         st.receipt = next_receipt;
         st.receipt_corrupt = false;
         st.failures = 0;
@@ -842,6 +853,8 @@ impl Manager {
             }
             st.previous_gen = old_managed;
         }
+        let deferred = std::mem::take(&mut st.deferred_retirement);
+        st.retired.extend(deferred);
         st.selection = Selection::Managed(new_gen);
         if equivalent_external {
             Ok(UpdateOutcome::UpToDate { version })
