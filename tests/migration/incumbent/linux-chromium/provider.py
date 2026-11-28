@@ -156,6 +156,8 @@ def pair(call, tab, origin=ORIGIN, base=ROOT / "state", *, scopes=()):
 
 def chrome_identity():
     executable = ROOT / "state/tools/chrome-headless-shell/linux-arm64/158.0.8127.88/chrome-headless-shell"
+    if (ROOT / "composer-input").is_file():
+        executable = executable.with_suffix(".pinned")
     with executable.open("rb") as source:
         header = source.read(20)
     assert header[:6] == b"\x7fELF\x02\x01" and int.from_bytes(header[18:20], "little") == 183
@@ -412,6 +414,12 @@ def capture():
 
         with preview_session() as call:
             capture_appearance_settings(ROOT, source, call, prepare)
+        return
+    if (ROOT / "composer-input").is_file():
+        from composer_input import capture_composer_input
+
+        with preview_session() as call:
+            capture_composer_input(ROOT, source, call, prepare, command)
         return
     if (ROOT / "stop-relink").is_file():
         from stop_relink import capture_stop_relink

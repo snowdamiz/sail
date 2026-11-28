@@ -222,6 +222,7 @@ impl ReferenceVerifier {
                 | "send-once"
                 | "replay-resume"
                 | "chat-scroll-position"
+                | "composer-input"
                 | "direct-thread-url"
                 | "thread-palette"
                 | "thread-shortcuts",

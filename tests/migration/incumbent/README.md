@@ -228,6 +228,14 @@ Use `--navigation-commands` with the same seed and mounts to capture direct URLs
 
 Use `--appearance-settings` with the original Replay seed in the Linux Chromium capture command. It opens the compact and wide sidebars, collapses the wide sidebar, and opens and closes the right panel on the saved thread. In Settings it captures light mode, dark mode, the German language selector after reload, and 125% Browser panel zoom. A separate reload checks that the selected dark mode survives. The probe checks both the CSS viewport and the physical PNG dimensions. [Appearance and workspace capture pairs](observations/served-chromium-linux/appearance-workspace)
 
+### Capture Linux Chromium composer input
+
+Use `--composer-input` with the original Replay seed. Mount a separate host output directory at `/runs` for each run and pass `/runs/chat` as the capture directory. The rendered Replay tool path stays the same across both containers.
+
+Mount `NotoSansCJKjp-Regular.otf` from Noto Sans CJK 2.004 at `/japanese-font.otf` read-only. The runner checks the font hash and installs it in the scratch home. The Chrome process opens a loopback DevTools port inside the container for the composition probe. Keep the container's network disabled and leave its ports unpublished. [Pinned font source](https://github.com/notofonts/noto-cjk/blob/523d033d6cb47f4a80c58a35753646f5c3608a78/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf)
+
+The probe captures draft restoration, a file mention, the model slash command, a clipboard paste, and a text attachment. It uses the Browser panel's Chromium page to compose and commit Japanese text, checks that Enter during composition leaves the saved thread unchanged, and records the rendered font. A separate held Replay turn queues a follow-up, then checks that editing and releasing the queue preserves that run ID and delivers the revised prompt once. [Composer capture pairs](observations/served-chromium-linux/composer-input)
+
 The Rust verifier binds each capture to the observed route and raw state digest in the [Linux capture witness ledger](runtime/linux-capture-witnesses.json). The same ledger pins the display captures to their observed pixels and independent runs.
 
 ## Capture Replay approval and denied access

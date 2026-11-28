@@ -29,6 +29,11 @@
     "stateSha256": "8a453a262af2a0716346d0fba77ed9ef04f62a6d8f938019477459d326d18356",
     "caseIds": ["chat-link", "palette-link"]
   },
+  "1371be60-a707-491f-af4e-d05052a4ded4": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "d9e2980627c326e0008f0af23b16a94b0e47e0a8694a7652993be046b803645b",
+    "caseIds": ["composer-input"]
+  },
   "14962b3d-4c21-47c1-9534-faf44bd3c2a7": {
     "platformId": "served-chromium-linux",
     "stateSha256": "e92f856efb68e4084c3c5d87e0e1474b9d05cfe9151e23830fa02ee7a0bbfaac",
@@ -108,6 +113,11 @@
     "platformId": "served-chromium-linux",
     "stateSha256": "dac21da35813c38832d9f1c1ca199496096650ea7bba72da1bc8cc3e7560253e",
     "caseIds": ["read-only-chat"]
+  },
+  "91602ffa-8988-4c29-acde-c3b14d941536": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "600b2bc4c1e5d35a2cffdd1182e721aab548ca9c11e53b3e87fc808a540e276a",
+    "caseIds": ["composer-input"]
   },
   "9b94172e-52be-484d-a15e-0959150d88a6": {
     "platformId": "served-chromium-linux",

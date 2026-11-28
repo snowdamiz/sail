@@ -831,5 +831,51 @@
       }
     },
     "scope": "Two isolated v0.1.17 Linux Chromium profiles matched across nine appearance and workspace states. Settings show light and dark mode, 125% Browser panel page zoom, the German language selector after reload, and dark mode after reload. The workspace shows the compact sheet, wide docked sidebar, collapsed sidebar, and open right panel. The probe closes the right panel in the same document and verifies the saved Replay payloads. Candidate comparisons and timings remain open."
+  },
+  "linuxChromiumComposerInput": {
+    "directory": "served-chromium-linux/composer-input",
+    "comparisons": {
+      "draft-restored": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "mention": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "slash-command": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "pasted": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "attachment": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "queued": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "editing": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "ime-composition": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium runs captured a restored draft, workspace file mention, slash model command, trusted clipboard paste, text attachment, Japanese IME composition, queued follow-up, and queued edit. Chromium recorded trusted composing Enter and committed input, while the saved thread stayed unchanged. Both runs delivered the revised prompt exactly once under the original queued run ID. The copied Replay thread retained its full saved payloads. Candidate parity and timing remain open."
   }
 }

@@ -15,6 +15,7 @@ case "${2:-}" in
   --navigation-commands) touch "$root/navigation-commands" ;;
   --display) touch "$root/display" ;;
   --appearance-settings) touch "$root/appearance-settings" ;;
+  --composer-input) touch "$root/composer-input" ;;
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
   --send-once) touch "$root/send-once" ;;
@@ -58,6 +59,17 @@ unzip -q /chrome.zip -d "$configured"
 mv "$configured/chrome-headless-shell-linux-arm64" "$configured/158.0.8127.88"
 chrome="$configured/158.0.8127.88/chrome-headless-shell"
 test "$("$chrome" --version)" = "Google Chrome for Testing 158.0.8127.88"
+if [ -f "$root/composer-input" ]; then
+  printf '%s  %s\n' 68a3fc98800b2a27b371f2fb79991daf3633bd89309d4ffaa6946fd587f375b5 /japanese-font.otf | sha256sum -c -
+  mkdir -p "$root/home/.local/share/fonts"
+  cp /japanese-font.otf "$root/home/.local/share/fonts/NotoSansCJKjp-Regular.otf"
+  mv "$chrome" "$chrome.pinned"
+  cat > "$chrome" <<'SH'
+#!/bin/sh
+exec "$0.pinned" "$@" --remote-debugging-address=127.0.0.1 --remote-debugging-port=47725
+SH
+  chmod +x "$chrome"
+fi
 
 python3 - "$root" <<'PY'
 import json
@@ -70,13 +82,18 @@ root = Path(sys.argv[1])
 with sqlite3.connect("file:/seed.sqlite?immutable=1", uri=True) as source:
     with sqlite3.connect(root / "state/userdata/statev2.sqlite") as target:
         source.backup(target)
-    if any((root / case).is_file() for case in ("approval", "read-only", "reading-position", "navigation-commands")):
+    if any((root / case).is_file() for case in ("approval", "read-only", "reading-position", "navigation-commands", "composer-input")):
         workspace, = source.execute(
             "SELECT workspace_root FROM projection_projects WHERE title='Compatibility demo'"
         ).fetchone()
         workspace = Path(workspace)
         assert Path("/tmp") in workspace.parents and workspace.name == "project"
         shutil.copytree(root / "project", workspace)
+        if (root / "composer-input").is_file():
+            (workspace / "src").mkdir()
+            (workspace / "src/fixture-reference.ts").write_text("export const value = 1;\n")
+            (root / "project/src").mkdir()
+            shutil.copyfile(workspace / "src/fixture-reference.ts", root / "project/src/fixture-reference.ts")
 settings = {"providerInstances": {
     "devReplay": {
         "displayName": "Replay (dev)",
@@ -117,6 +134,20 @@ if (root / "replay-resume").is_file():
         "/fixture/linux-chromium/hold-replay.mjs", replay["commandArgs"][0],
         str(root / "held-replay.json"), str(root / "resume-provider"),
     ]
+if (root / "composer-input").is_file():
+    settings["providerInstances"]["heldReplay"] = {
+        "displayName": "Replay (held stream)",
+        "driver": "acpRegistry",
+        "config": {
+            "source": "local",
+            "commandPath": "/usr/local/bin/node",
+            "commandArgs": [
+                "/fixture/linux-chromium/hold-replay.mjs",
+                str(root / "replay/apps/server/scripts/dev-replay-agent.ts"),
+                str(root / "held-replay.json"), str(root / "resume-provider"), "--follow-up",
+            ],
+        },
+    }
 (root / "state/userdata/settings.json").write_text(json.dumps(settings))
 PY
 
@@ -126,7 +157,7 @@ export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
 case "${2:-}" in
-  --version-rejection|--display|--appearance-settings|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands)
+  --version-rejection|--display|--appearance-settings|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands|--composer-input)
     export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture" ;;
 esac
 cli="$root/runtime/t3"
@@ -183,6 +214,10 @@ elif [ -f "$root/display" ]; then
   done
 elif [ -f "$root/appearance-settings" ]; then
   for state in light dark zoomed translated persisted wide compact sidebar-collapsed panel-open; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/composer-input" ]; then
+  for state in attachment draft-restored editing ime-composition mention pasted queued slash-command; do
     test -s "$root/$state/capture.png"
   done
 elif [ -f "$root/stop-relink" ]; then

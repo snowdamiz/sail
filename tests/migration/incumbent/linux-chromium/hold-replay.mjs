@@ -3,7 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
-const [replay, receipt, resumeMarker] = process.argv.slice(2);
+const [replay, receipt, resumeMarker, followUp] = process.argv.slice(2);
 const child = NodeChildProcess.spawn(process.execPath, [replay], {
   stdio: ["pipe", "pipe", "inherit"],
 });
@@ -15,6 +15,7 @@ let promptId;
 let held = false;
 let cancelled = false;
 let watcher;
+let finished = false;
 
 function resumeIfRequested() {
   if (!held || !NodeFS.existsSync(resumeMarker) || cancelled) return;
@@ -27,8 +28,10 @@ function resumeIfRequested() {
 client.on("line", (line) => {
   const message = JSON.parse(line);
   if (message.method === "session/prompt") {
-    if (promptId !== undefined) throw new Error("Use one Replay prompt per hold fixture");
-    promptId = message.id;
+    if (promptId === undefined) promptId = message.id;
+    else if (followUp !== "--follow-up" || !finished) {
+      throw new Error("Use one Replay prompt before the hold fixture finishes");
+    }
   }
   child.stdin.write(line + "\n");
   if (held && message.method === "session/cancel") {
@@ -56,6 +59,7 @@ agent.on("line", (line) => {
     }
   }
   if (chunks.length === 2 && message.id === promptId && message.result?.stopReason !== undefined) {
+    finished = true;
     NodeFS.writeFileSync(
       receipt,
       JSON.stringify({ chunks, cancelled, stopReason: message.result.stopReason }) + "\n",

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
+mod composer_input;
 mod navigation_commands;
 mod read_only;
 mod reading_position;
@@ -32,6 +33,7 @@ pub(super) fn verify(
         "stop-turn" | "session-revoked" => "stopRelinkStates",
         "read-only-chat" => "readOnlyStates",
         "chat-scroll-position" => "readingPositionStates",
+        "composer-input" => "composerStates",
         "direct-thread-url" | "thread-palette" | "thread-shortcuts" => "navigationStates",
         "chat-turn" if name == "streaming" => "replayResumeStates",
         "replay-resume" => "replayResumeStates",
@@ -50,7 +52,9 @@ pub(super) fn verify(
     };
     let (width, height) = match case {
         "chat-scroll-position" => (1440, 1000),
-        "direct-thread-url" | "thread-palette" | "thread-shortcuts" => (960, 720),
+        "composer-input" | "direct-thread-url" | "thread-palette" | "thread-shortcuts" => {
+            (960, 720)
+        }
         _ => (640, 600),
     };
     ensure!(
@@ -94,6 +98,7 @@ pub(super) fn verify(
         "chat-scroll-position" => {
             reading_position::verify(evidence, run, &state, records, name, capture)?;
         }
+        "composer-input" => composer_input::verify(&state, record, name, capture)?,
         "direct-thread-url" | "thread-palette" | "thread-shortcuts" => {
             navigation_commands::verify(&state, record, case, name, capture)?;
         }

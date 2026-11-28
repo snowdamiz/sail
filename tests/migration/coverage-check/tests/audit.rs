@@ -757,6 +757,48 @@ fn rejects_a_rehashed_appearance_trace_without_reload() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_composer_inputs() {
+    for state in [
+        "draft-restored",
+        "mention",
+        "slash-command",
+        "pasted",
+        "attachment",
+        "editing",
+        "queued",
+        "ime-composition",
+    ] {
+        let fixture = Fixture::visual("composer-input", state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_ime_trace_without_composing_enter() {
+    let mut fixture = Fixture::visual("composer-input", "ime-composition", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["before"]["events"][3]["composing"] = json!(false);
+    });
+    fixture.rejects("composer trace disagrees with the observed input or queue");
+}
+
+#[test]
+fn rejects_a_rehashed_composer_trace_that_loses_the_edited_run() {
+    let mut fixture = Fixture::visual("composer-input", "editing", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["sameRunDelivered"] = json!(false);
+    });
+    fixture.rejects("composer trace disagrees with the observed input or queue");
+}
+
+#[test]
 fn verifies_the_published_linux_chromium_chat_states() {
     for state in ["empty", "initial-loading", "error"] {
         let fixture = Fixture::visual("chat-view-states", state, "served-chromium-linux");
