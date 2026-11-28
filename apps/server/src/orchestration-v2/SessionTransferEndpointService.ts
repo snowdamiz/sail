@@ -1292,15 +1292,17 @@ const make = Effect.gen(function* () {
         let worktreeOrBranchFailed = false;
         let skipRepoDeletion = false;
         const allowedBranchHeadShas = normalizeAllowedBranchHeadShas(allocation);
-        const allowedShaSet = new Set<string>(allowedBranchHeadShas);
+        const allowedShaSet = new Set<string>(
+          allowedBranchHeadShas.map((sha) => sha.toLowerCase()),
+        );
         let nextWorktreePath = allocation.worktreePath;
         let nextBranch = allocation.branch;
         let nextBaseCommitSha = allocation.baseCommitSha;
         let nextBranchHeadSha = allocation.branchHeadSha;
         let nextAllowedBranchHeadShas = allowedBranchHeadShas;
         let nextCreatedBranch = allocation.createdBranch;
-        let nextWorktreeCreated = allocation.worktreeCreated;
-        let latestPersistedOwnership = persistedOwnership;
+        const nextWorktreeCreated = allocation.worktreeCreated;
+        const latestPersistedOwnership = persistedOwnership;
 
         // Fail closed: never delete unless resolveGitCommonDirIdentity(repoRoot) matches both
         // the stored literal gitCommonDir (never re-realpath) and recorded filesystem identity.
@@ -1508,11 +1510,9 @@ const make = Effect.gen(function* () {
           } else {
             const expectedBranch = allocation.branch;
             let worktreeToRemove: string | null = null;
-            let branchToDelete: GitRefNameValue | null = null;
             let expectedBranchForRemoval: string | null | undefined = expectedBranch ?? undefined;
             let requireCleanWorktreeForRemoval = false;
-            let verifiedExpectedBranchHeadSha: string | null = null;
-            const isZeroOid = (sha: string) => /^0{40}(?:0{24})?$/.test(sha);
+            let verifiedExpectedHeadSha: string | null = null;
 
             if (allocation.worktreeCreated) {
               if (allocation.worktreePath !== null) {
@@ -1563,25 +1563,9 @@ const make = Effect.gen(function* () {
                       registeredEntry.headSha !== null && registeredEntry.headSha.trim().length > 0
                         ? registeredEntry.headSha.trim()
                         : null;
-                    const isBranchAlreadyDeletedRetry =
-                      registeredHeadSha !== null &&
-                      isZeroOid(registeredHeadSha) &&
-                      allocation.createdBranch &&
-                      expectedBranch !== null &&
-                      registeredEntry.branch === expectedBranch;
-                    if (isBranchAlreadyDeletedRetry) {
-                      // A previous removeWorktree deleted refs/heads/<branch> while worktreePath
-                      // held it and then transiently failed on `git worktree remove --force`,
-                      // leaving HEAD at ZERO_OID (unborn). Retry removeWorktree so it verifies
-                      // refs/heads/<branch> is absent and finishes removing worktreePath.
-                      worktreeToRemove = allocation.worktreePath;
-                      branchToDelete = allocation.branch;
-                      expectedBranchForRemoval = expectedBranch;
-                      verifiedExpectedBranchHeadSha =
-                        allocation.branchHeadSha ?? allowedBranchHeadShas[0] ?? null;
-                    } else if (
+                    if (
                       registeredHeadSha === null ||
-                      !allowedShaSet.has(registeredHeadSha)
+                      !allowedShaSet.has(registeredHeadSha.toLowerCase())
                     ) {
                       // A user or external process made a new commit (or moved HEAD) inside this
                       // still-registered worktree. Preserve BOTH the worktree and the branch
@@ -1604,27 +1588,23 @@ const make = Effect.gen(function* () {
                       nextCreatedBranch = false;
                     } else {
                       worktreeToRemove = allocation.worktreePath;
-                      branchToDelete =
-                        allocation.createdBranch && allocation.branch !== null
-                          ? allocation.branch
-                          : null;
                       expectedBranchForRemoval = expectedBranch ?? undefined;
-                      verifiedExpectedBranchHeadSha = registeredHeadSha;
+                      verifiedExpectedHeadSha = registeredHeadSha;
+                      requireCleanWorktreeForRemoval = false;
                     }
                   } else {
                     // Worktree is already absent/unregistered: removeWorktree enforces the
                     // unregistered-directory guard (failing closed if an unregistered directory
                     // exists on disk, or succeeding idempotently on ENOENT) and never deletes
-                    // refs/heads/<branch> for an unregistered worktree.
+                    // any Git branch ref.
                     worktreeToRemove = allocation.worktreePath;
-                    branchToDelete = null;
                     expectedBranchForRemoval = expectedBranch ?? undefined;
-                    verifiedExpectedBranchHeadSha = allocation.branchHeadSha;
+                    verifiedExpectedHeadSha = allocation.branchHeadSha;
+                    requireCleanWorktreeForRemoval = false;
                   }
                 }
               } else {
-                // Worktree path is already absent: never delete an unowned branch without a
-                // registered worktree holding it.
+                // Worktree path is already absent: never touch any branch ref.
                 nextBranch = null;
                 nextBaseCommitSha = null;
                 nextBranchHeadSha = null;
@@ -1633,9 +1613,9 @@ const make = Effect.gen(function* () {
               }
             } else if (allocation.worktreePath !== null) {
               // worktreeCreated !== true: match either an attached worktree on expectedBranch at
-              // an allowed SHA OR a clean detached worktree at an allowed SHA (crash/restart
-              // between `git worktree add --detach` and `attachWorktreeBranch`). Never delete
-              // allocation.branch for a detached worktree!
+              // an allowed SHA OR a detached worktree at an allowed SHA, and ALWAYS enforce
+              // requireCleanWorktree: true so any modified, staged, untracked, or ignored file
+              // fails closed and preserves the worktree, file, branch, and ownership record.
               const registeredResult = yield* Effect.result(
                 workspaceBundle
                   .findRegisteredWorktree(allocation.repoRoot, allocation.worktreePath)
@@ -1668,41 +1648,22 @@ const make = Effect.gen(function* () {
                   expectedBranch !== null &&
                   registeredEntry.branch === expectedBranch &&
                   registeredHeadSha !== null &&
-                  allowedShaSet.has(registeredHeadSha);
+                  allowedShaSet.has(registeredHeadSha.toLowerCase());
                 const matchesDetachedWorktree =
                   registeredEntry !== null &&
                   !registeredEntry.isMain &&
                   registeredEntry.branch === null &&
                   registeredHeadSha !== null &&
-                  allowedShaSet.has(registeredHeadSha);
-                if (matchesAttachedWorktree) {
+                  allowedShaSet.has(registeredHeadSha.toLowerCase());
+                if (matchesAttachedWorktree || matchesDetachedWorktree) {
                   worktreeToRemove = allocation.worktreePath;
-                  expectedBranchForRemoval = expectedBranch;
-                  verifiedExpectedBranchHeadSha = registeredHeadSha;
-                  if (allocation.createdBranch && allocation.branch !== null) {
-                    branchToDelete = allocation.branch;
-                    // Positively verified that this transfer bound createdBranch to worktreePath.
-                    nextWorktreeCreated = true;
-                    if (nextBranchHeadSha === null) {
-                      nextBranchHeadSha = registeredHeadSha;
-                    }
-                  } else {
-                    nextBranch = null;
-                    nextBaseCommitSha = null;
-                    nextBranchHeadSha = null;
-                    nextAllowedBranchHeadShas = [];
-                    nextCreatedBranch = false;
-                  }
-                } else if (matchesDetachedWorktree) {
-                  worktreeToRemove = allocation.worktreePath;
-                  branchToDelete = null;
-                  expectedBranchForRemoval = null;
+                  expectedBranchForRemoval = registeredEntry.branch;
+                  verifiedExpectedHeadSha = registeredHeadSha;
                   requireCleanWorktreeForRemoval = true;
-                  verifiedExpectedBranchHeadSha = registeredHeadSha;
                 } else {
                   if (registeredEntry !== null) {
                     yield* Effect.logWarning(
-                      `Skipping removal of destination worktree/branch during ${contextLabel} because registered worktree does not match this uncreated transfer allocation.`,
+                      `Skipping removal of destination worktree during ${contextLabel} because registered worktree does not match this uncreated transfer allocation.`,
                       {
                         transferId,
                         worktreePath: allocation.worktreePath,
@@ -1714,7 +1675,7 @@ const make = Effect.gen(function* () {
                       },
                     );
                   }
-                  // Neither worktreePath nor createdBranch was created/bound by this transfer.
+                  // Neither worktreePath nor branch was created/bound by this transfer.
                   nextWorktreePath = null;
                   nextBranch = null;
                   nextBaseCommitSha = null;
@@ -1724,42 +1685,12 @@ const make = Effect.gen(function* () {
                 }
               }
             } else {
-              // worktreeCreated !== true and no worktreePath to verify: never touch branch.
+              // worktreeCreated !== true and no worktreePath to verify: never touch any branch.
               nextBranch = null;
               nextBaseCommitSha = null;
               nextBranchHeadSha = null;
               nextAllowedBranchHeadShas = [];
               nextCreatedBranch = false;
-            }
-
-            // Persist promoted worktreeCreated BEFORE invoking removeWorktree so a crash between
-            // atomic CAS branch deletion and `git worktree remove` retains ownership state cleanly.
-            if (
-              !worktreeOrBranchFailed &&
-              (worktreeToRemove !== null || branchToDelete !== null) &&
-              latestPersistedOwnership !== null &&
-              (nextBranchHeadSha !== latestPersistedOwnership.branchHeadSha ||
-                nextWorktreeCreated !== persistedOwnershipWorktreeCreated(latestPersistedOwnership))
-            ) {
-              const updatedOwnership: PersistedWorktreeOwnership = {
-                ...latestPersistedOwnership,
-                repoRoot: allocation.repoRoot,
-                gitCommonDir: allocation.gitCommonDir,
-                gitCommonDirIdentity: allocation.gitCommonDirIdentity,
-                baseCommitSha: nextBaseCommitSha,
-                branchHeadSha: nextBranchHeadSha,
-                allowedBranchHeadShas: nextAllowedBranchHeadShas,
-                worktreeCreated: nextWorktreeCreated,
-              };
-              const persistRefreshedResult = yield* Effect.result(
-                writeWorktreeOwnership(updatedOwnership),
-              );
-              if (Result.isSuccess(persistRefreshedResult)) {
-                latestPersistedOwnership = updatedOwnership;
-              } else {
-                worktreeOrBranchFailed = true;
-                failures.push(persistRefreshedResult.failure);
-              }
             }
 
             if (!worktreeOrBranchFailed && worktreeToRemove !== null) {
@@ -1770,12 +1701,11 @@ const make = Effect.gen(function* () {
                     expectedGitCommonDir,
                     expectedGitCommonDirIdentity: allocation.gitCommonDirIdentity,
                     worktreePath: worktreeToRemove,
-                    branch: branchToDelete,
                     ...(expectedBranchForRemoval !== undefined
                       ? { expectedBranch: expectedBranchForRemoval }
                       : {}),
-                    expectedBranchHeadSha: verifiedExpectedBranchHeadSha,
-                    ...(requireCleanWorktreeForRemoval ? { requireCleanWorktree: true } : {}),
+                    expectedHeadSha: verifiedExpectedHeadSha,
+                    requireCleanWorktree: requireCleanWorktreeForRemoval,
                   })
                   .pipe(
                     Effect.mapError(
@@ -1783,7 +1713,7 @@ const make = Effect.gen(function* () {
                         new SessionTransferError({
                           code: "workspace_error",
                           transferId,
-                          message: `Failed to remove destination worktree${branchToDelete !== null ? ` and branch '${branchToDelete}'` : ""} during ${contextLabel} for transfer '${transferId}': ${cause.message}`,
+                          message: `Failed to remove destination worktree during ${contextLabel} for transfer '${transferId}': ${cause.message}`,
                           cause,
                         }),
                     ),

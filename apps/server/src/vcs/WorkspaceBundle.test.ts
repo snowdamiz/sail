@@ -169,16 +169,19 @@ describe("WorkspaceBundle", () => {
         expect(yield* fs.exists(path.join(imported.worktreePath, "ignored.log"))).toBe(false);
         expect(yield* listTransferRefs(dstRepo)).toEqual([]);
 
-        // Cleanup helper removes the created worktree cleanly.
+        // Cleanup helper removes the created worktree cleanly while preserving the branch ref.
         yield* bundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
         });
         expect(yield* fs.exists(imported.worktreePath)).toBe(false);
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${imported.branch}`])).trim()).toBe(
+          srcHeadSha,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -790,68 +793,53 @@ describe("WorkspaceBundle", () => {
         expect(fsRemoveCalls).toEqual([]);
         expect(yield* baseFs.exists(imported.worktreePath)).toBe(true);
 
-        // 2. Unblock worktree removal, but lock the created branch ref so atomic CAS
-        //    git update-ref fails while worktreePath still holds HEAD -> refs/heads/<branch>.
-        //    removeWorktree must fail with retryable git_error and preserve BOTH worktreePath AND
-        //    the branch (so worktreePath keeps holding the branch locked until retry).
+        // 2. Unblock worktree removal: removes worktreePath cleanly while preserving
+        //    refs/heads/feat/remove-err (so a retry import can cleanly reuse the branch).
         blockWorktreeRemoval = false;
-        const branchLockPath = path.join(
-          dstRepo,
-          ".git",
-          "refs",
-          "heads",
-          "feat",
-          "remove-err.lock",
-        );
-        yield* baseFs.writeFileString(branchLockPath, "locked\n");
-        try {
-          const branchFail = yield* Effect.gen(function* () {
-            const svc = yield* WorkspaceBundle.WorkspaceBundle;
-            return yield* Effect.result(
-              svc.removeWorktree({
-                repoCwd: dstRepo,
-                expectedGitCommonDir: imported.gitCommonDir,
-                expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
-                worktreePath: imported.worktreePath,
-                branch: imported.branch,
-                expectedBranchHeadSha: imported.branchHeadSha,
-              }),
-            );
-          }).pipe(Effect.provide(faultBundleLayer));
-          expect(Result.isFailure(branchFail)).toBe(true);
-          if (Result.isFailure(branchFail)) {
-            expect(branchFail.failure.code).toBe("git_error");
-          }
-          expect(fsRemoveCalls).toEqual([]);
-          expect(yield* baseFs.exists(imported.worktreePath)).toBe(true);
-          expect((yield* git(dstRepo, ["branch", "--list", "feat/remove-err"])).trim()).not.toBe(
-            "",
-          );
-        } finally {
-          yield* baseFs.remove(branchLockPath, { force: true }).pipe(Effect.ignore);
-        }
-
-        // 3. Retry once the branch lock is cleared: deletes branch FIRST while worktreePath holds
-        //    it, then removes worktreePath cleanly.
         yield* baseBundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
         });
+        expect(fsRemoveCalls).toEqual([]);
         expect(yield* baseFs.exists(imported.worktreePath)).toBe(false);
-        expect((yield* git(dstRepo, ["branch", "--list", "feat/remove-err"])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", "refs/heads/feat/remove-err"])).trim()).toBe(
+          imported.branchHeadSha,
+        );
 
-        // 4. Subsequent call when both worktree and branch are already gone succeeds idempotently.
+        // 3. Subsequent call when worktree is already gone succeeds idempotently and preserves branch.
         yield* baseBundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
+        });
+        expect((yield* git(dstRepo, ["rev-parse", "refs/heads/feat/remove-err"])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+
+        // 4. Retrying the same transfer cleanly reuses the preserved unused branch.
+        const retried = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-remove-err",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+        expect(retried.branch).toBe("feat/remove-err");
+        expect(retried.createdBranch).toBe(false);
+        yield* baseBundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: retried.gitCommonDir,
+          expectedGitCommonDirIdentity: retried.gitCommonDirIdentity,
+          worktreePath: retried.worktreePath,
+          expectedBranch: retried.branch,
+          expectedHeadSha: retried.branchHeadSha,
         });
       }).pipe(Effect.provide(makeTestLayer())),
   );
@@ -907,8 +895,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedBranch: imported.branch,
+              expectedHeadSha: imported.branchHeadSha,
             }),
           );
           expect(Result.isFailure(lockedResult)).toBe(true);
@@ -927,7 +915,7 @@ describe("WorkspaceBundle", () => {
           expect(lockedPorcelain).toContain("locked in use");
           expect((yield* git(dstRepo, ["branch", "--list", "feat/locked-wt"])).trim()).not.toBe("");
 
-          // Unlock and retry: must delete worktree, unregister it from git worktree list, and delete branch.
+          // Unlock and retry: must delete worktree and unregister it while preserving branch.
           yield* git(dstRepo, ["worktree", "unlock", imported.worktreePath]);
           unlocked = true;
 
@@ -936,13 +924,15 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
             worktreePath: imported.worktreePath,
-            branch: imported.branch,
-            expectedBranchHeadSha: imported.branchHeadSha,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
           });
           expect(yield* fs.exists(imported.worktreePath)).toBe(false);
           const afterPorcelain = yield* git(dstRepo, ["worktree", "list", "--porcelain"]);
           expect(afterPorcelain).not.toContain(realWorktreePath);
-          expect((yield* git(dstRepo, ["branch", "--list", "feat/locked-wt"])).trim()).toBe("");
+          expect((yield* git(dstRepo, ["rev-parse", "refs/heads/feat/locked-wt"])).trim()).toBe(
+            imported.branchHeadSha,
+          );
         } finally {
           if (!unlocked) {
             yield* git(dstRepo, ["worktree", "unlock", imported.worktreePath]).pipe(Effect.ignore);
@@ -1010,8 +1000,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedBranch: imported.branch,
+              expectedHeadSha: imported.branchHeadSha,
             }),
           );
           expect(Result.isFailure(lockedResult)).toBe(true);
@@ -1033,7 +1023,7 @@ describe("WorkspaceBundle", () => {
             (yield* git(dstRepo, ["branch", "--list", "feat/newline-locked-wt"])).trim(),
           ).not.toBe("");
 
-          // Unlock and retry: must remove directory, unregister worktree, and delete branch cleanly.
+          // Unlock and retry: must remove directory and unregister worktree while preserving branch.
           yield* git(dstRepo, ["worktree", "unlock", imported.worktreePath]);
           unlocked = true;
 
@@ -1042,15 +1032,15 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
             worktreePath: imported.worktreePath,
-            branch: imported.branch,
-            expectedBranchHeadSha: imported.branchHeadSha,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
           });
           expect(yield* fs.exists(imported.worktreePath)).toBe(false);
           const afterPorcelainZ = yield* git(dstRepo, ["worktree", "list", "--porcelain", "-z"]);
           expect(afterPorcelainZ).not.toContain(`worktree ${realWorktreePath}\0`);
-          expect((yield* git(dstRepo, ["branch", "--list", "feat/newline-locked-wt"])).trim()).toBe(
-            "",
-          );
+          expect(
+            (yield* git(dstRepo, ["rev-parse", "refs/heads/feat/newline-locked-wt"])).trim(),
+          ).toBe(imported.branchHeadSha);
         } finally {
           if (!unlocked) {
             yield* git(dstRepo, ["worktree", "unlock", imported.worktreePath]).pipe(Effect.ignore);
@@ -1134,8 +1124,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedBranch: imported.branch,
+              expectedHeadSha: imported.branchHeadSha,
             }),
           );
         }).pipe(Effect.provide(truncatedBundleLayer));
@@ -1489,9 +1479,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: dstRepoInfo.gitCommonDir,
               expectedGitCommonDirIdentity: dstRepoInfo.identity,
               worktreePath: allocatedPath2,
-              branch: otherBranch,
               expectedBranch: "feat/unreg-dir-guard",
-              expectedBranchHeadSha: otherBranchSha,
+              expectedHeadSha: otherBranchSha,
             }),
           );
           expect(Result.isFailure(wrongBranchRemove)).toBe(true);
@@ -1577,7 +1566,7 @@ describe("WorkspaceBundle", () => {
         expect(yield* baseFs.readFileString(path.join(orphanDir, "orphan.txt"))).toBe("stale\n");
 
         // (d) Stale registered worktree whose directory is already ENOENT on disk: cleanly prunes
-        //     its Git admin registration and deletes its branch via atomic CAS!
+        //     its Git admin registration while preserving refs/heads/<staleBranch>!
         const staleWtPath = path.join(root, "stale-enoent-wt");
         const staleBranch = "feat/stale-enoent-prune";
         yield* git(dstRepo, ["worktree", "add", "-b", staleBranch, staleWtPath, "HEAD"]);
@@ -1595,12 +1584,13 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: dstRepoInfo.gitCommonDir,
           expectedGitCommonDirIdentity: dstRepoInfo.identity,
           worktreePath: staleWtPath,
-          branch: staleBranch,
           expectedBranch: staleBranch,
-          expectedBranchHeadSha: staleBranchSha,
+          expectedHeadSha: staleBranchSha,
         });
         expect(yield* baseBundleService.findRegisteredWorktree(dstRepo, staleWtPath)).toBeNull();
-        expect((yield* git(dstRepo, ["branch", "--list", staleBranch])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${staleBranch}`])).trim()).toBe(
+          staleBranchSha,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -1691,9 +1681,8 @@ describe("WorkspaceBundle", () => {
           Layer.provide(Layer.merge(wrappedFsLayer, wrappedVcsLayer)),
         );
 
-        // Case 1: git worktree remove fails while directory still exists -> branch was deleted
-        // FIRST while worktreePath held it (leaving HEAD unborn ZERO_OID), git worktree remove
-        // fails with git_error, NEVER invokes fs.remove, and leaves worktreePath on disk for retry.
+        // Case 1: git worktree remove fails while directory still exists -> fails with git_error,
+        // NEVER invokes fs.remove, preserves BOTH worktreePath AND refs/heads/<branch>.
         const failRes = yield* Effect.gen(function* () {
           const svc = yield* WorkspaceBundle.WorkspaceBundle;
           return yield* Effect.result(
@@ -1702,9 +1691,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
               expectedBranch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedHeadSha: imported.branchHeadSha,
             }),
           );
         }).pipe(Effect.provide(spyBundleLayer));
@@ -1714,11 +1702,12 @@ describe("WorkspaceBundle", () => {
         }
         expect(fsRemoveTargets).toEqual([]);
         expect(yield* baseFs.exists(imported.worktreePath)).toBe(true);
-        expect((yield* git(dstRepo, ["branch", "--list", imported.branch])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${imported.branch}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
 
-        // Case 2: Retry recognizes ZERO_OID + absent branch, skips branch deletion, and runs
-        // git worktree remove -> NEVER invokes fs.remove even if an unrelated dir appears
-        // immediately at worktreePath, and unregisters worktree cleanly.
+        // Case 2: Retry succeeds -> NEVER invokes fs.remove even if an unrelated dir appears
+        // immediately at worktreePath, unregisters worktree cleanly, and preserves branch.
         yield* Effect.gen(function* () {
           const svc = yield* WorkspaceBundle.WorkspaceBundle;
           yield* svc.removeWorktree({
@@ -1726,9 +1715,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
             worktreePath: imported.worktreePath,
-            branch: imported.branch,
             expectedBranch: imported.branch,
-            expectedBranchHeadSha: imported.branchHeadSha,
+            expectedHeadSha: imported.branchHeadSha,
           });
         }).pipe(Effect.provide(spyBundleLayer));
 
@@ -1737,7 +1725,9 @@ describe("WorkspaceBundle", () => {
         expect(
           yield* baseFs.readFileString(path.join(imported.worktreePath, "fresh-independent.txt")),
         ).toBe("recreated-after-remove\n");
-        expect((yield* git(dstRepo, ["branch", "--list", imported.branch])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${imported.branch}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
 
         // Case 3: Calling removeWorktree again on the now-unregistered directory refuses with
         // git_error and NEVER calls fs.remove!
@@ -1764,7 +1754,7 @@ describe("WorkspaceBundle", () => {
   );
 
   it.effect(
-    "enforces atomic CAS branch deletion (expectedBranchHeadSha) and required gitCommonDir + GitCommonDirIdentity guards",
+    "enforces expectedHeadSha, expectedBranch, gitCommonDir, and GitCommonDirIdentity guards while never deleting refs/heads/*",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1788,7 +1778,6 @@ describe("WorkspaceBundle", () => {
         const repoInfo = (yield* bundleService.resolveGitCommonDirIdentity(repoPath))!;
         const otherRepoInfo = (yield* bundleService.resolveGitCommonDirIdentity(otherRepoPath))!;
 
-        // Create a linked worktree holding a test branch to test CAS semantics.
         const casBranch = "feat/cas-delete-test";
         const casWt = path.join(root, "cas-wt");
         const originalSha = (yield* git(repoPath, ["rev-parse", "HEAD"])).trim();
@@ -1801,24 +1790,6 @@ describe("WorkspaceBundle", () => {
         const secondSha = (yield* git(repoPath, ["rev-parse", "HEAD"])).trim();
         expect(secondSha).not.toBe(originalSha);
 
-        // Guard 0: Omitting worktreePath refuses branch deletion with git_error!
-        const missingWorktree = yield* Effect.result(
-          bundleService.removeWorktree({
-            repoCwd: repoPath,
-            expectedGitCommonDir: repoInfo.gitCommonDir,
-            expectedGitCommonDirIdentity: repoInfo.identity,
-            branch: casBranch,
-            expectedBranchHeadSha: originalSha,
-          }),
-        );
-        expect(Result.isFailure(missingWorktree)).toBe(true);
-        if (Result.isFailure(missingWorktree)) {
-          expect(missingWorktree.failure.code).toBe("git_error");
-        }
-        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
-          originalSha,
-        );
-
         // Guard 1: Empty expectedGitCommonDir fails closed without touching branch or worktree.
         const emptyCommonDir = yield* Effect.result(
           bundleService.removeWorktree({
@@ -1826,15 +1797,15 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: "   ",
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: casWt,
-            branch: casBranch,
             expectedBranch: casBranch,
-            expectedBranchHeadSha: originalSha,
+            expectedHeadSha: originalSha,
           }),
         );
         expect(Result.isFailure(emptyCommonDir)).toBe(true);
         if (Result.isFailure(emptyCommonDir)) {
           expect(emptyCommonDir.failure.code).toBe("git_error");
         }
+        expect(yield* fs.exists(casWt)).toBe(true);
         expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
           originalSha,
         );
@@ -1846,60 +1817,51 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: otherRepoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: casWt,
-            branch: casBranch,
             expectedBranch: casBranch,
-            expectedBranchHeadSha: originalSha,
+            expectedHeadSha: originalSha,
           }),
         );
         expect(Result.isFailure(wrongCommonDir)).toBe(true);
         if (Result.isFailure(wrongCommonDir)) {
           expect(wrongCommonDir.failure.code).toBe("git_error");
         }
-        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
-          originalSha,
-        );
+        expect(yield* fs.exists(casWt)).toBe(true);
 
-        // Guard 3: Mismatched expectedGitCommonDirIdentity (e.g., different repo inode/birthtime)
-        // fails closed without touching branch or worktree.
+        // Guard 3: Mismatched expectedGitCommonDirIdentity fails closed without touching branch or worktree.
         const wrongIdentity = yield* Effect.result(
           bundleService.removeWorktree({
             repoCwd: repoPath,
             expectedGitCommonDir: repoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: otherRepoInfo.identity,
             worktreePath: casWt,
-            branch: casBranch,
             expectedBranch: casBranch,
-            expectedBranchHeadSha: originalSha,
+            expectedHeadSha: originalSha,
           }),
         );
         expect(Result.isFailure(wrongIdentity)).toBe(true);
         if (Result.isFailure(wrongIdentity)) {
           expect(wrongIdentity.failure.code).toBe("git_error");
         }
-        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
-          originalSha,
-        );
+        expect(yield* fs.exists(casWt)).toBe(true);
 
-        // Guard 4: Missing/empty expectedBranchHeadSha fails closed without deleting branch or worktree!
-        const missingSha = yield* Effect.result(
+        // Guard 4: Empty expectedHeadSha fails closed without touching worktree or branch.
+        const emptySha = yield* Effect.result(
           bundleService.removeWorktree({
             repoCwd: repoPath,
             expectedGitCommonDir: repoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: casWt,
-            branch: casBranch,
             expectedBranch: casBranch,
+            expectedHeadSha: "   ",
           }),
         );
-        expect(Result.isFailure(missingSha)).toBe(true);
-        if (Result.isFailure(missingSha)) {
-          expect(missingSha.failure.code).toBe("git_error");
+        expect(Result.isFailure(emptySha)).toBe(true);
+        if (Result.isFailure(emptySha)) {
+          expect(emptySha.failure.code).toBe("git_error");
         }
-        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
-          originalSha,
-        );
+        expect(yield* fs.exists(casWt)).toBe(true);
 
-        // Guard 5: Branch tip moved to a different commit SHA -> refuses with git_error without
+        // Guard 5: Worktree HEAD moved to a different commit SHA -> refuses with git_error without
         // touching the moved branch or worktree!
         yield* git(casWt, ["reset", "--hard", secondSha]);
         const movedTipRes = yield* Effect.result(
@@ -1908,9 +1870,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: repoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: casWt,
-            branch: casBranch,
             expectedBranch: casBranch,
-            expectedBranchHeadSha: originalSha,
+            expectedHeadSha: originalSha,
           }),
         );
         expect(Result.isFailure(movedTipRes)).toBe(true);
@@ -1922,98 +1883,48 @@ describe("WorkspaceBundle", () => {
           secondSha,
         );
 
-        // Guard 6: Transient ref .lock file while tip still matches expectedBranchHeadSha ->
-        // fails with retryable git_error leaving BOTH worktree AND branch intact.
-        const lockFile = path.join(
-          repoPath,
-          ".git",
-          "refs",
-          "heads",
-          "feat",
-          "cas-delete-test.lock",
-        );
-        yield* fs.writeFileString(lockFile, "locked\n");
-        try {
-          const lockedCas = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: repoPath,
-              expectedGitCommonDir: repoInfo.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo.identity,
-              worktreePath: casWt,
-              branch: casBranch,
-              expectedBranch: casBranch,
-              expectedBranchHeadSha: secondSha,
-            }),
-          );
-          expect(Result.isFailure(lockedCas)).toBe(true);
-          if (Result.isFailure(lockedCas)) {
-            expect(lockedCas.failure.code).toBe("git_error");
-          }
-          expect(yield* fs.exists(casWt)).toBe(true);
-          expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
-            secondSha,
-          );
-        } finally {
-          yield* fs.remove(lockFile, { force: true }).pipe(Effect.ignore);
-        }
-
-        // Guard 6b: Branch ALSO checked out in another worktree -> refuses with git_error
-        // even when expectedBranchHeadSha matches!
+        // Guard 6: Matching expectedBranch & expectedHeadSha -> removes ONLY the worktree and
+        // preserves refs/heads/<casBranch> even if another worktree also references it!
         const siblingWt = path.join(root, "sibling-checked-out-wt");
         yield* git(repoPath, ["worktree", "add", "--force", siblingWt, casBranch]);
         try {
-          const checkedOutRes = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: repoPath,
-              expectedGitCommonDir: repoInfo.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo.identity,
-              worktreePath: casWt,
-              branch: casBranch,
-              expectedBranch: casBranch,
-              expectedBranchHeadSha: secondSha,
-            }),
-          );
-          expect(Result.isFailure(checkedOutRes)).toBe(true);
-          if (Result.isFailure(checkedOutRes)) {
-            expect(checkedOutRes.failure.code).toBe("git_error");
-          }
-          expect(yield* fs.exists(casWt)).toBe(true);
+          yield* bundleService.removeWorktree({
+            repoCwd: repoPath,
+            expectedGitCommonDir: repoInfo.gitCommonDir,
+            expectedGitCommonDirIdentity: repoInfo.identity,
+            worktreePath: casWt,
+            expectedBranch: casBranch,
+            expectedHeadSha: secondSha,
+          });
+          expect(yield* fs.exists(casWt)).toBe(false);
           expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
             secondSha,
           );
+          expect((yield* git(siblingWt, ["symbolic-ref", "HEAD"])).trim()).toBe(
+            `refs/heads/${casBranch}`,
+          );
+          expect((yield* git(siblingWt, ["status", "--porcelain"])).trim()).toBe("");
         } finally {
           yield* git(repoPath, ["worktree", "remove", "--force", siblingWt]).pipe(Effect.ignore);
         }
 
-        // Guard 7: Matching expectedBranchHeadSha with no lock -> deletes branch FIRST and removes
-        // worktree atomically!
+        // Guard 7: Already absent worktree -> succeeds idempotently and preserves branch!
         yield* bundleService.removeWorktree({
           repoCwd: repoPath,
           expectedGitCommonDir: repoInfo.gitCommonDir,
           expectedGitCommonDirIdentity: repoInfo.identity,
           worktreePath: casWt,
-          branch: casBranch,
           expectedBranch: casBranch,
-          expectedBranchHeadSha: secondSha,
+          expectedHeadSha: secondSha,
         });
-        expect(yield* fs.exists(casWt)).toBe(false);
-        expect((yield* git(repoPath, ["branch", "--list", casBranch])).trim()).toBe("");
-
-        // Guard 8: Already absent worktree + branch -> succeeds idempotently!
-        yield* bundleService.removeWorktree({
-          repoCwd: repoPath,
-          expectedGitCommonDir: repoInfo.gitCommonDir,
-          expectedGitCommonDirIdentity: repoInfo.identity,
-          worktreePath: casWt,
-          branch: casBranch,
-          expectedBranch: casBranch,
-          expectedBranchHeadSha: secondSha,
-        });
+        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${casBranch}`])).trim()).toBe(
+          secondSha,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
   it.effect(
-    "never dereferences or deletes symbolic branch refs, verifies worktree HEAD SHA before removal, and uses --git-dir + --no-deref with pre-delete identity re-verification",
+    "never deletes symbolic or direct branch refs and verifies worktree HEAD SHA before removal",
     () =>
       Effect.gen(function* () {
         const baseFs = yield* FileSystem.FileSystem;
@@ -2034,9 +1945,8 @@ describe("WorkspaceBundle", () => {
         const repoInfo = (yield* bundleService.resolveGitCommonDirIdentity(repoPath))!;
         const baseSha = (yield* git(repoPath, ["rev-parse", "HEAD"])).trim();
 
-        // 1. Symbolic branch ref pointing to refs/heads/other-branch at <expectedSha>:
-        //    removeWorktree MUST refuse to dereference or delete EITHER refs/heads/other-branch
-        //    OR refs/heads/<branch>!
+        // 1. Symbolic branch ref pointing to refs/heads/other-branch: removeWorktree never
+        //    dereferences or deletes EITHER refs/heads/other-branch OR refs/heads/<branch>!
         const targetBranch = "other-branch";
         const symrefBranch = "feat/symref-branch";
         yield* git(repoPath, ["branch", targetBranch, baseSha]);
@@ -2049,34 +1959,22 @@ describe("WorkspaceBundle", () => {
         const symrefWt = path.join(root, "symref-wt");
         yield* git(repoPath, ["worktree", "add", "--detach", symrefWt, baseSha]);
         yield* git(symrefWt, ["symbolic-ref", "HEAD", `refs/heads/${symrefBranch}`]);
-        try {
-          const symrefRemoveRes = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: repoPath,
-              expectedGitCommonDir: repoInfo.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo.identity,
-              worktreePath: symrefWt,
-              branch: symrefBranch,
-              expectedBranch: symrefBranch,
-              expectedBranchHeadSha: baseSha,
-            }),
-          );
-          expect(Result.isFailure(symrefRemoveRes)).toBe(true);
-          if (Result.isFailure(symrefRemoveRes)) {
-            expect(symrefRemoveRes.failure.code).toBe("git_error");
-          }
-          expect((yield* git(repoPath, ["rev-parse", `refs/heads/${targetBranch}`])).trim()).toBe(
-            baseSha,
-          );
-          expect(
-            (yield* git(repoPath, ["symbolic-ref", `refs/heads/${symrefBranch}`])).trim(),
-          ).toBe(`refs/heads/${targetBranch}`);
-          expect(yield* baseFs.exists(symrefWt)).toBe(true);
-        } finally {
-          yield* git(repoPath, ["worktree", "remove", "--force", symrefWt]).pipe(Effect.ignore);
-        }
+        yield* bundleService.removeWorktree({
+          repoCwd: repoPath,
+          expectedGitCommonDir: repoInfo.gitCommonDir,
+          expectedGitCommonDirIdentity: repoInfo.identity,
+          worktreePath: symrefWt,
+          expectedHeadSha: baseSha,
+        });
+        expect(yield* baseFs.exists(symrefWt)).toBe(false);
+        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${targetBranch}`])).trim()).toBe(
+          baseSha,
+        );
+        expect((yield* git(repoPath, ["symbolic-ref", `refs/heads/${symrefBranch}`])).trim()).toBe(
+          `refs/heads/${targetBranch}`,
+        );
 
-        // 2. Registered worktree whose HEAD moved to a newer commit than expectedBranchHeadSha:
+        // 2. Registered worktree whose HEAD moved to a newer commit than expectedHeadSha:
         //    removeWorktree MUST refuse with git_error and preserve BOTH worktree and branch!
         const userCommitBranch = "feat/user-commit-in-wt";
         const userCommitWt = path.join(root, "user-commit-wt");
@@ -2093,9 +1991,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: repoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: userCommitWt,
-            branch: userCommitBranch,
             expectedBranch: userCommitBranch,
-            expectedBranchHeadSha: baseSha,
+            expectedHeadSha: baseSha,
           }),
         );
         expect(Result.isFailure(refusedWorktreeRes)).toBe(true);
@@ -2110,18 +2007,13 @@ describe("WorkspaceBundle", () => {
           userNewSha,
         );
 
-        // 3. Normal direct branch deletion while userCommitWt holds HEAD -> refs/heads/<branch>
-        //    invokes git with `--git-dir <expectedGitCommonDir>` and atomic
-        //    `update-ref --no-deref --stdin -z` guarding main worktree HEAD + CAS delete FIRST,
-        //    then removes userCommitWt!
-        const observedDeleteCalls: Array<{
-          readonly args: ReadonlyArray<string>;
-          readonly stdin: string | undefined;
-        }> = [];
+        // 3. Matching expectedHeadSha removes ONLY userCommitWt, never calls update-ref / branch -D,
+        //    and preserves refs/heads/<userCommitBranch>!
+        const observedMutatingRefCalls: Array<ReadonlyArray<string>> = [];
         const spyVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) => {
-            if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch") {
-              observedDeleteCalls.push({ args: runInput.args, stdin: runInput.stdin });
+            if (runInput.args.includes("update-ref") || runInput.args.includes("-D")) {
+              observedMutatingRefCalls.push(runInput.args);
             }
             return baseVcsProcess.run(runInput);
           },
@@ -2135,26 +2027,15 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: repoInfo.gitCommonDir,
             expectedGitCommonDirIdentity: repoInfo.identity,
             worktreePath: userCommitWt,
-            branch: userCommitBranch,
             expectedBranch: userCommitBranch,
-            expectedBranchHeadSha: userNewSha,
+            expectedHeadSha: userNewSha,
           });
         }).pipe(Effect.provide(spyBundleLayer));
         expect(yield* baseFs.exists(userCommitWt)).toBe(false);
-
-        expect(observedDeleteCalls).toEqual([
-          {
-            args: ["--git-dir", repoInfo.gitCommonDir, "update-ref", "--no-deref", "--stdin", "-z"],
-            stdin: [
-              "symref-verify HEAD",
-              "refs/heads/main",
-              `delete refs/heads/${userCommitBranch}`,
-              userNewSha,
-              "",
-            ].join("\0"),
-          },
-        ]);
-        expect((yield* git(repoPath, ["branch", "--list", userCommitBranch])).trim()).toBe("");
+        expect(observedMutatingRefCalls).toEqual([]);
+        expect((yield* git(repoPath, ["rev-parse", `refs/heads/${userCommitBranch}`])).trim()).toBe(
+          userNewSha,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -2225,18 +2106,19 @@ describe("WorkspaceBundle", () => {
         expect(importedCommitSha).not.toBe(baseSha);
         expect((yield* git(dstRepo, ["rev-parse", "refs/heads/other"])).trim()).toBe(baseSha);
 
-        // Cleanup removes the imported worktree and allocated branch cleanly (leaving `other` and `alias` untouched).
+        // Cleanup removes the imported worktree cleanly while preserving the branch ref (leaving `other` and `alias` untouched).
         yield* bundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
           expectedBranch: imported.branch,
-          expectedBranchHeadSha: importedCommitSha,
+          expectedHeadSha: importedCommitSha,
         });
         expect(yield* fs.exists(imported.worktreePath)).toBe(false);
-        expect((yield* git(dstRepo, ["branch", "--list", imported.branch])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${imported.branch}`])).trim()).toBe(
+          importedCommitSha,
+        );
         expect((yield* git(dstRepo, ["rev-parse", "refs/heads/other"])).trim()).toBe(baseSha);
         expect((yield* git(dstRepo, ["symbolic-ref", "refs/heads/alias"])).trim()).toBe(
           "refs/heads/other",
@@ -2274,9 +2156,8 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: danglingImported.gitCommonDir,
           expectedGitCommonDirIdentity: danglingImported.gitCommonDirIdentity,
           worktreePath: danglingImported.worktreePath,
-          branch: danglingImported.branch,
           expectedBranch: danglingImported.branch,
-          expectedBranchHeadSha: danglingImported.branchHeadSha,
+          expectedHeadSha: danglingImported.branchHeadSha,
         });
         expect(yield* fs.exists(danglingImported.worktreePath)).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
@@ -2343,7 +2224,7 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
           expectedBranch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedHeadSha: imported.branchHeadSha,
         });
         expect(yield* fs.exists(imported.worktreePath)).toBe(false);
         expect((yield* git(dstRepo, ["rev-parse", "refs/heads/feat/rebase-target"])).trim()).toBe(
@@ -2373,14 +2254,13 @@ describe("WorkspaceBundle", () => {
         expect(rebaseWtBlock).toContain("detached");
         expect(rebaseWtBlock).not.toContain("branch refs/heads/feat/rebase-target");
 
-        // 1. removeWorktree MUST refuse deleting `feat/rebase-target` with `git_error`, preserving the ref.
+        // 1. removeWorktree on the active-rebase worktree MUST refuse with `git_error`, preserving worktree and ref.
         const removeDuringRebase = yield* Effect.result(
           bundleService.removeWorktree({
             repoCwd: dstRepo,
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
-            branch: "feat/rebase-target",
-            expectedBranchHeadSha: featureSha,
+            worktreePath: rebaseWt,
           }),
         );
         expect(Result.isFailure(removeDuringRebase)).toBe(true);
@@ -2411,15 +2291,14 @@ describe("WorkspaceBundle", () => {
         expect(importDuringRebase.createdBranch).toBe(true);
         expect(importDuringRebase.branchRenamedFrom).toBe("feat/rebase-target");
 
-        // Clean up the second imported worktree & branch.
+        // Clean up the second imported worktree (branch is preserved).
         yield* bundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: importDuringRebase.gitCommonDir,
           expectedGitCommonDirIdentity: importDuringRebase.gitCommonDirIdentity,
           worktreePath: importDuringRebase.worktreePath,
-          branch: importDuringRebase.branch,
           expectedBranch: importDuringRebase.branch,
-          expectedBranchHeadSha: importDuringRebase.branchHeadSha,
+          expectedHeadSha: importDuringRebase.branchHeadSha,
         });
 
         // 3. Resolving the conflict and running `git rebase --continue` MUST succeed and update `feat/rebase-target`!
@@ -2445,7 +2324,7 @@ describe("WorkspaceBundle", () => {
         // Clean up rebaseWt before testing active bisect guard.
         yield* git(dstRepo, ["worktree", "remove", "--force", rebaseWt]);
 
-        // 4. Active bisect in another worktree (`BISECT_START`) MUST also prevent deletion and reuse.
+        // 4. Active bisect in another worktree (`BISECT_START`) MUST prevent worktree removal and reuse.
         yield* git(dstRepo, ["worktree", "add", bisectWt, "feat/rebase-target"]);
         yield* git(bisectWt, ["bisect", "start", "HEAD", baseSha]);
         try {
@@ -2454,8 +2333,7 @@ describe("WorkspaceBundle", () => {
               repoCwd: dstRepo,
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
-              branch: "feat/rebase-target",
-              expectedBranchHeadSha: rebasedSha,
+              worktreePath: bisectWt,
             }),
           );
           expect(Result.isFailure(removeDuringBisect)).toBe(true);
@@ -2746,9 +2624,8 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
               expectedBranch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedHeadSha: imported.branchHeadSha,
             }),
           );
           expect(Result.isFailure(removeResult)).toBe(true);
@@ -2767,18 +2644,19 @@ describe("WorkspaceBundle", () => {
           yield* git(imported.worktreePath, ["bisect", "reset"]).pipe(Effect.ignore);
         }
 
-        // Once bisect is reset, normal cleanup succeeds cleanly.
+        // Once bisect is reset, normal cleanup removes the worktree cleanly while preserving branch.
         yield* bundleService.removeWorktree({
           repoCwd: dstRepo,
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
           expectedBranch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedHeadSha: imported.branchHeadSha,
         });
         expect(yield* fs.exists(imported.worktreePath)).toBe(false);
-        expect((yield* git(dstRepo, ["branch", "--list", imported.branch])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${imported.branch}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -2909,24 +2787,9 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: importResult.gitCommonDir,
               expectedGitCommonDirIdentity: importResult.gitCommonDirIdentity,
               worktreePath: importResult.worktreePath,
-              branch: importResult.branch,
               expectedBranch: importResult.branch,
-              expectedBranchHeadSha: importResult.branchHeadSha,
+              expectedHeadSha: importResult.branchHeadSha,
             });
-
-            const removeRefResult = yield* Effect.result(
-              bundleService.removeWorktree({
-                repoCwd: dstRepo,
-                expectedGitCommonDir: repoInfo!.gitCommonDir,
-                expectedGitCommonDirIdentity: repoInfo!.identity,
-                branch: branchName,
-                expectedBranchHeadSha: stackedSha,
-              }),
-            );
-            expect(Result.isFailure(removeRefResult)).toBe(true);
-            if (Result.isFailure(removeRefResult)) {
-              expect(removeRefResult.failure.code).toBe("git_error");
-            }
             expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
               stackedSha,
             );
@@ -2964,7 +2827,7 @@ describe("WorkspaceBundle", () => {
             targetLabel: "boat",
           });
           expect(importPhaseB.branch).not.toBe("stacked");
-          expect(importPhaseB.branch).toBe("stacked-boat");
+          expect(importPhaseB.branch).toMatch(/^stacked-/);
           expect(importPhaseB.createdBranch).toBe(true);
           expect(importPhaseB.branchRenamedFrom).toBe("stacked");
           yield* bundleService.removeWorktree({
@@ -2972,24 +2835,12 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: importPhaseB.gitCommonDir,
             expectedGitCommonDirIdentity: importPhaseB.gitCommonDirIdentity,
             worktreePath: importPhaseB.worktreePath,
-            branch: importPhaseB.branch,
             expectedBranch: importPhaseB.branch,
-            expectedBranchHeadSha: importPhaseB.branchHeadSha,
+            expectedHeadSha: importPhaseB.branchHeadSha,
           });
-
-          const removePhaseB = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: dstRepo,
-              expectedGitCommonDir: repoInfo!.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo!.identity,
-              branch: "stacked",
-              expectedBranchHeadSha: stackedSha,
-            }),
+          expect((yield* git(dstRepo, ["rev-parse", "refs/heads/stacked"])).trim()).toBe(
+            stackedSha,
           );
-          expect(Result.isFailure(removePhaseB)).toBe(true);
-          if (Result.isFailure(removePhaseB)) {
-            expect(removePhaseB.failure.code).toBe("git_error");
-          }
 
           // Resolve `top1` conflict and verify `git rebase --continue` succeeds cleanly and
           // updates `stacked` (and `queued-only`).
@@ -3074,14 +2925,13 @@ describe("WorkspaceBundle", () => {
             literalBranch,
           );
 
-          // 1. removeWorktree MUST refuse deleting `refs/heads/bisect-topic` with `git_error`.
+          // 1. removeWorktree MUST refuse removing `bisectWt` during active bisect.
           const removeResult = yield* Effect.result(
             bundleService.removeWorktree({
               repoCwd: dstRepo,
               expectedGitCommonDir: repoInfo!.gitCommonDir,
               expectedGitCommonDirIdentity: repoInfo!.identity,
-              branch: literalBranch,
-              expectedBranchHeadSha: tipSha,
+              worktreePath: bisectWt,
             }),
           );
           expect(Result.isFailure(removeResult)).toBe(true);
@@ -3111,9 +2961,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
             worktreePath: imported.worktreePath,
-            branch: imported.branch,
             expectedBranch: imported.branch,
-            expectedBranchHeadSha: imported.branchHeadSha,
+            expectedHeadSha: imported.branchHeadSha,
           });
         } finally {
           yield* git(bisectWt, ["bisect", "reset"]).pipe(Effect.ignore);
@@ -3540,9 +3389,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: importedMulti.gitCommonDir,
             expectedGitCommonDirIdentity: importedMulti.gitCommonDirIdentity,
             worktreePath: importedMulti.worktreePath,
-            branch: importedMulti.branch,
             expectedBranch: importedMulti.branch,
-            expectedBranchHeadSha: importedMulti.branchHeadSha,
+            expectedHeadSha: importedMulti.branchHeadSha,
           }),
         );
         expect(Result.isFailure(removeMultiResult)).toBe(true);
@@ -3564,9 +3412,8 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: importedMulti.gitCommonDir,
           expectedGitCommonDirIdentity: importedMulti.gitCommonDirIdentity,
           worktreePath: importedMulti.worktreePath,
-          branch: importedMulti.branch,
           expectedBranch: importedMulti.branch,
-          expectedBranchHeadSha: importedMulti.branchHeadSha,
+          expectedHeadSha: importedMulti.branchHeadSha,
         });
         expect(yield* fs.exists(importedMulti.worktreePath)).toBe(false);
 
@@ -3614,9 +3461,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: importedSingle.gitCommonDir,
             expectedGitCommonDirIdentity: importedSingle.gitCommonDirIdentity,
             worktreePath: importedSingle.worktreePath,
-            branch: importedSingle.branch,
             expectedBranch: importedSingle.branch,
-            expectedBranchHeadSha: importedSingle.branchHeadSha,
+            expectedHeadSha: importedSingle.branchHeadSha,
           }),
         );
         expect(Result.isFailure(removeSingleResult)).toBe(true);
@@ -3637,9 +3483,8 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: importedSingle.gitCommonDir,
           expectedGitCommonDirIdentity: importedSingle.gitCommonDirIdentity,
           worktreePath: importedSingle.worktreePath,
-          branch: importedSingle.branch,
           expectedBranch: importedSingle.branch,
-          expectedBranchHeadSha: importedSingle.branchHeadSha,
+          expectedHeadSha: importedSingle.branchHeadSha,
         });
         expect(yield* fs.exists(importedSingle.worktreePath)).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
@@ -3771,23 +3616,6 @@ describe("WorkspaceBundle", () => {
             [stackedNbsp, stackedBundle, "xfer-nbsp-stacked"],
             [queuedTrailingNbsp, queuedBundle, "xfer-nbsp-queued"],
           ] as const) {
-            const removeRes = yield* Effect.result(
-              bundleService.removeWorktree({
-                repoCwd: dstRepo,
-                expectedGitCommonDir: repoInfo!.gitCommonDir,
-                expectedGitCommonDirIdentity: repoInfo!.identity,
-                branch: branchName,
-                expectedBranchHeadSha: stackedSha,
-              }),
-            );
-            expect(Result.isFailure(removeRes)).toBe(true);
-            if (Result.isFailure(removeRes)) {
-              expect(removeRes.failure.code).toBe("git_error");
-            }
-            expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
-              stackedSha,
-            );
-
             const imported = yield* bundleService.importWorkspaceBundle({
               transferId: xferId,
               repoCwd: dstRepo,
@@ -3803,10 +3631,12 @@ describe("WorkspaceBundle", () => {
               expectedGitCommonDir: imported.gitCommonDir,
               expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
               worktreePath: imported.worktreePath,
-              branch: imported.branch,
               expectedBranch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
+              expectedHeadSha: imported.branchHeadSha,
             });
+            expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+              stackedSha,
+            );
           }
 
           // Advance past base1 so `stacked\u00a0branch` moves into `done` + `update-refs`.
@@ -3826,19 +3656,24 @@ describe("WorkspaceBundle", () => {
             yield* fs.readFileString(path.join(rebaseWtGitDir, "rebase-merge", "done")),
           ).toContain(`update-ref refs/heads/${stackedNbsp}`);
 
-          const removePhaseB = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: dstRepo,
-              expectedGitCommonDir: repoInfo!.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo!.identity,
-              branch: stackedNbsp,
-              expectedBranchHeadSha: stackedSha,
-            }),
-          );
-          expect(Result.isFailure(removePhaseB)).toBe(true);
-          if (Result.isFailure(removePhaseB)) {
-            expect(removePhaseB.failure.code).toBe("git_error");
-          }
+          const importPhaseB = yield* bundleService.importWorkspaceBundle({
+            transferId: "xfer-nbsp-stacked",
+            repoCwd: dstRepo,
+            bundlePath: stackedBundle,
+            sourceBranch: stackedNbsp,
+            targetLabel: "boat",
+          });
+          expect(importPhaseB.branch).not.toBe(stackedNbsp);
+          expect(importPhaseB.branch.startsWith(`${stackedNbsp}-`)).toBe(true);
+          expect(importPhaseB.branchRenamedFrom).toBe(stackedNbsp);
+          yield* bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: importPhaseB.gitCommonDir,
+            expectedGitCommonDirIdentity: importPhaseB.gitCommonDirIdentity,
+            worktreePath: importPhaseB.worktreePath,
+            expectedBranch: importPhaseB.branch,
+            expectedHeadSha: importPhaseB.branchHeadSha,
+          });
         } finally {
           yield* git(rebaseWt, ["rebase", "--abort"]).pipe(Effect.ignore);
           yield* git(dstRepo, ["worktree", "remove", "--force", rebaseWt]).pipe(Effect.ignore);
@@ -3858,23 +3693,6 @@ describe("WorkspaceBundle", () => {
           );
           expect(bisectStartContent.replace(/[\r\n]+$/, "")).toBe(bisectTrailingNbsp);
 
-          const removeBisectResult = yield* Effect.result(
-            bundleService.removeWorktree({
-              repoCwd: dstRepo,
-              expectedGitCommonDir: repoInfo!.gitCommonDir,
-              expectedGitCommonDirIdentity: repoInfo!.identity,
-              branch: bisectTrailingNbsp,
-              expectedBranchHeadSha: topSha,
-            }),
-          );
-          expect(Result.isFailure(removeBisectResult)).toBe(true);
-          if (Result.isFailure(removeBisectResult)) {
-            expect(removeBisectResult.failure.code).toBe("git_error");
-          }
-          expect(
-            (yield* git(dstRepo, ["rev-parse", `refs/heads/${bisectTrailingNbsp}`])).trim(),
-          ).toBe(topSha);
-
           const importedBisect = yield* bundleService.importWorkspaceBundle({
             transferId: "xfer-nbsp-bisect",
             repoCwd: dstRepo,
@@ -3891,10 +3709,12 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: importedBisect.gitCommonDir,
             expectedGitCommonDirIdentity: importedBisect.gitCommonDirIdentity,
             worktreePath: importedBisect.worktreePath,
-            branch: importedBisect.branch,
             expectedBranch: importedBisect.branch,
-            expectedBranchHeadSha: importedBisect.branchHeadSha,
+            expectedHeadSha: importedBisect.branchHeadSha,
           });
+          expect(
+            (yield* git(dstRepo, ["rev-parse", `refs/heads/${bisectTrailingNbsp}`])).trim(),
+          ).toBe(topSha);
         } finally {
           yield* git(bisectWt, ["bisect", "reset"]).pipe(Effect.ignore);
           yield* git(dstRepo, ["worktree", "remove", "--force", bisectWt]).pipe(Effect.ignore);
@@ -3986,9 +3806,8 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: imported.gitCommonDir,
             expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
             worktreePath: imported.worktreePath,
-            branch: imported.branch,
             expectedBranch: imported.branch,
-            expectedBranchHeadSha: imported.branchHeadSha,
+            expectedHeadSha: imported.branchHeadSha,
           }),
         );
         expect(Result.isFailure(removeResult)).toBe(true);
@@ -4011,7 +3830,7 @@ describe("WorkspaceBundle", () => {
           imported.branchHeadSha,
         );
 
-        // Move the worktree back, clear the conflict, and confirm cleanup succeeds afterward.
+        // Move the worktree back, clear the conflict, and confirm cleanup succeeds afterward (preserving branch).
         yield* fs.rename(movedPath, imported.worktreePath);
         yield* git(imported.worktreePath, ["reset", "--hard"]);
         yield* bundleService.removeWorktree({
@@ -4019,16 +3838,15 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: imported.gitCommonDir,
           expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
           worktreePath: imported.worktreePath,
-          branch: imported.branch,
           expectedBranch: imported.branch,
-          expectedBranchHeadSha: imported.branchHeadSha,
+          expectedHeadSha: imported.branchHeadSha,
         });
         expect(yield* fs.exists(imported.worktreePath)).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
   it.effect(
-    "deletes transfer-created branch when interrupted after attachWorktreeBranch succeeds before result delivery while preserving externally created branches at the same SHA",
+    "removes clean worktree and clears ownership while preserving branch when interrupted after attachWorktreeBranch succeeds before result delivery",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4062,12 +3880,12 @@ describe("WorkspaceBundle", () => {
         });
 
         // Part 1: Run the real update-ref, pause delivery of its successful result to the importer,
-        // and interrupt the import fiber. Verify the transfer-created branch is deleted before
-        // onWorktreeAllocationCleared runs.
+        // and interrupt the import fiber. Verify the clean worktree is removed before
+        // onWorktreeAllocationCleared runs, while refs/heads/feat/interrupt-after-ref is preserved.
         const refCreatedPaused = yield* Deferred.make<void>();
         let clearedCount = 0;
         let allocatedWorktreePath = "";
-        let branchDeletedBeforeClear = false;
+        let worktreeRemovedBeforeClear = false;
         let createRefExitCode: number | null = null;
 
         const pausedAfterRefVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
@@ -4102,31 +3920,15 @@ describe("WorkspaceBundle", () => {
                 }),
               onWorktreeAllocationCleared: () =>
                 Effect.gen(function* () {
-                  const checkRef = yield* Effect.result(
-                    baseVcsProcess.run({
-                      operation: "WorkspaceBundle.test.checkRefBeforeClear",
-                      command: "git",
-                      args: [
-                        "rev-parse",
-                        "--verify",
-                        "--quiet",
-                        "refs/heads/feat/interrupt-after-ref",
-                      ],
-                      cwd: dstRepo,
-                      env: GIT_TEST_ENV,
-                      allowNonZeroExit: true,
-                      timeoutMs: 15_000,
-                    }),
-                  );
-                  branchDeletedBeforeClear =
-                    Result.isSuccess(checkRef) && checkRef.success.exitCode === 1;
+                  worktreeRemovedBeforeClear = !(yield* fs
+                    .exists(allocatedWorktreePath)
+                    .pipe(Effect.orDie));
                   clearedCount += 1;
                 }),
             }),
           );
           yield* Deferred.await(refCreatedPaused);
           expect(createRefExitCode).toBe(0);
-          // Confirm the ref really exists on disk while delivery is paused.
           expect(
             (yield* git(dstRepo, ["rev-parse", "refs/heads/feat/interrupt-after-ref"])).trim(),
           ).toBe(exported.headSha);
@@ -4135,18 +3937,12 @@ describe("WorkspaceBundle", () => {
         }).pipe(Effect.provide(pausedAfterRefBundleLayer));
 
         expect(clearedCount).toBe(1);
-        expect(branchDeletedBeforeClear).toBe(true);
+        expect(worktreeRemovedBeforeClear).toBe(true);
         expect(yield* fs.exists(allocatedWorktreePath)).toBe(false);
-        const verifyAfterInterrupt = yield* baseVcsProcess.run({
-          operation: "WorkspaceBundle.test.verifyRefDeletedAfterInterrupt",
-          command: "git",
-          args: ["rev-parse", "--verify", "--quiet", "refs/heads/feat/interrupt-after-ref"],
-          cwd: dstRepo,
-          env: GIT_TEST_ENV,
-          allowNonZeroExit: true,
-          timeoutMs: 15_000,
-        });
-        expect(verifyAfterInterrupt.exitCode).toBe(1);
+        expect(
+          (yield* git(dstRepo, ["rev-parse", "refs/heads/feat/interrupt-after-ref"])).trim(),
+        ).toBe(exported.headSha);
+        yield* git(dstRepo, ["branch", "-D", "feat/interrupt-after-ref"]);
 
         // Part 2: When interrupted BEFORE update-ref runs and an external caller creates the
         // destination branch at the exact same headSha, the external branch must NOT be deleted.
@@ -4277,7 +4073,7 @@ describe("WorkspaceBundle", () => {
   );
 
   it.effect(
-    "deletes refs/heads/<branch> while worktreePath still holds it so concurrent worktree add / switch fail cleanly with zero sibling HEAD.lock or dirty index, and preserves branch if worktree was already unregistered (Findings 1, 3, 5)",
+    "never deletes refs/heads/<branch> or touches sibling worktrees during removeWorktree, and preserves branch across retries and external worktree removal",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4286,7 +4082,7 @@ describe("WorkspaceBundle", () => {
         const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
 
         const root = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-wb-r19-delete-before-remove-",
+          prefix: "t3-wb-r19-non-destructive-",
         });
         const srcRepo = path.join(root, "src");
         const dstRepo = path.join(root, "dst");
@@ -4300,8 +4096,6 @@ describe("WorkspaceBundle", () => {
         yield* git(srcRepo, ["commit", "-m", "base"]);
         yield* git(root, ["clone", srcRepo, dstRepo]);
 
-        // Sibling linked worktree verifies F1 (concurrent worktree add & switches rejected),
-        // F5 (sibling stays 100% clean), and F3 (no HEAD.lock created in sibling worktree).
         const otherLinkedWt = path.join(root, "other-linked-wt");
         yield* git(dstRepo, [
           "worktree",
@@ -4319,7 +4113,7 @@ describe("WorkspaceBundle", () => {
         ])).trim();
         const siblingHeadLockPath = path.join(otherLinkedWtGitDir, "HEAD.lock");
 
-        const targetBranchA = "feat/r19-delete-before-remove";
+        const targetBranchA = "feat/r19-preserve-branch";
         yield* git(srcRepo, ["checkout", "-b", targetBranchA]);
         yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-a\n");
         yield* git(srcRepo, ["add", "-A"]);
@@ -4337,63 +4131,16 @@ describe("WorkspaceBundle", () => {
           targetLabel: "boat",
         });
 
-        const racingNewWt = path.join(root, "racing-new-wt");
-        let probedConcurrency = false;
-        let worktreeAddExitCode: number | null = null;
-        let mainSwitchExitCode: number | null = null;
-        let siblingSwitchExitCode: number | null = null;
         let siblingHeadLockSeen = false;
-
+        let sawBranchDeletionCmd = false;
         const spyVcsLayerA = Layer.succeed(VcsProcess.VcsProcess, {
           run: (runInput) =>
             Effect.gen(function* () {
+              if (runInput.args.includes("update-ref") || runInput.args.includes("-D")) {
+                sawBranchDeletionCmd = true;
+              }
               if (yield* fs.exists(siblingHeadLockPath).pipe(Effect.orDie)) {
                 siblingHeadLockSeen = true;
-              }
-              if (
-                runInput.operation === "WorkspaceBundle.deleteUnusedBranch" &&
-                !probedConcurrency
-              ) {
-                probedConcurrency = true;
-                // Attempt 1 (Finding 1): concurrent `git worktree add <new-path> <target-branch>`
-                const addRes = yield* baseVcsProcess.run({
-                  operation: "WorkspaceBundle.test.concurrentWorktreeAdd",
-                  command: "git",
-                  args: ["worktree", "add", racingNewWt, targetBranchA],
-                  cwd: dstRepo,
-                  env: GIT_TEST_ENV,
-                  allowNonZeroExit: true,
-                  timeoutMs: 15_000,
-                });
-                worktreeAddExitCode = addRes.exitCode;
-
-                // Attempt 2: concurrent `git switch <target-branch>` in main worktree
-                const mainSwitchRes = yield* baseVcsProcess.run({
-                  operation: "WorkspaceBundle.test.concurrentMainSwitch",
-                  command: "git",
-                  args: ["switch", targetBranchA],
-                  cwd: dstRepo,
-                  env: GIT_TEST_ENV,
-                  allowNonZeroExit: true,
-                  timeoutMs: 15_000,
-                });
-                mainSwitchExitCode = mainSwitchRes.exitCode;
-
-                // Attempt 3 (Finding 5): concurrent `git switch <target-branch>` in sibling linked worktree
-                const siblingSwitchRes = yield* baseVcsProcess.run({
-                  operation: "WorkspaceBundle.test.concurrentSiblingSwitch",
-                  command: "git",
-                  args: ["switch", targetBranchA],
-                  cwd: otherLinkedWt,
-                  env: GIT_TEST_ENV,
-                  allowNonZeroExit: true,
-                  timeoutMs: 15_000,
-                });
-                siblingSwitchExitCode = siblingSwitchRes.exitCode;
-
-                if (yield* fs.exists(siblingHeadLockPath).pipe(Effect.orDie)) {
-                  siblingHeadLockSeen = true;
-                }
               }
               const res = yield* baseVcsProcess.run(runInput);
               if (yield* fs.exists(siblingHeadLockPath).pipe(Effect.orDie)) {
@@ -4413,21 +4160,18 @@ describe("WorkspaceBundle", () => {
             expectedGitCommonDir: importedA.gitCommonDir,
             expectedGitCommonDirIdentity: importedA.gitCommonDirIdentity,
             worktreePath: importedA.worktreePath,
-            branch: importedA.branch,
             expectedBranch: importedA.branch,
-            expectedBranchHeadSha: importedA.branchHeadSha,
+            expectedHeadSha: importedA.branchHeadSha,
           });
         }).pipe(Effect.provide(spyBundleLayerA));
 
-        // All three concurrent attempts MUST have been rejected by Git because importedA.worktreePath
-        // still held HEAD -> refs/heads/<targetBranchA> when deleteUnusedBranch ran!
-        expect(probedConcurrency).toBe(true);
-        expect(worktreeAddExitCode).not.toBe(0);
-        expect(mainSwitchExitCode).not.toBe(0);
-        expect(siblingSwitchExitCode).not.toBe(0);
-        expect(yield* fs.exists(racingNewWt)).toBe(false);
-
-        // Main worktree and sibling linked worktree remain on their original branches and 100% clean!
+        expect(sawBranchDeletionCmd).toBe(false);
+        expect(siblingHeadLockSeen).toBe(false);
+        expect(yield* fs.exists(siblingHeadLockPath)).toBe(false);
+        expect(yield* fs.exists(importedA.worktreePath)).toBe(false);
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${targetBranchA}`])).trim()).toBe(
+          exportedA.headSha,
+        );
         expect((yield* git(dstRepo, ["symbolic-ref", "HEAD"])).trim()).toBe("refs/heads/main");
         expect((yield* git(dstRepo, ["status", "--porcelain"])).trim()).toBe("");
         expect((yield* git(otherLinkedWt, ["symbolic-ref", "HEAD"])).trim()).toBe(
@@ -4435,17 +4179,27 @@ describe("WorkspaceBundle", () => {
         );
         expect((yield* git(otherLinkedWt, ["status", "--porcelain"])).trim()).toBe("");
 
-        // Finding 3: Zero HEAD.lock ever created or left behind in sibling linked worktree!
-        expect(siblingHeadLockSeen).toBe(false);
-        expect(yield* fs.exists(siblingHeadLockPath)).toBe(false);
+        // Retrying the transfer cleanly reuses targetBranchA automatically!
+        const retriedA = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-r19-race-a",
+          repoCwd: dstRepo,
+          bundlePath: bundleA,
+          sourceBranch: exportedA.branch,
+          targetLabel: "boat",
+        });
+        expect(retriedA.branch).toBe(targetBranchA);
+        expect(retriedA.createdBranch).toBe(false);
+        yield* baseBundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: retriedA.gitCommonDir,
+          expectedGitCommonDirIdentity: retriedA.gitCommonDirIdentity,
+          worktreePath: retriedA.worktreePath,
+          expectedBranch: retriedA.branch,
+          expectedHeadSha: retriedA.branchHeadSha,
+        });
 
-        // Target branch and imported worktree are both cleanly removed!
-        expect(yield* fs.exists(importedA.worktreePath)).toBe(false);
-        expect((yield* git(dstRepo, ["branch", "--list", targetBranchA])).trim()).toBe("");
-
-        // Sub-case B (Finding 1): When worktreePath was ALREADY unregistered/removed externally
-        // before removeWorktree is called, removeWorktree succeeds idempotently on ENOENT and
-        // MUST NOT delete refs/heads/<targetBranchB>!
+        // Sub-case B: When worktreePath was already externally removed before removeWorktree,
+        // removeWorktree succeeds idempotently on ENOENT and preserves refs/heads/<targetBranchB>.
         const targetBranchB = "feat/r19-external-unregistered-preserve-branch";
         yield* git(srcRepo, ["checkout", "-b", targetBranchB]);
         yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "race-b\n");
@@ -4464,7 +4218,6 @@ describe("WorkspaceBundle", () => {
           targetLabel: "boat",
         });
 
-        // External user removes worktree while keeping the branch.
         yield* git(dstRepo, ["worktree", "remove", "--force", importedB.worktreePath]);
         expect(yield* fs.exists(importedB.worktreePath)).toBe(false);
 
@@ -4473,109 +4226,13 @@ describe("WorkspaceBundle", () => {
           expectedGitCommonDir: importedB.gitCommonDir,
           expectedGitCommonDirIdentity: importedB.gitCommonDirIdentity,
           worktreePath: importedB.worktreePath,
-          branch: importedB.branch,
           expectedBranch: importedB.branch,
-          expectedBranchHeadSha: importedB.branchHeadSha,
+          expectedHeadSha: importedB.branchHeadSha,
         });
 
-        // Branch MUST remain intact!
         expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${targetBranchB}`])).trim()).toBe(
           exportedB.headSha,
         );
-      }).pipe(Effect.provide(makeTestLayer())),
-  );
-
-  it.effect(
-    "never creates HEAD.lock in sibling linked worktrees even during a slow reference-transaction hook or cancellation (Finding 3)",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const baseVcsProcess = yield* VcsProcess.VcsProcess;
-        const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
-
-        const root = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-wb-r19-no-sibling-head-lock-",
-        });
-        const srcRepo = path.join(root, "src");
-        const dstRepo = path.join(root, "dst");
-        const bundlePath = path.join(root, "tx.bundle");
-
-        yield* fs.makeDirectory(srcRepo, { recursive: true });
-        yield* git(srcRepo, ["init", "-b", "main"]);
-        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
-        yield* git(srcRepo, ["add", "-A"]);
-        yield* git(srcRepo, ["commit", "-m", "base"]);
-        yield* git(root, ["clone", srcRepo, dstRepo]);
-
-        const siblingWt = path.join(root, "sibling-wt");
-        yield* git(dstRepo, ["worktree", "add", "-b", "sibling-branch", "--", siblingWt, "main"]);
-        const siblingWtGitDir = (yield* git(siblingWt, [
-          "rev-parse",
-          "--path-format=absolute",
-          "--git-dir",
-        ])).trim();
-        const siblingHeadLock = path.join(siblingWtGitDir, "HEAD.lock");
-
-        const targetBranch = "feat/r19-slow-tx";
-        yield* git(srcRepo, ["checkout", "-b", targetBranch]);
-        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "slow-tx\n");
-        yield* git(srcRepo, ["add", "-A"]);
-        yield* git(srcRepo, ["commit", "-m", "slow-tx"]);
-        const exported = yield* baseBundleService.exportWorkspaceBundle({
-          transferId: "xfer-r19-slow-tx",
-          cwd: srcRepo,
-          outputPath: bundlePath,
-        });
-        const imported = yield* baseBundleService.importWorkspaceBundle({
-          transferId: "xfer-r19-slow-tx",
-          repoCwd: dstRepo,
-          bundlePath,
-          sourceBranch: exported.branch,
-          targetLabel: "boat",
-        });
-
-        // Pause inside deleteUnusedBranch and interrupt the fiber mid-delete to simulate
-        // cancellation / slow reference-transaction hook.
-        const deleteEntered = yield* Deferred.make<void>();
-        const cancelVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
-          run: (runInput) => {
-            if (runInput.operation === "WorkspaceBundle.deleteUnusedBranch") {
-              return Deferred.succeed(deleteEntered, undefined).pipe(Effect.andThen(Effect.never));
-            }
-            return baseVcsProcess.run(runInput);
-          },
-        });
-        const cancelBundleLayer = Layer.fresh(WorkspaceBundle.layer).pipe(
-          Layer.provide(cancelVcsLayer),
-        );
-
-        yield* Effect.gen(function* () {
-          const svc = yield* WorkspaceBundle.WorkspaceBundle;
-          const fiber = yield* Effect.forkChild(
-            svc.removeWorktree({
-              repoCwd: dstRepo,
-              expectedGitCommonDir: imported.gitCommonDir,
-              expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
-              worktreePath: imported.worktreePath,
-              branch: imported.branch,
-              expectedBranch: imported.branch,
-              expectedBranchHeadSha: imported.branchHeadSha,
-            }),
-          );
-          yield* Deferred.await(deleteEntered);
-          // Even while suspended right at deleteUnusedBranch, zero HEAD.lock exists in siblingWt!
-          expect(yield* fs.exists(siblingHeadLock)).toBe(false);
-          yield* Fiber.interrupt(fiber);
-        }).pipe(Effect.provide(cancelBundleLayer));
-
-        // After interruption, zero HEAD.lock is stranded and siblingWt can switch freely!
-        expect(yield* fs.exists(siblingHeadLock)).toBe(false);
-        yield* git(siblingWt, ["checkout", "-b", "sibling-new-branch"]);
-        expect((yield* git(siblingWt, ["symbolic-ref", "HEAD"])).trim()).toBe(
-          "refs/heads/sibling-new-branch",
-        );
-        expect((yield* git(siblingWt, ["status", "--porcelain"])).trim()).toBe("");
       }).pipe(Effect.provide(makeTestLayer())),
   );
 
@@ -4746,7 +4403,7 @@ describe("WorkspaceBundle", () => {
   );
 
   it.effect(
-    "cleans up transfer-created branch on interrupted attachWorktreeBranch even when destination repo sets i18n.logOutputEncoding=UTF-16LE",
+    "cleans up worktree and clears ownership (while preserving branch) on interrupted attachWorktreeBranch even when destination repo sets i18n.logOutputEncoding=UTF-16LE",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4828,19 +4485,448 @@ describe("WorkspaceBundle", () => {
 
         expect(clearedCount).toBe(1);
         expect(yield* fs.exists(allocatedWorktreePath)).toBe(false);
-        const verifyGone = yield* baseVcsProcess.run({
-          operation: "WorkspaceBundle.test.verifyUtf16BranchDeleted",
-          command: "git",
-          args: ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
-          cwd: dstRepo,
-          env: GIT_TEST_ENV,
-          allowNonZeroExit: true,
-          timeoutMs: 15_000,
-        });
-        expect(verifyGone.exitCode).toBe(1);
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          exported.headSha,
+        );
         expect(
           (yield* git(dstRepo, ["worktree", "list", "--porcelain"])).split("worktree ").length - 1,
         ).toBe(1);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+  it.effect(
+    "Round 20 Finding 2: preserves externally created branch, worktree, and ownership when git switch -c <allocated-branch> races ahead of attachWorktreeBranch and causes attach to fail",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseVcsProcess = yield* VcsProcess.VcsProcess;
+        const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r20-f2-failed-attach-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f2.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const branchName = "feat/r20-f2-race";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r20-f2",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+
+        let allocatedPath = "";
+        let allocatedBranch = "";
+        let clearedCount = 0;
+        let injectedSwitch = false;
+
+        const racingVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) =>
+            Effect.gen(function* () {
+              if (
+                runInput.operation === "WorkspaceBundle.attachWorktreeBranch" &&
+                !injectedSwitch
+              ) {
+                injectedSwitch = true;
+                // External user runs `git switch -c <allocated-branch>` inside the detached worktree
+                // right before real attachWorktreeBranch spawns, causing attach's `create` to fail.
+                yield* baseVcsProcess.run({
+                  operation: "WorkspaceBundle.test.r20f2ExternalSwitch",
+                  command: "git",
+                  args: ["switch", "-c", allocatedBranch],
+                  cwd: allocatedPath,
+                  env: GIT_TEST_ENV,
+                  timeoutMs: 15_000,
+                });
+              }
+              return yield* baseVcsProcess.run(runInput);
+            }),
+        });
+        const racingBundleLayer = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(racingVcsLayer),
+        );
+
+        const importRes = yield* Effect.gen(function* () {
+          const svc = yield* WorkspaceBundle.WorkspaceBundle;
+          return yield* Effect.result(
+            svc.importWorkspaceBundle({
+              transferId: "xfer-r20-f2",
+              repoCwd: dstRepo,
+              bundlePath,
+              sourceBranch: exported.branch,
+              targetLabel: "boat",
+              onWorktreeAllocated: (allocation) =>
+                Effect.sync(() => {
+                  allocatedPath = allocation.worktreePath;
+                  allocatedBranch = allocation.branch;
+                }),
+              onWorktreeAllocationCleared: () =>
+                Effect.sync(() => {
+                  clearedCount += 1;
+                }),
+            }),
+          );
+        }).pipe(Effect.provide(racingBundleLayer));
+
+        expect(injectedSwitch).toBe(true);
+        expect(Result.isFailure(importRes)).toBe(true);
+        if (Result.isFailure(importRes)) {
+          expect(importRes.failure.code).toBe("git_error");
+        }
+        // Cleanup MUST refuse to remove the externally switched worktree, preserve the branch,
+        // and NOT clear ownership!
+        expect(clearedCount).toBe(0);
+        expect(yield* fs.exists(allocatedPath)).toBe(true);
+        expect((yield* git(allocatedPath, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          `refs/heads/${allocatedBranch}`,
+        );
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${allocatedBranch}`])).trim()).toBe(
+          exported.headSha,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "Round 20 Finding 3: never deletes a branch switched onto a sibling worktree and refuses to remove a detached dirty transfer worktree",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r20-f3-sibling-switch-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f3.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const siblingWt = path.join(root, "sibling-wt");
+        yield* git(dstRepo, ["worktree", "add", "-b", "sibling-base", "--", siblingWt, "main"]);
+
+        const branchName = "feat/r20-f3-branch";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* bundleService.exportWorkspaceBundle({
+          transferId: "xfer-r20-f3",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+        const imported = yield* bundleService.importWorkspaceBundle({
+          transferId: "xfer-r20-f3",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+
+        // Detach the transfer worktree, switch siblingWt onto the released branch, and write
+        // an untracked file inside the transfer worktree.
+        yield* git(imported.worktreePath, ["switch", "--detach", "HEAD"]);
+        yield* git(siblingWt, ["switch", branchName]);
+        const userFile = path.join(imported.worktreePath, "user-untracked.txt");
+        yield* fs.writeFileString(userFile, "keep me\n");
+
+        // Cleanup expecting the original branch refuses (branch mismatch) and preserves everything.
+        const removeAttachedExpect = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: branchName,
+            expectedHeadSha: imported.branchHeadSha,
+          }),
+        );
+        expect(Result.isFailure(removeAttachedExpect)).toBe(true);
+
+        // Even detached cleanup with requireCleanWorktree: true refuses because of the untracked file,
+        // and NEVER touches refs/heads/<branchName> held by siblingWt!
+        const removeDetachedClean = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: null,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(removeDetachedClean)).toBe(true);
+
+        expect(yield* fs.exists(imported.worktreePath)).toBe(true);
+        expect(yield* fs.readFileString(userFile)).toBe("keep me\n");
+        expect((yield* git(siblingWt, ["symbolic-ref", "HEAD"])).trim()).toBe(
+          `refs/heads/${branchName}`,
+        );
+        expect((yield* git(siblingWt, ["status", "--porcelain"])).trim()).toBe("");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "Round 20 Finding 4: requireCleanWorktree: true always runs non-forced git worktree remove (protecting late file writes and unborn/deleted branch retries with zero bypass)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseVcsProcess = yield* VcsProcess.VcsProcess;
+        const baseBundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r20-f4-clean-no-force-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f4.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const branchName = "feat/r20-f4-no-force";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* baseBundleService.exportWorkspaceBundle({
+          transferId: "xfer-r20-f4",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+        const imported = yield* baseBundleService.importWorkspaceBundle({
+          transferId: "xfer-r20-f4",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+
+        // Case A: Write an untracked file in the race window AFTER git status passes and BEFORE
+        // `git worktree remove` executes -> because `--force` is NOT passed, Git itself refuses!
+        const observedRemoveArgs: Array<ReadonlyArray<string>> = [];
+        let injectLateFile = true;
+        const lateFilePath = path.join(imported.worktreePath, "late-race.txt");
+        const lateRaceVcsLayer = Layer.succeed(VcsProcess.VcsProcess, {
+          run: (runInput) =>
+            Effect.gen(function* () {
+              if (runInput.operation === "WorkspaceBundle.removeWorktree") {
+                observedRemoveArgs.push(runInput.args);
+                if (injectLateFile) {
+                  injectLateFile = false;
+                  yield* fs
+                    .writeFileString(lateFilePath, "created after status\n")
+                    .pipe(Effect.orDie);
+                }
+              }
+              return yield* baseVcsProcess.run(runInput);
+            }),
+        });
+        const lateRaceBundleLayer = Layer.fresh(WorkspaceBundle.layer).pipe(
+          Layer.provide(lateRaceVcsLayer),
+        );
+
+        const lateRaceRes = yield* Effect.gen(function* () {
+          const svc = yield* WorkspaceBundle.WorkspaceBundle;
+          return yield* Effect.result(
+            svc.removeWorktree({
+              repoCwd: dstRepo,
+              expectedGitCommonDir: imported.gitCommonDir,
+              expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+              worktreePath: imported.worktreePath,
+              expectedBranch: imported.branch,
+              expectedHeadSha: imported.branchHeadSha,
+              requireCleanWorktree: true,
+            }),
+          );
+        }).pipe(Effect.provide(lateRaceBundleLayer));
+
+        expect(Result.isFailure(lateRaceRes)).toBe(true);
+        expect(observedRemoveArgs).toEqual([["worktree", "remove", "--", imported.worktreePath]]);
+        expect(yield* fs.exists(lateFilePath)).toBe(true);
+        expect(yield* fs.readFileString(lateFilePath)).toBe("created after status\n");
+
+        // Case B: Even if the branch ref is externally deleted (unborn ZERO_OID HEAD) and retried,
+        // there is ZERO bypass of requireCleanWorktree or expectedHeadSha!
+        yield* git(dstRepo, ["update-ref", "-d", `refs/heads/${branchName}`]);
+        const unbornRetryRes = yield* Effect.result(
+          baseBundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: imported.gitCommonDir,
+            expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+            worktreePath: imported.worktreePath,
+            expectedBranch: imported.branch,
+            expectedHeadSha: imported.branchHeadSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(unbornRetryRes)).toBe(true);
+        expect(yield* fs.exists(lateFilePath)).toBe(true);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "Round 20 Finding 5: pruning a moved/prunable linked worktree registration on the absent old path preserves both the moved directory and refs/heads/<branch>",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r20-f5-prunable-moved-",
+        });
+        const srcRepo = path.join(root, "src");
+        const dstRepo = path.join(root, "dst");
+        const bundlePath = path.join(root, "f5.bundle");
+
+        yield* fs.makeDirectory(srcRepo, { recursive: true });
+        yield* git(srcRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "base\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "base"]);
+        yield* git(root, ["clone", srcRepo, dstRepo]);
+
+        const branchName = "feat/r20-f5-moved";
+        yield* git(srcRepo, ["checkout", "-b", branchName]);
+        yield* fs.writeFileString(path.join(srcRepo, "file.txt"), "feature\n");
+        yield* git(srcRepo, ["add", "-A"]);
+        yield* git(srcRepo, ["commit", "-m", "feature"]);
+
+        const exported = yield* bundleService.exportWorkspaceBundle({
+          transferId: "xfer-r20-f5",
+          cwd: srcRepo,
+          outputPath: bundlePath,
+        });
+        const imported = yield* bundleService.importWorkspaceBundle({
+          transferId: "xfer-r20-f5",
+          repoCwd: dstRepo,
+          bundlePath,
+          sourceBranch: exported.branch,
+          targetLabel: "boat",
+        });
+
+        // Move the linked worktree directory via filesystem rename so Git marks it prunable.
+        const movedPath = `${imported.worktreePath}-renamed`;
+        yield* fs.rename(imported.worktreePath, movedPath);
+        expect(yield* fs.exists(imported.worktreePath)).toBe(false);
+        expect(yield* fs.exists(movedPath)).toBe(true);
+        const porcelainBefore = yield* git(dstRepo, ["worktree", "list", "--porcelain"]);
+        expect(porcelainBefore).toContain("prunable");
+
+        // removeWorktree on the absent old path prunes the stale registration ONLY, leaving
+        // both the moved directory AND refs/heads/<branchName> completely untouched!
+        yield* bundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: imported.gitCommonDir,
+          expectedGitCommonDirIdentity: imported.gitCommonDirIdentity,
+          worktreePath: imported.worktreePath,
+          expectedBranch: imported.branch,
+          expectedHeadSha: imported.branchHeadSha,
+          requireCleanWorktree: true,
+        });
+
+        expect(
+          yield* bundleService.findRegisteredWorktree(dstRepo, imported.worktreePath),
+        ).toBeNull();
+        expect(yield* fs.exists(movedPath)).toBe(true);
+        expect(yield* fs.readFileString(path.join(movedPath, "file.txt"))).toBe("feature\n");
+        expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchName}`])).trim()).toBe(
+          imported.branchHeadSha,
+        );
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "Round 20 Finding 6: requireCleanWorktree: true catches files ignored via .git/info/exclude and refuses to delete a detached worktree",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r20-f6-ignored-exclude-",
+        });
+        const dstRepo = path.join(root, "dst");
+        yield* fs.makeDirectory(dstRepo, { recursive: true });
+        yield* git(dstRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(dstRepo, "file.txt"), "base\n");
+        yield* git(dstRepo, ["add", "-A"]);
+        yield* git(dstRepo, ["commit", "-m", "base"]);
+        const baseSha = (yield* git(dstRepo, ["rev-parse", "HEAD"])).trim();
+
+        const repoInfo = (yield* bundleService.resolveGitCommonDirIdentity(dstRepo))!;
+        const detachedWt = path.join(root, "detached-wt");
+        yield* git(dstRepo, ["worktree", "add", "--detach", "--", detachedWt, baseSha]);
+
+        // Exclude secret.local via .git/info/exclude and write that ignored file into detachedWt.
+        const excludePath = path.join(repoInfo.gitCommonDir, "info", "exclude");
+        yield* fs.makeDirectory(path.dirname(excludePath), { recursive: true });
+        yield* fs.writeFileString(excludePath, "secret.local\n");
+        const ignoredFile = path.join(detachedWt, "secret.local");
+        yield* fs.writeFileString(ignoredFile, "local-credentials\n");
+
+        const removeRes = yield* Effect.result(
+          bundleService.removeWorktree({
+            repoCwd: dstRepo,
+            expectedGitCommonDir: repoInfo.gitCommonDir,
+            expectedGitCommonDirIdentity: repoInfo.identity,
+            worktreePath: detachedWt,
+            expectedBranch: null,
+            expectedHeadSha: baseSha,
+            requireCleanWorktree: true,
+          }),
+        );
+        expect(Result.isFailure(removeRes)).toBe(true);
+        if (Result.isFailure(removeRes)) {
+          expect(removeRes.failure.code).toBe("git_error");
+        }
+        expect(yield* fs.exists(detachedWt)).toBe(true);
+        expect(yield* fs.readFileString(ignoredFile)).toBe("local-credentials\n");
+
+        // Removing the ignored file allows clean removal to succeed.
+        yield* fs.remove(ignoredFile);
+        yield* bundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: repoInfo.gitCommonDir,
+          expectedGitCommonDirIdentity: repoInfo.identity,
+          worktreePath: detachedWt,
+          expectedBranch: null,
+          expectedHeadSha: baseSha,
+          requireCleanWorktree: true,
+        });
+        expect(yield* fs.exists(detachedWt)).toBe(false);
       }).pipe(Effect.provide(makeTestLayer())),
   );
 });

@@ -228,9 +228,8 @@ export interface RemoveWorkspaceWorktreeInput {
   readonly expectedGitCommonDir: string;
   readonly expectedGitCommonDirIdentity: GitCommonDirIdentity;
   readonly worktreePath?: string | null;
-  readonly branch?: string | null;
   readonly expectedBranch?: string | null;
-  readonly expectedBranchHeadSha?: string | null;
+  readonly expectedHeadSha?: string | null;
   readonly requireCleanWorktree?: boolean;
 }
 
@@ -375,10 +374,6 @@ interface ParsedLocalBranches {
 
 function stripTrailingAsciiLineEndings(value: string): string {
   return value.replace(/[\r\n]+$/, "");
-}
-
-function isZeroOid(sha: string): boolean {
-  return /^0{40}(?:0{24})?$/.test(sha);
 }
 
 function parseLocalBranchHeads(stdout: string): ParsedLocalBranches {
@@ -1637,74 +1632,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  type WorktreeHeadSnapshot =
-    | { readonly kind: "symref"; readonly targetRef: string }
-    | { readonly kind: "oid"; readonly sha: string }
-    | { readonly kind: "missing" };
-
-  const buildHeadGuardUpdateRefCommands = (
-    snapshot: WorktreeHeadSnapshot,
-  ): ReadonlyArray<string> => {
-    switch (snapshot.kind) {
-      case "symref":
-        return ["symref-verify HEAD", snapshot.targetRef];
-      case "oid":
-        return ["verify HEAD", snapshot.sha];
-      case "missing":
-        return ["verify HEAD", ""];
-    }
-  };
-
-  const readWorktreeHeadSnapshot = Effect.fn("WorkspaceBundle.readWorktreeHeadSnapshot")(function* (
-    repoCwd: string,
-    targetGitDir: string,
-  ): Effect.fn.Return<WorktreeHeadSnapshot, WorkspaceBundleError> {
-    const symrefResult = yield* runReadOnlyGit(
-      "WorkspaceBundle.readWorktreeHeadSymbolicRef",
-      repoCwd,
-      ["--git-dir", targetGitDir, "symbolic-ref", "-q", "HEAD"],
-      { allowNonZeroExit: true },
-    );
-    if (symrefResult.exitCode === 0) {
-      return {
-        kind: "symref",
-        targetRef: stripTrailingAsciiLineEndings(symrefResult.stdout),
-      };
-    }
-    if (symrefResult.exitCode !== 1) {
-      const detail =
-        symrefResult.stderr.trim() ||
-        symrefResult.stdout.trim() ||
-        `exit code ${symrefResult.exitCode}`;
-      return yield* new WorkspaceBundleError({
-        code: "git_error",
-        message: `Failed to inspect symbolic-ref HEAD in '${targetGitDir}': ${detail}`,
-      });
-    }
-
-    const oidResult = yield* runReadOnlyGit(
-      "WorkspaceBundle.readWorktreeHeadOid",
-      repoCwd,
-      ["--git-dir", targetGitDir, "rev-parse", "--verify", "--quiet", "HEAD"],
-      { allowNonZeroExit: true },
-    );
-    if (oidResult.exitCode === 0) {
-      return {
-        kind: "oid",
-        sha: stripTrailingAsciiLineEndings(oidResult.stdout),
-      };
-    }
-    if (oidResult.exitCode === 1) {
-      return { kind: "missing" };
-    }
-    const detail =
-      oidResult.stderr.trim() || oidResult.stdout.trim() || `exit code ${oidResult.exitCode}`;
-    return yield* new WorkspaceBundleError({
-      code: "git_error",
-      message: `Failed to inspect detached HEAD OID in '${targetGitDir}': ${detail}`,
-    });
-  });
-
   const removeWorktree: WorkspaceBundleShape["removeWorktree"] = Effect.fn(
     "WorkspaceBundle.removeWorktree",
   )(function* (input) {
@@ -1717,31 +1644,14 @@ const make = Effect.gen(function* () {
 
     const worktreePath =
       input.worktreePath !== undefined && input.worktreePath !== null ? input.worktreePath : null;
-    const branchToDelete =
-      input.branch !== undefined && input.branch !== null && input.branch.length > 0
-        ? input.branch
-        : null;
-    const verifiedBranchHeadSha: string | null =
-      typeof input.expectedBranchHeadSha === "string" &&
-      input.expectedBranchHeadSha.trim().length > 0
-        ? input.expectedBranchHeadSha.trim()
-        : null;
-
     if (worktreePath === null) {
-      if (branchToDelete !== null) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' in '${input.repoCwd}' without a registered worktree holding it.`,
-        });
-      }
       return;
     }
 
     const beforeEntry = yield* findRegisteredWorktree(input.repoCwd, worktreePath);
 
-    // Unregistered worktree: NEVER delete refs/heads/<branch> (branch is always deleted while
-    // worktreePath holds it, so a surviving branch belongs to an external actor). Fail closed if
-    // worktreePath still exists on disk, or return idempotently on ENOENT.
+    // Unregistered worktree: never remove an unregistered directory on disk; return idempotently
+    // only when worktreePath is already ENOENT.
     if (beforeEntry === null) {
       const pathState = yield* inspectPathWithLstat(worktreePath);
       if (pathState === "exists") {
@@ -1753,7 +1663,8 @@ const make = Effect.gen(function* () {
       return;
     }
 
-    // Registered worktree: verify ALL guards BEFORE touching the branch or worktree.
+    // Registered worktree: verify ALL guards BEFORE touching the worktree, and NEVER delete any
+    // Git branch ref under refs/heads/*.
     if (beforeEntry.isMain) {
       return yield* new WorkspaceBundleError({
         code: "git_error",
@@ -1779,89 +1690,23 @@ const make = Effect.gen(function* () {
       });
     }
 
-    if (branchToDelete !== null) {
-      if (beforeEntry.branch !== branchToDelete) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' while removing worktree '${worktreePath}' in '${input.repoCwd}' because the worktree is checked out on '${beforeEntry.branch ?? "(detached)"}' instead of '${branchToDelete}'.`,
-        });
-      }
-      if (verifiedBranchHeadSha === null) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' in '${input.repoCwd}' without a verified expectedBranchHeadSha.`,
-        });
-      }
-    }
-
     const registeredHeadSha =
       beforeEntry.headSha !== null && beforeEntry.headSha.trim().length > 0
         ? beforeEntry.headSha.trim()
         : null;
 
-    // Idempotent retry case: a previous removeWorktree already deleted refs/heads/<branch> while
-    // worktreePath held HEAD -> refs/heads/<branch>, and then `git worktree remove` transiently
-    // failed, leaving HEAD as ZERO_OID (unborn) with refs/heads/<branch> absent.
-    let branchAlreadyDeleted = false;
-    if (branchToDelete !== null && registeredHeadSha !== null && isZeroOid(registeredHeadSha)) {
-      const refName = `refs/heads/${branchToDelete}`;
-      const symrefCheck = yield* runReadOnlyGit(
-        "WorkspaceBundle.checkBranchSymbolicRef",
-        input.repoCwd,
-        ["--git-dir", expectedNormalized, "symbolic-ref", "-q", refName],
-        { allowNonZeroExit: true },
-      );
-      if (symrefCheck.exitCode === 0) {
+    if (input.expectedHeadSha !== undefined && input.expectedHeadSha !== null) {
+      const expectedHeadSha = input.expectedHeadSha.trim();
+      if (
+        expectedHeadSha.length === 0 ||
+        registeredHeadSha === null ||
+        registeredHeadSha.toLowerCase() !== expectedHeadSha.toLowerCase()
+      ) {
         return yield* new WorkspaceBundleError({
           code: "git_error",
-          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because '${refName}' is a symbolic ref targeting '${stripTrailingAsciiLineEndings(symrefCheck.stdout)}'.`,
+          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because its HEAD commit '${registeredHeadSha ?? "(unknown)"}' does not match expected '${input.expectedHeadSha}'.`,
         });
       }
-      if (symrefCheck.exitCode !== 1) {
-        const detail =
-          symrefCheck.stderr.trim() ||
-          symrefCheck.stdout.trim() ||
-          `exit code ${symrefCheck.exitCode}`;
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to inspect symbolic-ref status for branch '${branchToDelete}' in '${input.repoCwd}': ${detail}`,
-        });
-      }
-      const refExistsCheck = yield* runReadOnlyGit(
-        "WorkspaceBundle.verifyBranchDeleted",
-        input.repoCwd,
-        ["--git-dir", expectedNormalized, "rev-parse", "--verify", "--quiet", refName],
-        { allowNonZeroExit: true },
-      );
-      if (refExistsCheck.exitCode === 1) {
-        branchAlreadyDeleted = true;
-      } else if (refExistsCheck.exitCode === 0) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because worktree HEAD is unborn while '${refName}' still exists.`,
-        });
-      } else {
-        const detail =
-          refExistsCheck.stderr.trim() ||
-          refExistsCheck.stdout.trim() ||
-          `exit code ${refExistsCheck.exitCode}`;
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to verify whether branch '${branchToDelete}' exists in '${input.repoCwd}': ${detail}`,
-        });
-      }
-    }
-
-    if (
-      !branchAlreadyDeleted &&
-      verifiedBranchHeadSha !== null &&
-      (registeredHeadSha === null ||
-        registeredHeadSha.toLowerCase() !== verifiedBranchHeadSha.toLowerCase())
-    ) {
-      return yield* new WorkspaceBundleError({
-        code: "git_error",
-        message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because its HEAD commit '${registeredHeadSha ?? "(unknown)"}' does not match expected '${verifiedBranchHeadSha}'.`,
-      });
     }
 
     const wtGitDir = yield* resolveRegisteredWorktreeGitDir(
@@ -1880,130 +1725,49 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (input.requireCleanWorktree === true && !branchAlreadyDeleted) {
-      const pathState = yield* inspectPathWithLstat(worktreePath);
-      if (pathState === "exists") {
-        if (wtGitDir === null) {
-          return yield* new WorkspaceBundleError({
-            code: "git_error",
-            message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because its git directory could not be resolved to verify clean status.`,
-          });
-        }
-        const statusResult = yield* runReadOnlyGit(
-          "WorkspaceBundle.checkCleanWorktree",
-          input.repoCwd,
-          [
-            "--git-dir",
-            wtGitDir,
-            "--work-tree",
-            worktreePath,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-          ],
-          { outputMode: "error" },
-        );
-        if (statusResult.stdoutTruncated || statusResult.stdout.length > 0) {
-          return yield* new WorkspaceBundleError({
-            code: "git_error",
-            message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because it contains uncommitted or untracked changes.`,
-          });
-        }
+    const pathStateBeforeRemove = yield* inspectPathWithLstat(worktreePath);
+    if (input.requireCleanWorktree === true && pathStateBeforeRemove === "exists") {
+      if (wtGitDir === null) {
+        return yield* new WorkspaceBundleError({
+          code: "git_error",
+          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because its git directory could not be resolved to verify clean status.`,
+        });
       }
-    }
-
-    // Step 1: Delete refs/heads/<branch> FIRST — WHILE <worktreePath> STILL HOLDS
-    // HEAD -> refs/heads/<branch>. While <worktreePath> holds the branch, Git itself rejects
-    // any concurrent `git worktree add <new-path> <branch>` or `git switch <branch>` in main
-    // or any sibling linked worktree without touching or locking any other worktree.
-    if (branchToDelete !== null && !branchAlreadyDeleted) {
-      const refName = `refs/heads/${branchToDelete}`;
-      const symrefCheckBefore = yield* runReadOnlyGit(
-        "WorkspaceBundle.checkBranchSymbolicRef",
+      const statusResult = yield* runReadOnlyGit(
+        "WorkspaceBundle.checkCleanWorktree",
         input.repoCwd,
-        ["--git-dir", expectedNormalized, "symbolic-ref", "-q", refName],
-        { allowNonZeroExit: true },
+        [
+          "--git-dir",
+          wtGitDir,
+          "--work-tree",
+          worktreePath,
+          "status",
+          "--porcelain",
+          "--untracked-files=all",
+          "--ignored=matching",
+        ],
+        { outputMode: "error" },
       );
-      if (symrefCheckBefore.exitCode === 0) {
+      if (statusResult.stdoutTruncated || statusResult.stdout.length > 0) {
         return yield* new WorkspaceBundleError({
           code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' in '${input.repoCwd}' because '${refName}' is a symbolic ref targeting '${stripTrailingAsciiLineEndings(symrefCheckBefore.stdout)}'.`,
-        });
-      }
-      if (symrefCheckBefore.exitCode !== 1) {
-        const symrefDetail =
-          symrefCheckBefore.stderr.trim() ||
-          symrefCheckBefore.stdout.trim() ||
-          `exit code ${symrefCheckBefore.exitCode}`;
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to inspect symbolic-ref status for branch '${branchToDelete}' in '${input.repoCwd}': ${symrefDetail}`,
-        });
-      }
-
-      yield* verifyExpectedGitCommonDir({
-        repoCwd: input.repoCwd,
-        expectedGitCommonDir: input.expectedGitCommonDir,
-        expectedGitCommonDirIdentity: input.expectedGitCommonDirIdentity,
-      });
-
-      const inUseBranches = yield* findInUseWorktreeBranches(expectedNormalized, {
-        excludeWorktreePath: worktreePath,
-      });
-      const inUseReason = inUseBranches.get(branchToDelete);
-      if (inUseReason !== undefined) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' in '${input.repoCwd}' because it is ${inUseReason}.`,
-        });
-      }
-
-      const mainHeadSnapshot = yield* readWorktreeHeadSnapshot(input.repoCwd, expectedNormalized);
-      if (mainHeadSnapshot.kind === "symref" && mainHeadSnapshot.targetRef === refName) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Refusing to delete branch '${branchToDelete}' in '${input.repoCwd}' because the main worktree has it checked out.`,
-        });
-      }
-
-      const deleteStdin = [
-        ...buildHeadGuardUpdateRefCommands(mainHeadSnapshot),
-        `delete ${refName}`,
-        verifiedBranchHeadSha!,
-        "",
-      ].join("\0");
-      const deleteBranchResult = yield* runGit(
-        "WorkspaceBundle.deleteUnusedBranch",
-        input.repoCwd,
-        ["--git-dir", expectedNormalized, "update-ref", "--no-deref", "--stdin", "-z"],
-        { allowNonZeroExit: true, stdin: deleteStdin },
-      );
-      if (deleteBranchResult.exitCode !== 0) {
-        const stderr = deleteBranchResult.stderr.trim();
-        const stdout = deleteBranchResult.stdout.trim();
-        const detail =
-          stderr.length > 0
-            ? stderr
-            : stdout.length > 0
-              ? stdout
-              : `exit code ${deleteBranchResult.exitCode}`;
-        // Return git_error IMMEDIATELY WITHOUT removing worktreePath so worktreePath keeps
-        // holding refs/heads/<branch> locked until retry!
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to delete branch '${branchToDelete}' in '${input.repoCwd}': ${detail}`,
+          message: `Refusing to remove worktree '${worktreePath}' in '${input.repoCwd}' because it contains uncommitted, untracked, or ignored files.`,
         });
       }
     }
 
-    // Step 2: Remove the worktree after the branch (if any) has been deleted.
+    // When requireCleanWorktree is true, invoke git worktree remove WITHOUT --force so Git itself
+    // refuses to remove a worktree that becomes dirty in the window after git status (and still
+    // removes a stale ENOENT registration, falling back to git worktree prune only on ENOENT).
+    const removeArgs =
+      input.requireCleanWorktree === true
+        ? ["worktree", "remove", "--", worktreePath]
+        : ["worktree", "remove", "--force", "--", worktreePath];
+
     const gitRemoveResult = yield* Effect.result(
-      runGit(
-        "WorkspaceBundle.removeWorktree",
-        input.repoCwd,
-        ["worktree", "remove", "--force", worktreePath],
-        { allowNonZeroExit: true },
-      ),
+      runGit("WorkspaceBundle.removeWorktree", input.repoCwd, removeArgs, {
+        allowNonZeroExit: true,
+      }),
     );
     let gitRemoveDetail: string | null = null;
     if (Result.isFailure(gitRemoveResult)) {
@@ -2020,8 +1784,8 @@ const make = Effect.gen(function* () {
     }
 
     if (gitRemoveDetail !== null) {
-      const pathState = yield* inspectPathWithLstat(worktreePath);
-      if (pathState === "exists") {
+      const pathStateAfterRemove = yield* inspectPathWithLstat(worktreePath);
+      if (pathStateAfterRemove === "exists") {
         return yield* new WorkspaceBundleError({
           code: "git_error",
           message: `Failed to remove worktree '${worktreePath}' in '${input.repoCwd}': ${gitRemoveDetail}`,
@@ -2086,7 +1850,6 @@ const make = Effect.gen(function* () {
     const allTempRefs = [headRef, indexRef, worktreeRef];
 
     let createdWorktreePath: string | null = null;
-    let createdBranchName: string | null = null;
     let createdBranchHeadSha: string | null = null;
     let allocatedWorktree: AllocatedWorkspaceWorktree | null = null;
     let dirtyLayersStarted = false;
@@ -2151,19 +1914,21 @@ const make = Effect.gen(function* () {
         });
       }
 
+      type AttachOutcome = "not_started" | "in_flight" | "succeeded" | "failed";
+
       const cleanupIncompleteAdd = Effect.fn("WorkspaceBundle.cleanupIncompleteAdd")(function* (
         allocation: AllocatedWorkspaceWorktree,
         options: {
           readonly gitWorktreeAddInvoked: boolean;
           readonly worktreePathPreExisted: boolean;
-          readonly attachStarted: boolean;
+          readonly attachOutcome: AttachOutcome;
           readonly dirtyLayersStarted: boolean;
           readonly isExternalCollision?: boolean;
         },
       ) {
         // Still under the per-repo allocation lock: never leave ownership claiming a path or
         // branch this transfer did not create, and clean up only partial artifacts positively
-        // verified as created/registered by this transfer.
+        // verified as created/registered by this transfer (never deleting any Git branch ref).
         const clearOwnership =
           input.onWorktreeAllocationCleared !== undefined
             ? input.onWorktreeAllocationCleared(allocation)
@@ -2239,20 +2004,20 @@ const make = Effect.gen(function* () {
             (allowedSha) => allowedSha.toLowerCase() === registeredHeadSha.toLowerCase(),
           );
 
-        // If attachWorktreeBranch NEVER started, the worktree MUST still be detached at headSha
-        // and completely clean. If an external actor ran `git switch -c` or wrote untracked/modified
-        // files inside our detached worktree, refuse deletion and preserve everything untouched
-        // WITHOUT clearing ownership.
-        if (!options.attachStarted) {
+        // If attachWorktreeBranch never started OR exited non-zero/failed, WE KNOW OUR ATTACH DID
+        // NOT ATTACH THE BRANCH. If the worktree is attached to ANY branch (e.g. an external
+        // `git switch -c <allocated-branch>` won the race), refuse removal and preserve ownership.
+        if (options.attachOutcome === "not_started" || options.attachOutcome === "failed") {
           if (registeredEntry.branch !== null || !headShaMatchesAllowed) {
             yield* Effect.logWarning(
-              "Refusing to remove worktree or branch during pre-attach cleanup because worktree is no longer detached at the transfer commit SHA.",
+              "Refusing to remove worktree during pre-attach/failed-attach cleanup because worktree is no longer detached at the transfer commit SHA.",
               {
                 repoCwd: input.repoCwd,
                 worktreePath: allocation.worktreePath,
                 expectedBranch,
                 registeredBranch: registeredEntry.branch,
                 registeredHeadSha,
+                attachOutcome: options.attachOutcome,
               },
             );
             return;
@@ -2263,9 +2028,8 @@ const make = Effect.gen(function* () {
               expectedGitCommonDir: gitCommonDir,
               expectedGitCommonDirIdentity: gitCommonDirIdentity,
               worktreePath: allocation.worktreePath,
-              branch: null,
               expectedBranch: null,
-              expectedBranchHeadSha: registeredHeadSha,
+              expectedHeadSha: registeredHeadSha,
               requireCleanWorktree: true,
             }),
           );
@@ -2273,11 +2037,12 @@ const make = Effect.gen(function* () {
             yield* clearOwnership;
           } else {
             yield* Effect.logWarning(
-              "Failed to clean up detached worktree after pre-attach interruption or failure.",
+              "Failed to clean up detached worktree after pre-attach/failed-attach interruption or failure.",
               {
                 repoCwd: input.repoCwd,
                 worktreePath: allocation.worktreePath,
                 branch: allocation.branch,
+                attachOutcome: options.attachOutcome,
                 cause: cleanupDetachedResult.failure,
               },
             );
@@ -2285,57 +2050,67 @@ const make = Effect.gen(function* () {
           return;
         }
 
-        // attachWorktreeBranch started: still require a clean worktree whenever dirty layers have
-        // not yet started so externally created files are never destroyed.
-        const requireCleanWorktree = !options.dirtyLayersStarted;
-
-        if (registeredEntry.branch === null) {
-          if (!headShaMatchesAllowed) {
-            yield* Effect.logWarning(
-              "Refusing to remove detached worktree during post-attach cleanup because HEAD SHA does not match transfer commit SHA.",
-              {
+        if (options.attachOutcome === "in_flight") {
+          if (registeredEntry.branch === null && headShaMatchesAllowed) {
+            const cleanupDetachedResult = yield* Effect.result(
+              removeWorktree({
                 repoCwd: input.repoCwd,
+                expectedGitCommonDir: gitCommonDir,
+                expectedGitCommonDirIdentity: gitCommonDirIdentity,
                 worktreePath: allocation.worktreePath,
-                registeredHeadSha,
-              },
+                expectedBranch: null,
+                expectedHeadSha: registeredHeadSha,
+                requireCleanWorktree: true,
+              }),
             );
+            if (Result.isSuccess(cleanupDetachedResult)) {
+              yield* clearOwnership;
+            } else {
+              yield* Effect.logWarning(
+                "Failed to clean up detached worktree after in-flight attachWorktreeBranch interruption.",
+                {
+                  repoCwd: input.repoCwd,
+                  worktreePath: allocation.worktreePath,
+                  branch: allocation.branch,
+                  cause: cleanupDetachedResult.failure,
+                },
+              );
+            }
             return;
           }
-          const cleanupDetachedResult = yield* Effect.result(
-            removeWorktree({
-              repoCwd: input.repoCwd,
-              expectedGitCommonDir: gitCommonDir,
-              expectedGitCommonDirIdentity: gitCommonDirIdentity,
-              worktreePath: allocation.worktreePath,
-              branch: null,
-              expectedBranch: null,
-              expectedBranchHeadSha: registeredHeadSha,
-              requireCleanWorktree,
-            }),
-          );
-          if (Result.isSuccess(cleanupDetachedResult)) {
-            yield* clearOwnership;
-          } else {
-            yield* Effect.logWarning(
-              "Failed to clean up detached worktree after incomplete attachWorktreeBranch.",
-              {
+          if (
+            expectedBranch !== null &&
+            registeredEntry.branch === expectedBranch &&
+            headShaMatchesAllowed
+          ) {
+            const cleanupAttachedResult = yield* Effect.result(
+              removeWorktree({
                 repoCwd: input.repoCwd,
+                expectedGitCommonDir: gitCommonDir,
+                expectedGitCommonDirIdentity: gitCommonDirIdentity,
                 worktreePath: allocation.worktreePath,
-                branch: allocation.branch,
-                cause: cleanupDetachedResult.failure,
-              },
+                expectedBranch,
+                expectedHeadSha: registeredHeadSha,
+                requireCleanWorktree: true,
+              }),
             );
+            if (Result.isSuccess(cleanupAttachedResult)) {
+              yield* clearOwnership;
+            } else {
+              yield* Effect.logWarning(
+                "Failed to clean up attached worktree after in-flight attachWorktreeBranch interruption.",
+                {
+                  repoCwd: input.repoCwd,
+                  worktreePath: allocation.worktreePath,
+                  branch: allocation.branch,
+                  cause: cleanupAttachedResult.failure,
+                },
+              );
+            }
+            return;
           }
-          return;
-        }
-
-        if (
-          expectedBranch === null ||
-          registeredEntry.branch !== expectedBranch ||
-          !headShaMatchesAllowed
-        ) {
           yield* Effect.logWarning(
-            "Refusing to remove worktree or branch during post-attach cleanup because registered branch or HEAD SHA does not match transfer allocation.",
+            "Refusing to remove worktree during in-flight attach cleanup because registered branch or HEAD SHA does not match transfer allocation.",
             {
               repoCwd: input.repoCwd,
               worktreePath: allocation.worktreePath,
@@ -2347,17 +2122,34 @@ const make = Effect.gen(function* () {
           return;
         }
 
-        const branchToDelete = allocation.createdBranch ? expectedBranch : null;
+        // options.attachOutcome === "succeeded"
+        if (
+          expectedBranch === null ||
+          registeredEntry.branch !== expectedBranch ||
+          !headShaMatchesAllowed
+        ) {
+          yield* Effect.logWarning(
+            "Refusing to remove worktree during post-attach cleanup because registered branch or HEAD SHA does not match transfer allocation.",
+            {
+              repoCwd: input.repoCwd,
+              worktreePath: allocation.worktreePath,
+              expectedBranch,
+              registeredBranch: registeredEntry.branch,
+              registeredHeadSha,
+            },
+          );
+          return;
+        }
+
         const cleanupPartialResult = yield* Effect.result(
           removeWorktree({
             repoCwd: input.repoCwd,
             expectedGitCommonDir: gitCommonDir,
             expectedGitCommonDirIdentity: gitCommonDirIdentity,
             worktreePath: allocation.worktreePath,
-            branch: branchToDelete,
             expectedBranch,
-            expectedBranchHeadSha: registeredHeadSha,
-            requireCleanWorktree,
+            expectedHeadSha: registeredHeadSha,
+            requireCleanWorktree: !options.dirtyLayersStarted,
           }),
         );
         if (Result.isSuccess(cleanupPartialResult)) {
@@ -2379,7 +2171,7 @@ const make = Effect.gen(function* () {
         Effect.suspend(() => {
           let allocatedInLock: AllocatedWorkspaceWorktree | null = null;
           let gitWorktreeAddInvoked = false;
-          let attachStarted = false;
+          let attachOutcome: AttachOutcome = "not_started";
           let gitWorktreeAddSucceeded = false;
           let worktreePathPreExisted = false;
 
@@ -2554,7 +2346,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked: false,
                 worktreePathPreExisted: true,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2580,7 +2372,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked: false,
                 worktreePathPreExisted: false,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2591,7 +2383,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked: false,
                 worktreePathPreExisted: false,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2608,7 +2400,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked: false,
                 worktreePathPreExisted: false,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2644,7 +2436,7 @@ const make = Effect.gen(function* () {
                 isExternalCollision,
                 gitWorktreeAddInvoked,
                 worktreePathPreExisted,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2684,7 +2476,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked,
                 worktreePathPreExisted,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2725,7 +2517,7 @@ const make = Effect.gen(function* () {
                 yield* cleanupIncompleteAdd(allocation, {
                   gitWorktreeAddInvoked,
                   worktreePathPreExisted,
-                  attachStarted: false,
+                  attachOutcome: "not_started",
                   dirtyLayersStarted: false,
                 });
                 allocatedInLock = null;
@@ -2736,7 +2528,7 @@ const make = Effect.gen(function* () {
                 yield* cleanupIncompleteAdd(allocation, {
                   gitWorktreeAddInvoked,
                   worktreePathPreExisted,
-                  attachStarted: false,
+                  attachOutcome: "not_started",
                   dirtyLayersStarted: false,
                 });
                 allocatedInLock = null;
@@ -2753,7 +2545,7 @@ const make = Effect.gen(function* () {
                 yield* cleanupIncompleteAdd(allocation, {
                   gitWorktreeAddInvoked,
                   worktreePathPreExisted,
-                  attachStarted: false,
+                  attachOutcome: "not_started",
                   dirtyLayersStarted: false,
                 });
                 allocatedInLock = null;
@@ -2766,7 +2558,7 @@ const make = Effect.gen(function* () {
                 yield* cleanupIncompleteAdd(allocation, {
                   gitWorktreeAddInvoked,
                   worktreePathPreExisted,
-                  attachStarted: false,
+                  attachOutcome: "not_started",
                   dirtyLayersStarted: false,
                 });
                 allocatedInLock = null;
@@ -2777,7 +2569,7 @@ const make = Effect.gen(function* () {
                 yield* cleanupIncompleteAdd(allocation, {
                   gitWorktreeAddInvoked,
                   worktreePathPreExisted,
-                  attachStarted: false,
+                  attachOutcome: "not_started",
                   dirtyLayersStarted: false,
                 });
                 allocatedInLock = null;
@@ -2821,25 +2613,24 @@ const make = Effect.gen(function* () {
                   allowNonZeroExit: true,
                   stdin: attachStdin,
                   onSpawn: () => {
-                    attachStarted = true;
+                    attachOutcome = "in_flight";
                   },
                 },
               ),
             );
-            if (Result.isSuccess(attachResult) && attachResult.success.exitCode === 0) {
-              attachStarted = true;
-            }
             if (Result.isFailure(attachResult)) {
+              attachOutcome = "failed";
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked,
                 worktreePathPreExisted,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
               return yield* attachResult.failure;
             }
             if (attachResult.success.exitCode !== 0) {
+              attachOutcome = "failed";
               const detail =
                 attachResult.success.stderr.trim() ||
                 attachResult.success.stdout.trim() ||
@@ -2847,7 +2638,7 @@ const make = Effect.gen(function* () {
               yield* cleanupIncompleteAdd(allocation, {
                 gitWorktreeAddInvoked,
                 worktreePathPreExisted,
-                attachStarted,
+                attachOutcome,
                 dirtyLayersStarted,
               });
               allocatedInLock = null;
@@ -2856,11 +2647,12 @@ const make = Effect.gen(function* () {
                 message: `Failed to atomically attach destination branch '${allocatedRefName}' to worktree '${worktreePath}' in '${input.repoCwd}': ${detail}`,
               });
             }
+            attachOutcome = "succeeded";
 
             // Verify under the lock that the registered worktree is non-main, on the expected
             // branch at exact headSha, not a symref, and not used by any other worktree; on
-            // mismatch, remove the worktree (plus atomically deleting our newly created branch if
-            // untouched), clear ownership only if cleanup succeeds, and fail.
+            // mismatch, remove only the clean worktree (never deleting any Git branch), clear
+            // ownership only if cleanup succeeds, and fail.
             const [registeredAfterAddResult, symrefCheckAfterAddResult, otherInUseAfterAddResult] =
               yield* Effect.all([
                 Effect.result(findRegisteredWorktree(input.repoCwd, worktreePath)),
@@ -2926,17 +2718,15 @@ const make = Effect.gen(function* () {
                 (registeredAfterAdd.branch === null ||
                   registeredAfterAdd.branch === branchAllocation.branch)
               ) {
-                // Only remove the worktree (never deleting a branch that is a symref, in use
-                // elsewhere, or pre-existing) and require a clean worktree.
+                // Only remove the worktree (never deleting any branch) and require a clean worktree.
                 const removePostAddResult = yield* Effect.result(
                   removeWorktree({
                     repoCwd: input.repoCwd,
                     expectedGitCommonDir: gitCommonDir,
                     expectedGitCommonDirIdentity: gitCommonDirIdentity,
                     worktreePath,
-                    branch: null,
                     expectedBranch: registeredAfterAdd.branch,
-                    expectedBranchHeadSha: registeredAfterAdd.headSha,
+                    expectedHeadSha: registeredAfterAdd.headSha,
                     requireCleanWorktree: true,
                   }),
                 );
@@ -2993,9 +2783,6 @@ const make = Effect.gen(function* () {
             gitWorktreeAddSucceeded = true;
             createdWorktreePath = worktreePath;
             createdBranchHeadSha = headSha;
-            if (!branchAllocation.useExistingBranch) {
-              createdBranchName = branchAllocation.branch;
-            }
             allocatedWorktree = createdAllocation;
             if (input.onWorktreeCreated !== undefined) {
               yield* input.onWorktreeCreated(createdAllocation);
@@ -3007,7 +2794,7 @@ const make = Effect.gen(function* () {
                 ? cleanupIncompleteAdd(allocatedInLock, {
                     gitWorktreeAddInvoked,
                     worktreePathPreExisted,
-                    attachStarted,
+                    attachOutcome,
                     dirtyLayersStarted,
                   })
                 : Effect.void,
@@ -3113,9 +2900,10 @@ const make = Effect.gen(function* () {
                     expectedGitCommonDir: gitCommonDir,
                     expectedGitCommonDirIdentity: gitCommonDirIdentity,
                     worktreePath: createdWorktreePath,
-                    branch: createdBranchName,
-                    expectedBranch: allocatedWorktree?.branch ?? createdBranchName,
-                    expectedBranchHeadSha: createdBranchHeadSha,
+                    ...(allocatedWorktree !== null
+                      ? { expectedBranch: allocatedWorktree.branch }
+                      : {}),
+                    expectedHeadSha: createdBranchHeadSha,
                     requireCleanWorktree: !dirtyLayersStarted,
                   }),
                 );
@@ -3132,7 +2920,7 @@ const make = Effect.gen(function* () {
                     {
                       repoCwd: input.repoCwd,
                       worktreePath: createdWorktreePath,
-                      branch: createdBranchName,
+                      branch: allocatedWorktree?.branch ?? null,
                       cause: cleanupResult.failure,
                     },
                   );
