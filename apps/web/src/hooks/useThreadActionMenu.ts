@@ -145,11 +145,7 @@ export function useThreadActionMenu(input: {
       };
       const isRegeneratingTitle = thread.titleRegeneration != null;
       const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
-      const maybeSessionTransferContext = resolveSessionTransferMenuContext(threadRef);
-      const sessionTransferContext =
-        maybeSessionTransferContext instanceof Promise
-          ? await maybeSessionTransferContext
-          : maybeSessionTransferContext;
+      const sessionTransferContext = resolveSessionTransferMenuContext(threadRef);
       const items = buildThreadActionMenuItems({
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),

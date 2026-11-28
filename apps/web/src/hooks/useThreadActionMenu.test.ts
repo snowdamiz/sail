@@ -228,7 +228,7 @@ describe("thread menu permissions", () => {
     expect(onFind).toHaveBeenCalledExactlyOnceWith(target);
   });
 
-  it("includes Move to Boat targets from sessionTransferContext and dispatches selection", async () => {
+  it("includes Move to Boat targets from sessionTransferContext and dispatches selection synchronously without blocking", async () => {
     state.granted.add("secondary");
     state.sessionTransferContext = {
       coordinatorId: EnvironmentId.make("primary"),
@@ -236,21 +236,58 @@ describe("thread menu permissions", () => {
         sourceIsBoat: false,
         isTransferring: false,
         canMoveToLocal: false,
-        boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
+        boatTargets: [
+          {
+            machineId: "machine-skiff-123",
+            name: "skiff",
+            state: "idle",
+            environmentId: "env-skiff-different",
+          },
+        ],
       },
     };
-    state.show.mockResolvedValue("move-to-boat:skiff");
+    state.show.mockResolvedValue("move-to-boat:machine-skiff-123");
     createMenu().openMenu(position);
+    // Menu must open synchronously on the same tick without awaiting Boats RPCs.
+    expect(state.show).toHaveBeenCalledTimes(1);
     await state.completed.promise;
     const items = state.show.mock.calls[0]![0];
     expect(items.find((item) => item.id === "move-session")?.children).toEqual([
-      { id: "move-to-boat:skiff", label: "skiff", icon: "ship", detail: "Idle", disabled: false },
+      {
+        id: "move-to-boat:machine-skiff-123",
+        label: "skiff",
+        icon: "ship",
+        detail: "Idle",
+        disabled: false,
+      },
     ]);
     expect(state.dispatchTransfer).toHaveBeenCalledWith({
-      action: "move-to-boat:skiff",
+      action: "move-to-boat:machine-skiff-123",
       context: state.sessionTransferContext,
       threadRef: target,
       threadTitle: "Thread",
     });
+  });
+
+  it("offers only Move to Local for a Boat thread even when another Boat exists", () => {
+    state.granted.add("secondary");
+    state.sessionTransferContext = {
+      coordinatorId: EnvironmentId.make("primary"),
+      menuState: {
+        sourceIsBoat: true,
+        isTransferring: false,
+        canMoveToLocal: true,
+        boatTargets: [{ machineId: "machine-b", name: "Boat B", state: "idle" }],
+      },
+    };
+    createMenu().openMenu(position);
+    const items = state.show.mock.calls[0]![0];
+    expect(items.find((item) => item.id === "move-to-local")).toMatchObject({
+      id: "move-to-local",
+      label: "Move to Local",
+      icon: "laptop",
+      disabled: false,
+    });
+    expect(items.find((item) => item.id === "move-session")).toBeUndefined();
   });
 });

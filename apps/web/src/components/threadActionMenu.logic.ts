@@ -58,6 +58,7 @@ export interface ThreadActionMenuSessionTransferState {
   readonly isTransferring: boolean;
   readonly canMoveToLocal: boolean;
   readonly boatTargets: ReadonlyArray<ThreadActionMenuBoatTarget>;
+  readonly isLoadingBoats?: boolean;
 }
 
 export type DraftActionMenuId =
@@ -238,9 +239,13 @@ function buildSessionTransferMenuItems(
   const transfer = state.sessionTransfer;
   if (!transfer) return [];
 
+  // Session transfer supports Local <-> Boat only: Boat threads can move to Local,
+  // while Local threads can move to a configured Boat.
   const showMoveToLocal = transfer.sourceIsBoat && transfer.canMoveToLocal;
-  const showMoveToBoat = transfer.boatTargets.length > 0;
-  if (!showMoveToLocal && !showMoveToBoat) return [];
+  const showMoveToBoat = !transfer.sourceIsBoat && transfer.boatTargets.length > 0;
+  const showLoadingBoats =
+    !transfer.sourceIsBoat && !showMoveToBoat && transfer.isLoadingBoats === true;
+  if (!showMoveToLocal && !showMoveToBoat && !showLoadingBoats) return [];
 
   const parentDetail = transfer.isTransferring
     ? resolve(msg("Moving\u2026", { $context: "session transfer in progress" }))
@@ -279,6 +284,15 @@ function buildSessionTransferMenuItems(
           ...(presentation.detail !== undefined ? { detail: presentation.detail } : {}),
         };
       }),
+    });
+  } else if (showLoadingBoats) {
+    moveItems.push({
+      id: "move-session",
+      label: resolve(msg("Move to Boat")),
+      detail: resolve(msg("Loading Boats\u2026")),
+      icon: "ship",
+      disabled: true,
+      separatorBefore: moveItems.length === 0,
     });
   }
 

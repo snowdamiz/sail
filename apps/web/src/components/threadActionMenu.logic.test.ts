@@ -111,6 +111,27 @@ describe("buildThreadActionMenuItems", () => {
     expect(emptyTargets.map((item) => item.id)).not.toContain("move-to-local");
   });
 
+  it("renders a non-blocking disabled Move to Boat loading placeholder while Boats state warms", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      sessionTransfer: {
+        sourceIsBoat: false,
+        isTransferring: false,
+        canMoveToLocal: false,
+        boatTargets: [],
+        isLoadingBoats: true,
+      },
+    });
+    expect(items.find((item) => item.id === "move-session")).toMatchObject({
+      id: "move-session",
+      label: "Move to Boat",
+      detail: "Loading Boats\u2026",
+      icon: "ship",
+      disabled: true,
+    });
+    expect(items.find((item) => item.id === "archive")?.disabled).toBe(false);
+  });
+
   it("renders Move to Boat submenu with status details and disabled unavailable boats for local sessions", () => {
     const items = buildThreadActionMenuItems({
       ...baseState,
@@ -159,7 +180,7 @@ describe("buildThreadActionMenuItems", () => {
     ]);
   });
 
-  it("renders Move to Local and other Boats for a Boat session", () => {
+  it("renders ONLY Move to Local for a Boat session and never Move to Boat even if other Boats exist", () => {
     const singleBoatItems = buildThreadActionMenuItems({
       ...baseState,
       sessionTransfer: {
@@ -177,6 +198,8 @@ describe("buildThreadActionMenuItems", () => {
     });
     expect(singleBoatItems.find((item) => item.id === "move-session")).toBeUndefined();
 
+    // Even if boatTargets were populated for another Boat, a Boat source thread must never be
+    // offered local_to_boat ("Move to Boat").
     const multiBoatItems = buildThreadActionMenuItems({
       ...baseState,
       sessionTransfer: {
@@ -186,35 +209,51 @@ describe("buildThreadActionMenuItems", () => {
         boatTargets: [{ machineId: "cutter", name: "cutter", state: "idle" }],
       },
     });
-    expect(multiBoatItems.find((item) => item.id === "move-to-local")?.separatorBefore).toBe(true);
-    expect(multiBoatItems.find((item) => item.id === "move-session")?.separatorBefore).toBe(false);
-    expect(multiBoatItems.find((item) => item.id === "move-session")?.children).toEqual([
-      { id: "move-to-boat:cutter", label: "cutter", icon: "ship", detail: "Idle", disabled: false },
-    ]);
+    expect(multiBoatItems.find((item) => item.id === "move-to-local")).toMatchObject({
+      id: "move-to-local",
+      label: "Move to Local",
+      icon: "laptop",
+      separatorBefore: true,
+      disabled: false,
+    });
+    expect(multiBoatItems.find((item) => item.id === "move-session")).toBeUndefined();
   });
 
   it("keeps move actions enabled while running with Pauses and resumes detail while Archive stays disabled", () => {
-    const items = buildThreadActionMenuItems({
+    const boatItems = buildThreadActionMenuItems({
       ...baseState,
       isRunning: true,
       sessionTransfer: {
         sourceIsBoat: true,
         isTransferring: false,
         canMoveToLocal: true,
-        boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
+        boatTargets: [],
       },
     });
 
-    expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
-    expect(items.find((item) => item.id === "move-to-local")).toMatchObject({
+    expect(boatItems.find((item) => item.id === "archive")?.disabled).toBe(true);
+    expect(boatItems.find((item) => item.id === "move-to-local")).toMatchObject({
       disabled: false,
       detail: "Pauses and resumes",
     });
-    expect(items.find((item) => item.id === "move-session")).toMatchObject({
+
+    const localItems = buildThreadActionMenuItems({
+      ...baseState,
+      isRunning: true,
+      sessionTransfer: {
+        sourceIsBoat: false,
+        isTransferring: false,
+        canMoveToLocal: false,
+        boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
+      },
+    });
+    expect(localItems.find((item) => item.id === "move-session")).toMatchObject({
       disabled: false,
       detail: "Pauses and resumes",
     });
-    expect(items.find((item) => item.id === "move-session")?.children?.[0]?.disabled).toBe(false);
+    expect(localItems.find((item) => item.id === "move-session")?.children?.[0]?.disabled).toBe(
+      false,
+    );
   });
 
   it("disables move items while a transfer is active or when operate scope is missing", () => {
@@ -222,28 +261,38 @@ describe("buildThreadActionMenuItems", () => {
     expect(threadActionRequiresOperate("move-to-local")).toBe(true);
     expect(threadActionRequiresOperate("move-to-boat:skiff")).toBe(true);
 
-    const activeTransferItems = buildThreadActionMenuItems({
+    const activeBoatTransferItems = buildThreadActionMenuItems({
       ...baseState,
       sessionTransfer: {
         sourceIsBoat: true,
         isTransferring: true,
         canMoveToLocal: true,
-        boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
+        boatTargets: [],
       },
     });
-    expect(activeTransferItems.find((item) => item.id === "move-to-local")).toMatchObject({
+    expect(activeBoatTransferItems.find((item) => item.id === "move-to-local")).toMatchObject({
       disabled: true,
       detail: "Moving\u2026",
     });
-    expect(activeTransferItems.find((item) => item.id === "move-session")).toMatchObject({
+
+    const activeLocalTransferItems = buildThreadActionMenuItems({
+      ...baseState,
+      sessionTransfer: {
+        sourceIsBoat: false,
+        isTransferring: true,
+        canMoveToLocal: false,
+        boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
+      },
+    });
+    expect(activeLocalTransferItems.find((item) => item.id === "move-session")).toMatchObject({
       disabled: true,
       detail: "Moving\u2026",
     });
     expect(
-      activeTransferItems.find((item) => item.id === "move-session")?.children?.[0]?.disabled,
+      activeLocalTransferItems.find((item) => item.id === "move-session")?.children?.[0]?.disabled,
     ).toBe(true);
 
-    const readOnlyItems = buildThreadActionMenuItems({
+    const readOnlyBoatItems = buildThreadActionMenuItems({
       ...baseState,
       canOperate: false,
       canTriage: true,
@@ -251,13 +300,25 @@ describe("buildThreadActionMenuItems", () => {
         sourceIsBoat: true,
         isTransferring: false,
         canMoveToLocal: true,
+        boatTargets: [],
+      },
+    });
+    expect(readOnlyBoatItems.find((item) => item.id === "move-to-local")?.disabled).toBe(true);
+
+    const readOnlyLocalItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canTriage: true,
+      sessionTransfer: {
+        sourceIsBoat: false,
+        isTransferring: false,
+        canMoveToLocal: false,
         boatTargets: [{ machineId: "skiff", name: "skiff", state: "idle" }],
       },
     });
-    expect(readOnlyItems.find((item) => item.id === "move-to-local")?.disabled).toBe(true);
-    expect(readOnlyItems.find((item) => item.id === "move-session")?.disabled).toBe(true);
-    expect(readOnlyItems.find((item) => item.id === "move-session")?.children?.[0]?.disabled).toBe(
-      true,
-    );
+    expect(readOnlyLocalItems.find((item) => item.id === "move-session")?.disabled).toBe(true);
+    expect(
+      readOnlyLocalItems.find((item) => item.id === "move-session")?.children?.[0]?.disabled,
+    ).toBe(true);
   });
 });

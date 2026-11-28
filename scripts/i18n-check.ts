@@ -6,6 +6,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
 // Desktop only depends on gt-i18n, so the gt CLI hides `generate` there; its script adds it back.
 // The gt CLI runs through Node because the `.bin/gt` shim is a shell script Windows cannot spawn.
@@ -14,7 +15,6 @@ const GENERATE: Record<string, readonly [string, ...string[]]> = {
   "apps/mobile": [process.execPath, "node_modules/gt/bin/main.js", "generate"],
   "apps/desktop": [process.execPath, "scripts/i18n-generate.mjs"],
 };
-const checkedApps: string[] = [];
 
 // JSX entries (`<T>`) are arrays and objects, so values compare by their JSON text.
 type Catalog = Record<string, unknown>;
@@ -22,70 +22,97 @@ const readJson = (file: string) => JSON.parse(NodeFS.readFileSync(file, "utf8"))
 const missingFrom = (from: Catalog, catalog: Catalog) =>
   Object.keys(from).filter((key) => !Object.hasOwn(catalog, key));
 
-const root = NodePath.resolve(import.meta.dirname, "..");
-const problems: string[] = [];
+export function checkI18nCatalogs(root: string): {
+  readonly checkedApps: readonly string[];
+  readonly problems: readonly string[];
+} {
+  const checkedApps: string[] = [];
+  const problems: string[] = [];
 
-for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
-  const appDir = NodePath.join(root, app);
-  const configPath = NodePath.join(appDir, "gt.config.json");
-  if (!NodeFS.existsSync(configPath)) {
-    continue;
-  }
-  checkedApps.push(app);
-  const config = readJson(configPath);
-  const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
-  const source: Catalog = readJson(NodePath.join(catalogDir, `${config.defaultLocale}.json`));
-
-  // Same scan as `vp run i18n:generate`, but it writes only the source catalog, to a temp dir.
-  const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "i18n-check-"));
-  try {
-    const tmpConfig = NodePath.join(tmp, "gt.config.json");
-    NodeFS.writeFileSync(
-      tmpConfig,
-      JSON.stringify({ ...config, locales: [], files: { gt: { output: `${tmp}/[locale].json` } } }),
-    );
-    const gt = NodeChildProcess.spawnSync(command, [...args, "--config", tmpConfig], {
-      cwd: appDir,
-      encoding: "utf8",
-    });
-    if (gt.status !== 0) {
-      problems.push(`${app}: gt generate failed\n${gt.stdout}${gt.stderr}`);
+  for (const [app, [command, ...args]] of Object.entries(GENERATE)) {
+    const appDir = NodePath.join(root, app);
+    if (!NodeFS.existsSync(appDir)) {
       continue;
     }
-    const generated: Catalog = readJson(NodePath.join(tmp, `${config.defaultLocale}.json`));
-    for (const [key, text] of Object.entries(generated)) {
-      if (!Object.hasOwn(source, key)) {
-        problems.push(`${app}: ${key} ${JSON.stringify(text)} is missing from en.json`);
-      } else if (JSON.stringify(source[key]) !== JSON.stringify(text)) {
-        problems.push(
-          `${app}: en.json has ${key} ${JSON.stringify(source[key])}, source says ${JSON.stringify(text)}`,
-        );
+    const configPath = NodePath.join(appDir, "gt.config.json");
+    if (!NodeFS.existsSync(configPath)) {
+      problems.push(`${app}: expected gt.config.json in existing app directory`);
+      continue;
+    }
+    checkedApps.push(app);
+    const config = readJson(configPath);
+    const catalogDir = NodePath.join(appDir, NodePath.dirname(config.files.gt.output));
+    const source: Catalog = readJson(NodePath.join(catalogDir, `${config.defaultLocale}.json`));
+
+    // Same scan as `vp run i18n:generate`, but it writes only the source catalog, to a temp dir.
+    const tmp = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "i18n-check-"));
+    try {
+      const tmpConfig = NodePath.join(tmp, "gt.config.json");
+      NodeFS.writeFileSync(
+        tmpConfig,
+        JSON.stringify({
+          ...config,
+          locales: [],
+          files: { gt: { output: `${tmp}/[locale].json` } },
+        }),
+      );
+      const gt = NodeChildProcess.spawnSync(command, [...args, "--config", tmpConfig], {
+        cwd: appDir,
+        encoding: "utf8",
+      });
+      if (gt.status !== 0) {
+        problems.push(`${app}: gt generate failed\n${gt.stdout}${gt.stderr}`);
+        continue;
+      }
+      const generated: Catalog = readJson(NodePath.join(tmp, `${config.defaultLocale}.json`));
+      for (const [key, text] of Object.entries(generated)) {
+        if (!Object.hasOwn(source, key)) {
+          problems.push(`${app}: ${key} ${JSON.stringify(text)} is missing from en.json`);
+        } else if (JSON.stringify(source[key]) !== JSON.stringify(text)) {
+          problems.push(
+            `${app}: en.json has ${key} ${JSON.stringify(source[key])}, source says ${JSON.stringify(text)}`,
+          );
+        }
+      }
+      for (const key of missingFrom(source, generated)) {
+        problems.push(`${app}: ${key} ${JSON.stringify(source[key])} in en.json is stale`);
+      }
+    } finally {
+      NodeFS.rmSync(tmp, { recursive: true, force: true });
+    }
+
+    for (const locale of config.locales) {
+      const catalog: Catalog = readJson(NodePath.join(catalogDir, `${locale}.json`));
+      for (const key of missingFrom(source, catalog)) {
+        problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
+      }
+      for (const key of missingFrom(catalog, source)) {
+        problems.push(`${app}: ${locale}.json has ${key}, which en.json lacks`);
       }
     }
-    for (const key of missingFrom(source, generated)) {
-      problems.push(`${app}: ${key} ${JSON.stringify(source[key])} in en.json is stale`);
-    }
-  } finally {
-    NodeFS.rmSync(tmp, { recursive: true, force: true });
   }
 
-  for (const locale of config.locales) {
-    const catalog: Catalog = readJson(NodePath.join(catalogDir, `${locale}.json`));
-    for (const key of missingFrom(source, catalog)) {
-      problems.push(`${app}: ${locale}.json is missing ${key} ${JSON.stringify(source[key])}`);
-    }
-    for (const key of missingFrom(catalog, source)) {
-      problems.push(`${app}: ${locale}.json has ${key}, which en.json lacks`);
-    }
+  if (checkedApps.length === 0) {
+    problems.push("i18n check found zero app catalogs to verify.");
   }
+
+  return { checkedApps, problems };
 }
 
-if (problems.length > 0) {
-  console.error(problems.join("\n"));
-  console.error(
-    "\nRun `vp run i18n:generate` in the app, then translate any new keys in every locale catalog.",
-  );
-  process.exitCode = 1;
-} else {
-  console.log(`i18n catalogs match the source in ${checkedApps.join(", ")}.`);
+const isEntrypoint =
+  typeof process.argv[1] === "string" &&
+  NodeURL.pathToFileURL(NodePath.resolve(process.argv[1])).href === import.meta.url;
+
+if (isEntrypoint) {
+  const root = NodePath.resolve(import.meta.dirname, "..");
+  const { checkedApps, problems } = checkI18nCatalogs(root);
+  if (problems.length > 0) {
+    console.error(problems.join("\n"));
+    console.error(
+      "\nRun `vp run i18n:generate` in the app, then translate any new keys in every locale catalog.",
+    );
+    process.exitCode = 1;
+  } else {
+    console.log(`i18n catalogs match the source in ${checkedApps.join(", ")}.`);
+  }
 }

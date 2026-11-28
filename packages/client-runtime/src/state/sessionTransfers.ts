@@ -2,6 +2,7 @@ import {
   isTerminalSessionTransferPhase,
   type ScopedThreadRef,
   type SessionTransferId,
+  type SessionTransferPhase,
   type SessionTransferProgressEvent,
   type SessionTransferRecord,
   WS_METHODS,
@@ -27,6 +28,59 @@ export const EMPTY_SESSION_TRANSFERS_STATE: SessionTransfersState = {
   activeByThreadKey: new Map(),
   receivedSnapshot: false,
 };
+
+const PHASE_RANK: Record<SessionTransferPhase, number> = {
+  queued: 0,
+  waking_target: 1,
+  pausing_source: 2,
+  exporting_source: 3,
+  preparing_target_project: 4,
+  transferring_workspace: 5,
+  transferring_attachments: 6,
+  committing_target: 7,
+  resuming_target: 8,
+  finalizing_source: 9,
+  failed: 10,
+  cancelled: 10,
+  completed: 11,
+};
+
+function compareIsoTimestamps(left: string, right: string): number {
+  const leftMs = Date.parse(left);
+  const rightMs = Date.parse(right);
+  if (Number.isFinite(leftMs) && Number.isFinite(rightMs) && leftMs !== rightMs) {
+    return leftMs - rightMs;
+  }
+  return left.localeCompare(right);
+}
+
+function shouldIgnoreTransferUpdate(
+  existing: SessionTransferRecord,
+  incoming: SessionTransferRecord,
+): boolean {
+  // `completed` is strictly absorbing: once completed, never revert to a non-completed phase.
+  if (existing.phase === "completed" && incoming.phase !== "completed") {
+    return true;
+  }
+
+  const timeComparison = compareIsoTimestamps(incoming.updatedAt, existing.updatedAt);
+  if (timeComparison < 0) {
+    return true;
+  }
+  if (timeComparison === 0) {
+    if (
+      isTerminalSessionTransferPhase(existing.phase) &&
+      !isTerminalSessionTransferPhase(incoming.phase)
+    ) {
+      return true;
+    }
+    if (PHASE_RANK[incoming.phase] < PHASE_RANK[existing.phase]) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 function buildState(
   transfers: ReadonlyArray<SessionTransferRecord>,
@@ -71,12 +125,17 @@ export function applySessionTransferEvent(
 ): SessionTransfersState {
   if (event._tag === "snapshot") {
     const sorted = [...event.transfers].sort((left, right) =>
-      right.updatedAt.localeCompare(left.updatedAt),
+      compareIsoTimestamps(right.updatedAt, left.updatedAt),
     );
     return buildState(sorted, true);
   }
 
   const next = event.transfer;
+  const existing = state.byId.get(next.transferId);
+  if (existing !== undefined && shouldIgnoreTransferUpdate(existing, next)) {
+    return state;
+  }
+
   const existingIndex = state.transfers.findIndex((item) => item.transferId === next.transferId);
   const transfers =
     existingIndex === -1

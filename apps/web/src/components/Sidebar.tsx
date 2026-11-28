@@ -2721,11 +2721,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 projectRef.projectId === thread.projectId,
             ),
           ) ?? null;
-        const maybeSessionTransferContext = resolveSessionTransferMenuContext(threadRef);
-        const sessionTransferContext =
-          maybeSessionTransferContext instanceof Promise
-            ? await maybeSessionTransferContext
-            : maybeSessionTransferContext;
+        const sessionTransferContext = resolveSessionTransferMenuContext(threadRef);
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({

@@ -51,21 +51,57 @@ export interface SessionTransferDialogRequest {
 
 const useSessionTransferDialogStore = create<{
   request: SessionTransferDialogRequest | null;
-  session: number;
+  dialogRequestId: number;
+  latestRequestId: number;
 }>(() => ({
   request: null,
-  session: 0,
+  dialogRequestId: 0,
+  latestRequestId: 0,
 }));
 
-export function openSessionTransferDialog(request: SessionTransferDialogRequest) {
-  useSessionTransferDialogStore.setState((state) => ({
-    request,
-    session: state.session + 1,
-  }));
+export function beginSessionTransferRequest(): number {
+  let nextRequestId = 0;
+  useSessionTransferDialogStore.setState((state) => {
+    nextRequestId = state.latestRequestId + 1;
+    return { latestRequestId: nextRequestId };
+  });
+  return nextRequestId;
 }
 
-function closeSessionTransferDialog() {
-  useSessionTransferDialogStore.setState({ request: null });
+export function isCurrentSessionTransferRequest(requestId: number): boolean {
+  return useSessionTransferDialogStore.getState().latestRequestId === requestId;
+}
+
+export function openSessionTransferDialog(
+  request: SessionTransferDialogRequest,
+  expectedRequestId?: number,
+): boolean {
+  let opened = false;
+  useSessionTransferDialogStore.setState((state) => {
+    if (expectedRequestId !== undefined && state.latestRequestId !== expectedRequestId) {
+      return state;
+    }
+    const nextRequestId = expectedRequestId ?? state.latestRequestId + 1;
+    opened = true;
+    return {
+      request,
+      dialogRequestId: nextRequestId,
+      latestRequestId: nextRequestId,
+    };
+  });
+  return opened;
+}
+
+function closeSessionTransferDialog(expectedRequestId?: number) {
+  useSessionTransferDialogStore.setState((state) => {
+    if (expectedRequestId !== undefined && state.dialogRequestId !== expectedRequestId) {
+      return state;
+    }
+    return {
+      request: null,
+      latestRequestId: state.latestRequestId + 1,
+    };
+  });
 }
 
 function modelOptionKey(
@@ -90,13 +126,21 @@ function toModelSelection(model: SessionTransferAvailableModel): ModelSelection 
 
 export function SessionTransferDialogHost() {
   const request = useSessionTransferDialogStore((state) => state.request);
-  const session = useSessionTransferDialogStore((state) => state.session);
+  const dialogRequestId = useSessionTransferDialogStore((state) => state.dialogRequestId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any open transfer dialog request when the host unmounts
   useEffect(() => () => closeSessionTransferDialog(), []);
-  return request ? <SessionTransferDialog key={session} request={request} /> : null;
+  return request ? (
+    <SessionTransferDialog key={dialogRequestId} requestId={dialogRequestId} request={request} />
+  ) : null;
 }
 
-function SessionTransferDialog({ request }: { request: SessionTransferDialogRequest }) {
+function SessionTransferDialog({
+  requestId,
+  request,
+}: {
+  requestId: number;
+  request: SessionTransferDialogRequest;
+}) {
   const gt = useGT();
   const baseId = useId();
   const { preflight } = request;
@@ -144,6 +188,7 @@ function SessionTransferDialog({ request }: { request: SessionTransferDialogRequ
 
   const handleSubmit = async () => {
     if (!canSubmit) return;
+    const capturedRequestId = requestId;
     setSubmitting(true);
     setSubmitError(null);
     const targetProjectId: ProjectId | undefined = preflight.needsProjectSelection
@@ -177,8 +222,12 @@ function SessionTransferDialog({ request }: { request: SessionTransferDialogRequ
       { reportFailure: false },
     );
 
+    if (useSessionTransferDialogStore.getState().dialogRequestId !== capturedRequestId) {
+      return;
+    }
+
     if (result._tag === "Success") {
-      closeSessionTransferDialog();
+      closeSessionTransferDialog(capturedRequestId);
       return;
     }
 
@@ -197,7 +246,7 @@ function SessionTransferDialog({ request }: { request: SessionTransferDialogRequ
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !submitting) closeSessionTransferDialog();
+        if (!open && !submitting) closeSessionTransferDialog(requestId);
       }}
     >
       <DialogPopup className="max-w-lg">
@@ -417,7 +466,7 @@ function SessionTransferDialog({ request }: { request: SessionTransferDialogRequ
           <Button
             variant="outline"
             disabled={submitting}
-            onClick={() => closeSessionTransferDialog()}
+            onClick={() => closeSessionTransferDialog(requestId)}
           >
             {isUnsupported ? <T>Close</T> : <T>Cancel</T>}
           </Button>

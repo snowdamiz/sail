@@ -173,3 +173,112 @@ it("inserts brand-new updates and replaces state cleanly on reconnect snapshot",
   expect(afterReconnectSnapshot.activeByThreadKey.size).toBe(0);
   expect(afterReconnectSnapshot.receivedSnapshot).toBe(true);
 });
+
+it("ignores older or same-timestamp regressing updates and treats completed as strictly absorbing", () => {
+  const transferId = SessionTransferId.make("tx-mono");
+  const completedRecord = makeRecord({
+    transferId,
+    phase: "completed",
+    updatedAt: IsoDateTime.make("2026-05-01T10:05:00.000Z"),
+    completedAt: IsoDateTime.make("2026-05-01T10:05:00.000Z"),
+  });
+
+  const afterSnapshot = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "snapshot",
+    transfers: [completedRecord],
+  });
+  expect(afterSnapshot.activeByThreadKey.size).toBe(0);
+
+  // Older queued update must not reactivate the completed transfer.
+  const afterOlderQueued = applySessionTransferEvent(afterSnapshot, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId,
+      phase: "queued",
+      updatedAt: IsoDateTime.make("2026-05-01T10:00:00.000Z"),
+    }),
+  });
+  expect(afterOlderQueued).toBe(afterSnapshot);
+  expect(afterOlderQueued.byId.get(transferId)?.phase).toBe("completed");
+  expect(afterOlderQueued.activeByThreadKey.size).toBe(0);
+
+  // Same-timestamp earlier-phase update must not reactivate the completed transfer.
+  const afterSameTsQueued = applySessionTransferEvent(afterSnapshot, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId,
+      phase: "finalizing_source",
+      updatedAt: IsoDateTime.make("2026-05-01T10:05:00.000Z"),
+    }),
+  });
+  expect(afterSameTsQueued).toBe(afterSnapshot);
+  expect(afterSameTsQueued.byId.get(transferId)?.phase).toBe("completed");
+  expect(afterSameTsQueued.activeByThreadKey.size).toBe(0);
+
+  // Even a newer non-completed update must never overwrite a completed transfer.
+  const afterNewerFailed = applySessionTransferEvent(afterSnapshot, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId,
+      phase: "failed",
+      updatedAt: IsoDateTime.make("2026-05-01T10:06:00.000Z"),
+      errorMessage: "late failure",
+    }),
+  });
+  expect(afterNewerFailed).toBe(afterSnapshot);
+  expect(afterNewerFailed.byId.get(transferId)?.phase).toBe("completed");
+  expect(afterNewerFailed.activeByThreadKey.size).toBe(0);
+
+  // Non-terminal transfers ignore strictly older and same-timestamp earlier-phase updates,
+  // while failed transfers can still transition forward on a strictly newer retry.
+  const exporting = makeRecord({
+    transferId: SessionTransferId.make("tx-retry"),
+    phase: "exporting_source",
+    updatedAt: IsoDateTime.make("2026-05-01T10:10:00.000Z"),
+  });
+  const s1 = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "updated",
+    transfer: exporting,
+  });
+  const s1SameTsEarlier = applySessionTransferEvent(s1, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: exporting.transferId,
+      phase: "queued",
+      updatedAt: IsoDateTime.make("2026-05-01T10:10:00.000Z"),
+    }),
+  });
+  expect(s1SameTsEarlier).toBe(s1);
+  expect(s1SameTsEarlier.byId.get(exporting.transferId)?.phase).toBe("exporting_source");
+
+  const sFailed = applySessionTransferEvent(s1, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: exporting.transferId,
+      phase: "failed",
+      updatedAt: IsoDateTime.make("2026-05-01T10:11:00.000Z"),
+    }),
+  });
+  expect(sFailed.activeByThreadKey.size).toBe(0);
+
+  const sFailedSameTsQueued = applySessionTransferEvent(sFailed, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: exporting.transferId,
+      phase: "queued",
+      updatedAt: IsoDateTime.make("2026-05-01T10:11:00.000Z"),
+    }),
+  });
+  expect(sFailedSameTsQueued).toBe(sFailed);
+
+  const sRetried = applySessionTransferEvent(sFailed, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: exporting.transferId,
+      phase: "queued",
+      updatedAt: IsoDateTime.make("2026-05-01T10:12:00.000Z"),
+    }),
+  });
+  expect(sRetried.byId.get(exporting.transferId)?.phase).toBe("queued");
+  expect(sRetried.activeByThreadKey.size).toBe(2);
+});

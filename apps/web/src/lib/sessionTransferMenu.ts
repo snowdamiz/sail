@@ -16,7 +16,11 @@ import {
 import { msg } from "gt-react";
 
 import type { MachineState, MachineView, UiState } from "../components/boats/types";
-import { openSessionTransferDialog } from "../components/SessionTransferDialog";
+import {
+  beginSessionTransferRequest,
+  isCurrentSessionTransferRequest,
+  openSessionTransferDialog,
+} from "../components/SessionTransferDialog";
 import type {
   ThreadActionMenuBoatMachineState,
   ThreadActionMenuBoatTarget,
@@ -27,7 +31,6 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { m } from "../i18n/messages";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { boatsEnvironment } from "../state/boats";
-import { environmentPresentations } from "../state/presentation";
 import { environmentServerConfigsAtom } from "../state/server";
 import { readEnvironmentScope } from "../state/session";
 import {
@@ -39,6 +42,19 @@ import {
 export interface ResolvedSessionTransferMenuContext {
   readonly coordinatorId: EnvironmentId;
   readonly menuState: ThreadActionMenuSessionTransferState;
+}
+
+interface BoatsMachinesCacheEntry {
+  machines: ReadonlyArray<MachineView> | null;
+  inFlight: Promise<void> | null;
+}
+
+const boatsMachinesCache = new Map<EnvironmentId, BoatsMachinesCacheEntry>();
+let boatsMachinesCacheGeneration = 0;
+
+export function clearSessionTransferBoatsCache(): void {
+  boatsMachinesCacheGeneration += 1;
+  boatsMachinesCache.clear();
 }
 
 const VALID_MACHINE_STATES: ReadonlySet<string> = new Set<MachineState>([
@@ -76,79 +92,68 @@ function extractMachinesFromUiState(data: unknown): ReadonlyArray<MachineView> {
   return Array.isArray(machines) ? machines : [];
 }
 
-function buildMenuContextFromMachines(input: {
-  readonly coordinatorId: EnvironmentId;
-  readonly threadRef: ScopedThreadRef;
-  readonly sourcePortableProviderAuthSync: boolean | undefined;
-  readonly connectedBoatEnvs: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-  }>;
-  readonly machines: ReadonlyArray<MachineView>;
-}): ResolvedSessionTransferMenuContext | null {
-  const sourceMatchesBoatMachine = input.machines.some(
-    (machine) => machine.environmentId === input.threadRef.environmentId,
-  );
-  const sourceIsBoat =
-    sourceMatchesBoatMachine ||
-    isBoatEnvironmentConfig(
-      input.threadRef.environmentId,
-      input.coordinatorId,
-      input.sourcePortableProviderAuthSync,
-    );
+function ensureBoatsStateWarm(coordinatorId: EnvironmentId): void {
+  let entry = boatsMachinesCache.get(coordinatorId);
+  if (entry?.machines !== null && entry !== undefined) {
+    return;
+  }
+  if (entry?.inFlight !== null && entry !== undefined) {
+    return;
+  }
 
+  const capturedGeneration = boatsMachinesCacheGeneration;
+  if (!entry) {
+    entry = { machines: null, inFlight: null };
+    boatsMachinesCache.set(coordinatorId, entry);
+  }
+  const currentEntry = entry;
+
+  const request = runAtomCommand(
+    appAtomRegistry,
+    boatsEnvironment.invoke,
+    { environmentId: coordinatorId, input: { command: "get_state" } },
+    { reportFailure: false },
+  )
+    .then((stateResult) => {
+      if (boatsMachinesCacheGeneration !== capturedGeneration) return;
+      if (boatsMachinesCache.get(coordinatorId) !== currentEntry) return;
+      currentEntry.inFlight = null;
+      if (stateResult._tag === "Success") {
+        currentEntry.machines = extractMachinesFromUiState(stateResult.value.data);
+      }
+    })
+    .catch(() => {
+      if (boatsMachinesCacheGeneration !== capturedGeneration) return;
+      if (boatsMachinesCache.get(coordinatorId) !== currentEntry) return;
+      currentEntry.inFlight = null;
+    });
+
+  currentEntry.inFlight = request;
+}
+
+function buildBoatTargetsFromMachines(
+  machines: ReadonlyArray<MachineView>,
+  sourceEnvironmentId: EnvironmentId,
+): ReadonlyArray<ThreadActionMenuBoatTarget> {
   const boatTargetsByKey = new Map<string, ThreadActionMenuBoatTarget>();
-  for (const machine of input.machines) {
-    if (machine.environmentId === input.threadRef.environmentId) continue;
-    boatTargetsByKey.set(machine.id, {
-      machineId: machine.id,
+  for (const machine of machines) {
+    const trimmedId = typeof machine.id === "string" ? machine.id.trim() : "";
+    if (trimmedId.length === 0) continue;
+    if (machine.environmentId === sourceEnvironmentId) continue;
+    boatTargetsByKey.set(trimmedId, {
+      machineId: trimmedId,
       name: machine.name,
       state: normalizeMachineState(machine.state),
       environmentId: machine.environmentId,
     });
   }
-
-  for (const boatEnv of input.connectedBoatEnvs) {
-    if (boatEnv.environmentId === input.threadRef.environmentId) continue;
-    const alreadyPresent = [...boatTargetsByKey.values()].some(
-      (target) => target.environmentId === boatEnv.environmentId,
-    );
-    if (!alreadyPresent) {
-      boatTargetsByKey.set(boatEnv.environmentId, {
-        machineId: boatEnv.environmentId,
-        name: boatEnv.label,
-        state: "idle",
-        environmentId: boatEnv.environmentId,
-      });
-    }
-  }
-
-  const boatTargets = [...boatTargetsByKey.values()];
-  const canMoveToLocal = sourceIsBoat;
-
-  if (!canMoveToLocal && boatTargets.length === 0) {
-    return null;
-  }
-
-  return {
-    coordinatorId: input.coordinatorId,
-    menuState: {
-      sourceIsBoat,
-      isTransferring: readActiveSessionTransfer(input.threadRef) !== null,
-      canMoveToLocal,
-      boatTargets,
-    },
-  };
+  return [...boatTargetsByKey.values()];
 }
 
-/**
- * Resolves Boat transfer targets lazily when a thread action menu opens.
- * Returns synchronously when no Boat RPC is needed, and never invokes any Boat daemon RPC
- * when `hasConfiguredBoats` is false and no Boat environment is connected.
- */
+// Synchronous cache read so opening a thread menu never blocks on sail-boatd.
 export function resolveSessionTransferMenuContext(
   threadRef: ScopedThreadRef,
-): ResolvedSessionTransferMenuContext | null | Promise<ResolvedSessionTransferMenuContext | null> {
+): ResolvedSessionTransferMenuContext | null {
   const coordinatorId = readSessionTransferCoordinatorId();
   if (coordinatorId === null) return null;
 
@@ -156,67 +161,86 @@ export function resolveSessionTransferMenuContext(
   const coordinatorConfig = configs.get(coordinatorId);
   if (coordinatorConfig?.sessionTransfer !== true) return null;
 
-  const connectedBoatEnvs: Array<{
-    readonly environmentId: EnvironmentId;
-    readonly label: string;
-  }> = [];
-  const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
-  for (const [envId, config] of configs) {
-    if (isBoatEnvironmentConfig(envId, coordinatorId, config.portableProviderAuthSync)) {
-      const label =
-        presentations.get(envId)?.entry.target.label ?? config.environment.label ?? String(envId);
-      connectedBoatEnvs.push({ environmentId: envId, label });
-    }
-  }
-
   const hasConfiguredBoats = coordinatorConfig.hasConfiguredBoats === true;
-  if (!hasConfiguredBoats && connectedBoatEnvs.length === 0) {
-    return null;
+  if (!hasConfiguredBoats) {
+    boatsMachinesCache.delete(coordinatorId);
   }
 
+  const cachedEntry = hasConfiguredBoats ? boatsMachinesCache.get(coordinatorId) : undefined;
+  const cachedMachines = cachedEntry?.machines ?? null;
   const sourcePortableProviderAuthSync = configs.get(
     threadRef.environmentId,
   )?.portableProviderAuthSync;
 
-  if (!hasConfiguredBoats || !readEnvironmentScope(coordinatorId, AuthOrchestrationReadScope)) {
-    return buildMenuContextFromMachines({
+  const sourceMatchesBoatMachine =
+    cachedMachines?.some((machine) => machine.environmentId === threadRef.environmentId) ?? false;
+  const sourceIsBoat =
+    sourceMatchesBoatMachine ||
+    isBoatEnvironmentConfig(threadRef.environmentId, coordinatorId, sourcePortableProviderAuthSync);
+
+  if (sourceIsBoat) {
+    return {
       coordinatorId,
-      threadRef,
-      sourcePortableProviderAuthSync,
-      connectedBoatEnvs,
-      machines: [],
-    });
+      menuState: {
+        sourceIsBoat: true,
+        isTransferring: readActiveSessionTransfer(threadRef) !== null,
+        canMoveToLocal: true,
+        boatTargets: [],
+      },
+    };
   }
 
-  return runAtomCommand(
-    appAtomRegistry,
-    boatsEnvironment.invoke,
-    { environmentId: coordinatorId, input: { command: "get_state" } },
-    { reportFailure: false },
-  ).then((stateResult) =>
-    buildMenuContextFromMachines({
+  // Only threads on the local coordinator can initiate `local_to_boat` transfers.
+  if (threadRef.environmentId !== coordinatorId) {
+    return null;
+  }
+
+  if (!hasConfiguredBoats || !readEnvironmentScope(coordinatorId, AuthOrchestrationReadScope)) {
+    return null;
+  }
+
+  if (cachedMachines !== null) {
+    const boatTargets = buildBoatTargetsFromMachines(cachedMachines, threadRef.environmentId);
+    if (boatTargets.length === 0) {
+      return null;
+    }
+    return {
       coordinatorId,
-      threadRef,
-      sourcePortableProviderAuthSync,
-      connectedBoatEnvs,
-      machines:
-        stateResult._tag === "Success" ? extractMachinesFromUiState(stateResult.value.data) : [],
-    }),
-  );
+      menuState: {
+        sourceIsBoat: false,
+        isTransferring: readActiveSessionTransfer(threadRef) !== null,
+        canMoveToLocal: false,
+        boatTargets,
+      },
+    };
+  }
+
+  ensureBoatsStateWarm(coordinatorId);
+  return {
+    coordinatorId,
+    menuState: {
+      sourceIsBoat: false,
+      isTransferring: readActiveSessionTransfer(threadRef) !== null,
+      canMoveToLocal: false,
+      boatTargets: [],
+      isLoadingBoats: true,
+    },
+  };
 }
 
 export function isSessionTransferMenuAction(action: ThreadActionMenuId): boolean {
   return action === "move-to-local" || action.startsWith("move-to-boat:");
 }
 
-function preflightNeedsDialog(preflight: SessionTransferPreflightResult): boolean {
+export function preflightNeedsDialog(preflight: SessionTransferPreflightResult): boolean {
   return (
     !preflight.ready ||
     preflight.unsupportedReason !== null ||
     preflight.needsProjectSelection ||
     preflight.needsCloneDestination ||
     preflight.needsModelSelection ||
-    preflight.needsRunningConfirmation
+    preflight.needsRunningConfirmation ||
+    preflight.warnings.length > 0
   );
 }
 
@@ -239,28 +263,31 @@ export async function dispatchSessionTransferMenuAction(input: {
     target = { kind: "local", environmentId: context.coordinatorId };
     targetLabel = m(msg("Local"));
   } else {
+    // Boat threads only transfer back to Local (`boat_to_local`), never `local_to_boat`.
+    if (context.menuState.sourceIsBoat) return true;
     const machineId = input.action.slice("move-to-boat:".length);
     const boat = context.menuState.boatTargets.find(
       (candidate) => candidate.machineId === machineId,
     );
-    const trimmedMachineId = machineId.trim();
+    if (boat === undefined) return true;
+    const trimmedMachineId = boat.machineId.trim();
     if (trimmedMachineId.length === 0) return true;
-    const trimmedName = boat?.name.trim();
+    const trimmedName = boat.name.trim();
     const envId =
-      typeof boat?.environmentId === "string" && boat.environmentId.length > 0
+      typeof boat.environmentId === "string" && boat.environmentId.length > 0
         ? EnvironmentId.make(boat.environmentId)
         : undefined;
     direction = "local_to_boat";
     target = {
       kind: "boat",
       machineId: TrimmedNonEmptyString.make(trimmedMachineId),
-      ...(trimmedName && trimmedName.length > 0
-        ? { machineName: TrimmedNonEmptyString.make(trimmedName) }
-        : {}),
+      ...(trimmedName.length > 0 ? { machineName: TrimmedNonEmptyString.make(trimmedName) } : {}),
       ...(envId !== undefined ? { environmentId: envId } : {}),
     };
-    targetLabel = trimmedName && trimmedName.length > 0 ? trimmedName : trimmedMachineId;
+    targetLabel = trimmedName.length > 0 ? trimmedName : trimmedMachineId;
   }
+
+  const requestId = beginSessionTransferRequest();
 
   const preflightResult = await runAtomCommand(
     appAtomRegistry,
@@ -276,6 +303,10 @@ export async function dispatchSessionTransferMenuAction(input: {
     },
     { reportFailure: false },
   );
+
+  if (!isCurrentSessionTransferRequest(requestId)) {
+    return true;
+  }
 
   if (preflightResult._tag === "Failure") {
     if (!isAtomCommandInterrupted(preflightResult)) {
@@ -294,15 +325,18 @@ export async function dispatchSessionTransferMenuAction(input: {
 
   const preflight = preflightResult.value;
   if (preflightNeedsDialog(preflight)) {
-    openSessionTransferDialog({
-      coordinatorId: context.coordinatorId,
-      direction,
-      sourceThreadRef: input.threadRef,
-      sourceThreadTitle: input.threadTitle,
-      target,
-      targetLabel,
-      preflight,
-    });
+    openSessionTransferDialog(
+      {
+        coordinatorId: context.coordinatorId,
+        direction,
+        sourceThreadRef: input.threadRef,
+        sourceThreadTitle: input.threadTitle,
+        target,
+        targetLabel,
+        preflight,
+      },
+      requestId,
+    );
     return true;
   }
 
@@ -327,6 +361,10 @@ export async function dispatchSessionTransferMenuAction(input: {
     },
     { reportFailure: false },
   );
+
+  if (!isCurrentSessionTransferRequest(requestId)) {
+    return true;
+  }
 
   if (startResult._tag === "Failure" && !isAtomCommandInterrupted(startResult)) {
     toastManager.add(
