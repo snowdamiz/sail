@@ -1,0 +1,148 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "8f6a68a5-07df-43bf-96a5-2a0500b2d6b5",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "runtimeOwnerSha256": "6d8502768298c90bf03774032d9fbe12a3deef4e3a9a080c0b9ef811c4a43014",
+  "seedSha256": "b76ac23ca172ea7223867b52aef8eb2af96ba46db04d2a829f7531bdce8b4dc6",
+  "stateFingerprint": {
+    "messages": "575ae62e5027b648775dcb0ab7eada7005d996a4c71223daff6948d104b6d4d6",
+    "runs": "a543ae94a7af7d28ce23d8149c516a62fd9fb4e1da3ce6ebfe152550aac6ef47"
+  },
+  "readOnlyStates": {
+    "composer-restricted": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "draft": "A read-only draft",
+        "editable": true,
+        "composer": "Message Compatibility replay",
+        "focused": false,
+        "submitDisabled": true,
+        "submitLabel": "This connection cannot change threads.",
+        "reply": true,
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "grants": {
+          "status": 200,
+          "authenticated": true,
+          "method": "browser-session-cookie",
+          "scopes": ["orchestration:read"],
+          "permissions": ["orchestration:read"]
+        },
+        "enterPreservedDraftAndFocus": true,
+        "permissionsNoticeDismissed": true
+      },
+      "screenshotSha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+    },
+    "server-denial": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+          "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility replay",
+        "draft": "A read-only draft",
+        "editable": true,
+        "composer": "Message Compatibility replay",
+        "focused": false,
+        "submitDisabled": true,
+        "submitLabel": "This connection cannot change threads.",
+        "reply": true,
+        "code": "clamp(12, 0, 10); // 10\nclamp(-3, 0, 10); // 0",
+        "table": [
+          ["Step", "Tool", "Result"],
+          ["Read", "read", "1 file"],
+          ["Edit", "edit", "+4 lines"],
+          ["Test", "execute", "12 passed"]
+        ],
+        "grants": {
+          "status": 200,
+          "authenticated": true,
+          "method": "browser-session-cookie",
+          "scopes": ["orchestration:read"],
+          "permissions": ["orchestration:read"]
+        },
+        "sameCookieReadAndDispatch": true,
+        "denial": {
+          "ticketStatus": 200,
+          "readBefore": {
+            "runs": 1,
+            "messages": 3
+          },
+          "readAfter": {
+            "runs": 1,
+            "messages": 3
+          },
+          "projectionUnchanged": true,
+          "dispatch": {
+            "_tag": "Failure",
+            "cause": [
+              {
+                "_tag": "Fail",
+                "error": {
+                  "_tag": "EnvironmentAuthorizationError",
+                  "message": "The authenticated token is missing required scope: orchestration:operate.",
+                  "requiredScope": "orchestration:operate",
+                  "requiredPermission": "orchestration:operate"
+                }
+              }
+            ]
+          }
+        },
+        "storedPayloadsPreserved": true
+      },
+      "screenshotSha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+    }
+  },
+  "operateControl": {
+    "grants": {
+      "status": 200,
+      "authenticated": true,
+      "method": "browser-session-cookie",
+      "scopes": ["orchestration:operate", "orchestration:read"],
+      "permissions": ["orchestration:operate", "orchestration:read"]
+    },
+    "submitEnabled": true,
+    "samePayload": true,
+    "accepted": true,
+    "runsAfter": 2,
+    "exactlyOneNewUserMessage": true
+  }
+}

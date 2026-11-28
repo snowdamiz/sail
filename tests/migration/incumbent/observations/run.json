@@ -630,5 +630,21 @@
       }
     },
     "scope": "Two isolated published v0.1.17 Linux Chromium installations stopped a held Replay agent after two real reply chunks, revoked the active cookie, and reopened the original interrupted run through a new session. Each ordered trace records the saved checkpoint, cancellation acknowledgement, same-cookie socket closure and full payload preservation across relink. Candidate comparisons and timing remain open."
+  },
+  "linuxChromiumReadOnly": {
+    "directory": "served-chromium-linux/read-only-chat",
+    "comparisons": {
+      "composer-restricted": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "server-denial": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations preserve the editable draft and disable Send for the read-only cookie. Its real authenticated RPC dispatch is denied without changing the saved one-run three-message projection. A separately scoped cookie on the same host accepts the identical payload once. Candidate comparisons and timing remain open."
   }
 }

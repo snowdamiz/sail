@@ -167,7 +167,9 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
             }
             "chat-display" | "chat-link" | "palette-link" | "chat-view-states"
             | "disconnect-recover" | "browser-preview" | "approval" | "version-rejection"
-            | "stop-turn" | "session-revoked" | "chat-turn" => Some("interaction"),
+            | "stop-turn" | "session-revoked" | "chat-turn" | "read-only-chat" => {
+                Some("interaction")
+            }
             _ => None,
         };
         if let Some(profile) = required_profile {

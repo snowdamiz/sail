@@ -14,6 +14,7 @@ case "${2:-}" in
   --entrypoints) touch "$root/entrypoints" ;;
   --display) touch "$root/display" ;;
   --stop-relink) touch "$root/stop-relink" ;;
+  --read-only) touch "$root/read-only" ;;
   "") ;;
   *) exit 2 ;;
 esac
@@ -64,7 +65,7 @@ root = Path(sys.argv[1])
 with sqlite3.connect("file:/seed.sqlite?immutable=1", uri=True) as source:
     with sqlite3.connect(root / "state/userdata/statev2.sqlite") as target:
         source.backup(target)
-    if (root / "approval").is_file():
+    if (root / "approval").is_file() or (root / "read-only").is_file():
         workspace, = source.execute(
             "SELECT workspace_root FROM projection_projects WHERE title='Compatibility demo'"
         ).fetchone()
@@ -113,7 +114,7 @@ export SAIL_HOME="$root/state"
 export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
-if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ]; then
+if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ] || [ -f "$root/read-only" ]; then
   export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture"
 fi
 cli="$root/runtime/t3"
@@ -166,6 +167,10 @@ elif [ -f "$root/display" ]; then
   done
 elif [ -f "$root/stop-relink" ]; then
   for state in streaming stopped session-revoked relink; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/read-only" ]; then
+  for state in composer-restricted server-denial; do
     test -s "$root/$state/capture.png"
   done
 else

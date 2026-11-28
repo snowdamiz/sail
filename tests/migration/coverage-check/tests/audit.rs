@@ -679,6 +679,33 @@ fn rejects_a_rehashed_relink_trace_without_socket_closure() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_read_only_chat() {
+    for state in ["composer-restricted", "server-denial"] {
+        let fixture = Fixture::visual("read-only-chat", state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_read_only_trace_that_redirects_the_denial() {
+    let mut fixture = Fixture::visual("read-only-chat", "server-denial", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |capture| {
+        capture["trace"][1]["observed"]["denial"]["dispatch"]["cause"][0]["error"]["requiredScope"] =
+            json!("orchestration:read");
+    });
+    fixture.rejects(
+        "read-only chat trace disagrees with the observed dispatchFromReadOnlyCookie result",
+    );
+}
+
+#[test]
 fn rejects_relabeling_witnessed_display_as_a_streaming_turn() {
     let mut fixture = Fixture::visual("chat-display", "compact", "served-chromium-linux");
     fixture.relabel_visual_case("chat-turn", "streaming");

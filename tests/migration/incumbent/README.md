@@ -153,6 +153,8 @@ Use the same browser cookie to request a v2 WebSocket ticket. Read the projectio
 
 The [read-only receipt](observations/served-chromium-macos/read-only-chat/receipt.json) records the published and candidate behavior. The candidate shows the Poteto control alongside the disabled Send action. The whole-window comparison records 3,478 changed composer pixels and 219 changed pixels from the independently seeded runs' elapsed-time labels.
 
+For Linux Chromium, mount `tests/migration/wire` read-only at `/wire` and append `--read-only` to the [Linux capture command](#linux). Both tabs talk to the same published host. They use `localhost` and `127.0.0.1` to keep their cookies separate. The fixture dismisses the permissions notice, checks that Enter preserves the editable draft, and clears focus for the screenshots. The operator's cookie has `orchestration:read` and `orchestration:operate`. [Linux read-only comparisons](observations/served-chromium-linux/read-only-chat/)
+
 ## Capture the reading position and empty thread
 
 On the published scratch host, start a Replay **Multi turn** thread with **Start**. Submit the [70-sentence reading fixture](../../../scripts/scenarios/side-panel-preserves-reading-position.e2e.ts) through the browser composer and wait for **second fixture turn complete**. Create an empty thread using the Replay wire fixture's `thread.create` request. Use a different thread ID and title and leave its transcript empty. Back up this SQLite state for the candidate host.

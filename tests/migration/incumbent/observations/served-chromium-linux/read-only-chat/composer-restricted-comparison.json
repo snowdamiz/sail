@@ -1,0 +1,20 @@
+{
+  "fixtureId": "read-only-chat",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/read-only-chat/a/composer-restricted/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/read-only-chat/b/composer-restricted/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/read-only-chat/composer-restricted-diff.png",
+    "baselineSize": [1280, 1200],
+    "candidateSize": [1280, 1200],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "27ea137f54f0439107e2f80562843385baebb294c1ae7f0b030d0af1cadd4b19",
+    "candidateReceipt": "bc69cb1529dd09a9cd44e736a276894ce8a2e5a4f8e545234c98da55005545eb",
+    "diff": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+  }
+}

@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
+mod read_only;
 mod stop_relink;
 
 pub(super) fn verify(
@@ -25,6 +26,7 @@ pub(super) fn verify(
         "chat-view-states" => "chatStates",
         "version-rejection" => "versionStates",
         "stop-turn" | "session-revoked" => "stopRelinkStates",
+        "read-only-chat" => "readOnlyStates",
         _ => anyhow::bail!("unknown Linux Chromium capture case {case}"),
     }];
     let record = &records[name];
@@ -70,6 +72,7 @@ pub(super) fn verify(
         }
         "approval" => verify_approval(&state, records, name, capture)?,
         "stop-turn" | "session-revoked" => stop_relink::verify(records, case, name, capture)?,
+        "read-only-chat" => read_only::verify(&state, records, name, capture)?,
         "browser-preview" => verify_browser_preview(&state, &record["observed"], name, capture)?,
         "disconnect-recover" => {
             ensure!(

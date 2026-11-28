@@ -198,7 +198,7 @@ impl ReferenceVerifier {
             (
                 "served-chromium-linux",
                 "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
-                | "version-rejection" | "stop-turn" | "session-revoked",
+                | "version-rejection" | "stop-turn" | "session-revoked" | "read-only-chat",
             ) => Self::ChromiumChat,
             _ => Self::Archived,
         }

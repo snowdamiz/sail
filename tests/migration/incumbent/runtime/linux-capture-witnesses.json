@@ -1,4 +1,9 @@
 {
+  "00312a7e-9e8d-4ce4-b0bb-b0d1b08c044c": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "c6ae7a2f4ccb6bd3bfec7127e62a966ea930488893bb43404fe8e9dcf3956c9f",
+    "caseIds": ["read-only-chat"]
+  },
   "0b4e3d85-f360-477e-9a50-a37ed818801a": {
     "platformId": "electron-linux-x64",
     "stateSha256": "d7f6a540a07bf705dcac643fd81a0b79e8f2cfbb83164bbc67c8f870c2b1f45d",
@@ -68,6 +73,11 @@
     "platformId": "served-chromium-linux",
     "stateSha256": "22c5c9489df040fc8458b3cb17b7d5e05572c0bb217698158e8c09ff08baed0e",
     "caseIds": ["chat-display"]
+  },
+  "8f6a68a5-07df-43bf-96a5-2a0500b2d6b5": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "dac21da35813c38832d9f1c1ca199496096650ea7bba72da1bc8cc3e7560253e",
+    "caseIds": ["read-only-chat"]
   },
   "9fa6f253-c97d-4dac-9112-5ca1b6cc058a": {
     "platformId": "electron-linux-arm64",

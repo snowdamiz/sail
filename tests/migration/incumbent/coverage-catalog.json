@@ -10056,6 +10056,236 @@
           "sha256": "c8fd48951d71025b363d8b7579a86bc3129ca9c1b2db2e7116a987c23cfb7945"
         }
       ]
+    },
+    {
+      "caseId": "read-only-chat",
+      "platformId": "served-chromium-linux",
+      "state": "composer-restricted",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "read-only-chat",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/read-only-chat/a/composer-restricted/capture.png",
+              "sha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/a/composer-restricted/receipt.json",
+              "sha256": "27ea137f54f0439107e2f80562843385baebb294c1ae7f0b030d0af1cadd4b19"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/a/state.json",
+              "sha256": "c6ae7a2f4ccb6bd3bfec7127e62a966ea930488893bb43404fe8e9dcf3956c9f"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "read-only-chat",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/read-only-chat/b/composer-restricted/capture.png",
+              "sha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/b/composer-restricted/receipt.json",
+              "sha256": "bc69cb1529dd09a9cd44e736a276894ce8a2e5a4f8e545234c98da55005545eb"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/b/state.json",
+              "sha256": "dac21da35813c38832d9f1c1ca199496096650ea7bba72da1bc8cc3e7560253e"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/read-only-chat/composer-restricted-diff.png",
+          "sha256": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/read-only-chat/composer-restricted-comparison.json",
+          "sha256": "935bd5dbc525557a82e8d8511e46933d94dc59686f3aae203c403a9b62133751"
+        }
+      ]
+    },
+    {
+      "caseId": "read-only-chat",
+      "platformId": "served-chromium-linux",
+      "state": "server-denial",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "read-only-chat",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/read-only-chat/a/server-denial/capture.png",
+              "sha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/a/server-denial/receipt.json",
+              "sha256": "72e7eccecb5c36dbaa554eebdb6cce64202d6e01b79655ae1dd950ac2570d506"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/a/state.json",
+              "sha256": "c6ae7a2f4ccb6bd3bfec7127e62a966ea930488893bb43404fe8e9dcf3956c9f"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "read-only-chat",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 640,
+              "viewportHeight": 600,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif",
+                "ui-monospace, \"SF Mono\", SFMono-Regular, Menlo, Consolas, \"Liberation Mono\", monospace"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/read-only-chat/b/server-denial/capture.png",
+              "sha256": "a6baaf0cc68d33799cc8f5f17c116755a52795c41fa9bdf30aa5021ace53ed87"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/b/server-denial/receipt.json",
+              "sha256": "fc09a66e38b8a708bfdfcdb8937629779f71793852c609ff2eb7e1e67a870868"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/read-only-chat/b/state.json",
+              "sha256": "dac21da35813c38832d9f1c1ca199496096650ea7bba72da1bc8cc3e7560253e"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/read-only-chat/server-denial-diff.png",
+          "sha256": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/read-only-chat/server-denial-comparison.json",
+          "sha256": "8e8aece318b49ff3b6f3c862966e02bf763f9f3960721837e0d7b7c30a33c81f"
+        }
+      ]
     }
   ],
   "platformScope": {

@@ -139,7 +139,7 @@ def readonly_check(root, call, pair, path, thread, request, pending):
     tab = {"tabId": opened["tabId"]}
     call("preview_resize", **tab, mode="freeform", width=640, height=600)
     call("preview_set_appearance", **tab, colorScheme="light")
-    pair(call, tab, READ_ORIGIN, scope="orchestration:read")
+    pair(call, tab, READ_ORIGIN, scopes=("orchestration:read",))
     call("preview_navigate", **tab, url=READ_ORIGIN + path)
     call("preview_wait_for", **tab, text=PENDING)
     auth = call("preview_evaluate", **tab, expression=SESSION)["value"]

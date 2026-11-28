@@ -127,9 +127,9 @@ def preview_session():
             bridge.stdout.close()
 
 
-def pair(call, tab, origin=ORIGIN, base=ROOT / "state", *, scope=None):
+def pair(call, tab, origin=ORIGIN, base=ROOT / "state", *, scopes=()):
     argv = [ROOT / "runtime/t3", "pair", "--base-dir", base]
-    if scope is not None:
+    for scope in scopes:
         argv.extend(["--scope", scope])
     output = command(argv)
     link = urlsplit(re.search(r"^Pairing URL: (.+)$", output, re.MULTILINE)[1])
@@ -212,7 +212,7 @@ def record_capture(profile, trace, state, source):
     (ROOT / "state.json").write_text(json.dumps(state, indent=2) + "\n")
 
 
-def prepare(call, source, origin=ORIGIN, *, base=ROOT / "state", descriptor=None):
+def prepare(call, source, origin=ORIGIN, *, base=ROOT / "state", descriptor=None, scopes=()):
     if descriptor is None:
         descriptor = json.loads((ROOT / "descriptor.private.json").read_text())
     assert descriptor["serverVersion"] == source["version"]
@@ -226,7 +226,7 @@ def prepare(call, source, origin=ORIGIN, *, base=ROOT / "state", descriptor=None
     tab = {"tabId": opened["tabId"]}
     call("preview_resize", **tab, mode="freeform", width=640, height=600)
     call("preview_set_appearance", **tab, colorScheme="light")
-    pair(call, tab, origin, base)
+    pair(call, tab, origin, base, scopes=scopes)
     return tab, path, {
         "platform": descriptor["platform"],
         "version": descriptor["serverVersion"],
@@ -406,6 +406,12 @@ def capture():
 
         with preview_session() as call:
             capture_stop_relink(ROOT, source, call, prepare, pair, command)
+        return
+    if (ROOT / "read-only").is_file():
+        from read_only import capture_read_only
+
+        with preview_session() as call:
+            capture_read_only(ROOT, source, call, prepare, pair)
         return
     probe = Path("/fixture/settled-replay-browser.js").read_text().strip()
     if "captureRounds" in source:
