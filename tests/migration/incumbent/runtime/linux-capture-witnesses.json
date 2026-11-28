@@ -4,6 +4,11 @@
     "stateSha256": "d7f6a540a07bf705dcac643fd81a0b79e8f2cfbb83164bbc67c8f870c2b1f45d",
     "caseIds": ["chat-display"]
   },
+  "0e5b90cb-a9a3-460f-bab2-63edecc975ab": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "3b220c6df1a499077a91ce9725c14a68f65ee786562a691dc9a281d60a70b1d9",
+    "caseIds": ["session-revoked", "stop-turn"]
+  },
   "10a6ce2e-cb81-4a3a-b378-458dc623e028": {
     "platformId": "served-chromium-linux",
     "stateSha256": "df285c49ce8bbd186b173f48e18d5b7efe93d1a17b0bfb2995f4ba5fb4116767",
@@ -98,6 +103,11 @@
     "platformId": "served-chromium-linux",
     "stateSha256": "299658bbf73577ed5b8495ba9106a6dc1527605657257b21d13e0e50906fdd0a",
     "caseIds": ["chat-link", "palette-link"]
+  },
+  "e7f25b77-9bc0-4cc3-9768-c60def12e492": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "0223fd46a5d5c2e7aece5dcfb501617bd5fafaf2f640e79e7ab30bf5fc06e261",
+    "caseIds": ["session-revoked", "stop-turn"]
   },
   "e8b960bf-0b02-4ad5-af6c-e59fdb946f72": {
     "platformId": "served-chromium-linux",

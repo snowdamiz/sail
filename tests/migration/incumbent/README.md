@@ -141,6 +141,10 @@ Close the sidebar and thread details, capture the pending question, then click *
 
 Reopen the same thread URL. The published client shows **Pair with this environment** on that fresh visit. Redeem a new link in the same browser profile and reopen the original thread. The [capture receipt](observations/served-chromium-macos/stop-and-relink/receipt.json) records socket closure, rejection of the revoked cookie, and restoration of the same interrupted run. This covers the directly served loopback browser and a Replay run awaiting input.
 
+For Linux Chromium, append `--stop-relink` to the [Linux capture command](#linux). Mount each run's own output directory at `/runs` and use `/runs/turn` inside both containers. The transcript shows the fixture project path. The fixture pauses the pinned Replay process after two visible reply chunks and takes the streaming capture when the work timer reads **Working for 12s**. Click **Stop generation** and wait until the saved run commits its checkpoint.
+
+The Linux probe then revokes the active cookie while a second v2 socket authenticated by that cookie is open. It checks the socket closure and the pairing screen on a fresh visit. A new link in a fresh tab restores the same interrupted run and both message payloads. [Linux Stop and relink comparisons](observations/served-chromium-linux/stop-and-relink/)
+
 ## Capture read-only chat
 
 Start the scratch server with `T3CODE_ENVIRONMENT_LABEL="Compatibility host"` so the permissions notice shows the fixture name. Seed the Showcase turn, mint a pairing link with `pair --scope orchestration:read`, and open the settled thread. Type **A read-only draft** and press Enter. The composer keeps the draft and Send stays disabled with the accessible label **This connection cannot change threads.**

@@ -292,7 +292,7 @@ fn load_capture(
         (
             "served-chromium-linux",
             "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
-            | "version-rejection",
+            | "version-rejection" | "stop-turn" | "session-revoked",
         ) => chromium_chat::verify(evidence, observation, run, &capture, &image_path)?,
         _ => {}
     }

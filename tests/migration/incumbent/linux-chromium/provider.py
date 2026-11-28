@@ -401,6 +401,12 @@ def capture():
         with preview_session() as call:
             capture_display(ROOT, source, call, prepare)
         return
+    if (ROOT / "stop-relink").is_file():
+        from stop_relink import capture_stop_relink
+
+        with preview_session() as call:
+            capture_stop_relink(ROOT, source, call, prepare, pair, command)
+        return
     probe = Path("/fixture/settled-replay-browser.js").read_text().strip()
     if "captureRounds" in source:
         with preview_session() as call:

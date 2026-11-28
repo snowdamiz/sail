@@ -6,6 +6,8 @@ use serde_json::{Value, json};
 use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
+mod stop_relink;
+
 pub(super) fn verify(
     evidence: &Evidence,
     observation: &Observation,
@@ -22,14 +24,15 @@ pub(super) fn verify(
         "disconnect-recover" => "reconnectStates",
         "chat-view-states" => "chatStates",
         "version-rejection" => "versionStates",
+        "stop-turn" | "session-revoked" => "stopRelinkStates",
         _ => anyhow::bail!("unknown Linux Chromium capture case {case}"),
     }];
     let record = &records[name];
     let profile = &record["profile"];
-    let entrypoint = if case == "version-rejection" {
-        "settings"
-    } else {
-        "chat"
+    let entrypoint = match case {
+        "version-rejection" => "settings",
+        "session-revoked" => "permitted-remote-route",
+        _ => "chat",
     };
     ensure!(
         state["browser"] == "Google Chrome for Testing 158.0.8127.88"
@@ -66,6 +69,7 @@ pub(super) fn verify(
             capture_witness::verify_png(&evidence.resolve(&retry.path)?, 1280, 1200)?;
         }
         "approval" => verify_approval(&state, records, name, capture)?,
+        "stop-turn" | "session-revoked" => stop_relink::verify(records, case, name, capture)?,
         "browser-preview" => verify_browser_preview(&state, &record["observed"], name, capture)?,
         "disconnect-recover" => {
             ensure!(

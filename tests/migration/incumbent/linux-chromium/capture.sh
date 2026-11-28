@@ -13,6 +13,7 @@ case "${2:-}" in
   --version-rejection) touch "$root/version-rejection" ;;
   --entrypoints) touch "$root/entrypoints" ;;
   --display) touch "$root/display" ;;
+  --stop-relink) touch "$root/stop-relink" ;;
   "") ;;
   *) exit 2 ;;
 esac
@@ -90,6 +91,20 @@ settings = {"providerInstances": {
         },
     },
 }}
+if (root / "stop-relink").is_file():
+    settings["providerInstances"]["heldReplay"] = {
+        "displayName": "Replay (held stream)",
+        "driver": "acpRegistry",
+        "config": {
+            "source": "local",
+            "commandPath": "/usr/local/bin/node",
+            "commandArgs": [
+                "/fixture/linux-chromium/hold-replay.mjs",
+                str(root / "replay/apps/server/scripts/dev-replay-agent.ts"),
+                str(root / "held-replay.json"),
+            ],
+        },
+    }
 (root / "state/userdata/settings.json").write_text(json.dumps(settings))
 PY
 
@@ -98,7 +113,7 @@ export SAIL_HOME="$root/state"
 export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
-if [ -f "$root/version-rejection" ] || [ -f "$root/display" ]; then
+if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ]; then
   export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture"
 fi
 cli="$root/runtime/t3"
@@ -147,6 +162,10 @@ elif [ -f "$root/entrypoints" ]; then
   done
 elif [ -f "$root/display" ]; then
   for state in light dark zoomed translated compact wide; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/stop-relink" ]; then
+  for state in streaming stopped session-revoked relink; do
     test -s "$root/$state/capture.png"
   done
 else

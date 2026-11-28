@@ -604,5 +604,31 @@
       }
     },
     "scope": "Two isolated published v0.1.17 Linux Chromium installations show light, dark, Browser panel zoom at 125%, German, and compact and wide responsive layouts on the original saved Replay route. The full unmasked captures preserve the exact saved payloads. Candidate comparisons and timing remain open."
+  },
+  "linuxChromiumStopRelink": {
+    "directory": "served-chromium-linux/stop-and-relink",
+    "comparisons": {
+      "streaming": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "stopped": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "session-revoked": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "relink": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations stopped a held Replay agent after two real reply chunks, revoked the active cookie, and reopened the original interrupted run through a new session. Each ordered trace records the saved checkpoint, cancellation acknowledgement, same-cookie socket closure and full payload preservation across relink. Candidate comparisons and timing remain open."
   }
 }

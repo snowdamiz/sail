@@ -1,0 +1,20 @@
+{
+  "fixtureId": "session-revoked",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/a/relink/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/b/relink/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/relink-diff.png",
+    "baselineSize": [1280, 1200],
+    "candidateSize": [1280, 1200],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "009de8eff5ed0a2e74d07104171897024e7da9bf4507b4cd067a75a239b655b7",
+    "candidateReceipt": "972a63c2e33c67ba2bf24f08a938e43174fe314b46c5314a1bb28a234876044a",
+    "diff": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+  }
+}

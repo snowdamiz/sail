@@ -1,0 +1,198 @@
+{
+  "schemaVersion": 1,
+  "captureRunId": "0e5b90cb-a9a3-460f-bab2-63edecc975ab",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "arch": "arm64",
+  "osVersion": "Debian 12.15",
+  "browser": "Google Chrome for Testing 158.0.8127.88",
+  "pairing": "browser-session-cookie",
+  "runtimeOwnerSha256": "36be8655f5e1aa0cff1c35d1c68d84916bec99b6275a6f813a9ad584c089dff9",
+  "stopRelinkStates": {
+    "streaming": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility stop",
+        "stopVisible": true,
+        "composer": "Message Compatibility stop",
+        "partialReply": true,
+        "completedReply": false,
+        "banner": false,
+        "pairHeading": false,
+        "server": {
+          "status": "running",
+          "streaming": true,
+          "sameRun": true,
+          "active": true,
+          "runCount": 1,
+          "pendingRequests": 0,
+          "messages": [
+            {
+              "role": "user",
+              "text": "Give me a short tour"
+            },
+            {
+              "role": "assistant",
+              "text": "The project has a single math "
+            }
+          ],
+          "checkpointCommitted": false
+        },
+        "workingLabel": "Working for 12s"
+      },
+      "screenshotSha256": "426088cd740715c24a4d2039b12ef1d88c83cf23258385e9a15e0ac48959d499"
+    },
+    "stopped": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility stop",
+        "stopVisible": false,
+        "composer": "Message Compatibility stop",
+        "partialReply": true,
+        "completedReply": false,
+        "banner": true,
+        "pairHeading": false,
+        "server": {
+          "status": "interrupted",
+          "streaming": false,
+          "sameRun": true,
+          "active": false,
+          "runCount": 1,
+          "pendingRequests": 0,
+          "messages": [
+            {
+              "role": "user",
+              "text": "Give me a short tour"
+            },
+            {
+              "role": "assistant",
+              "text": "The project has a single math "
+            }
+          ],
+          "checkpointCommitted": true
+        },
+        "provider": {
+          "chunks": ["The project has ", "a single math "],
+          "cancelled": true,
+          "stopReason": "cancelled"
+        }
+      },
+      "screenshotSha256": "2efba131602ee2bfa1a2f825c10b74e44fb452f9ec79f8ba7ff707e4eaae3a08"
+    },
+    "session-revoked": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": null,
+        "stopVisible": false,
+        "composer": null,
+        "partialReply": false,
+        "completedReply": false,
+        "banner": false,
+        "pairHeading": true,
+        "auth": {
+          "status": 200,
+          "authenticated": false,
+          "method": null
+        },
+        "witnessSocketClosed": true,
+        "fromOriginalRoute": true
+      },
+      "screenshotSha256": "ad8b424b67aca276308a88d2d7e91d2777731c8cfae3837dd99345cd69d26fbd"
+    },
+    "relink": {
+      "profile": {
+        "browser": "Chrome/158.0.0.0",
+        "locale": "en",
+        "theme": "light",
+        "motion": "standard",
+        "fonts": [
+          "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+        ],
+        "viewport": {
+          "width": 640,
+          "height": 600,
+          "scale": 2,
+          "zoom": 1
+        }
+      },
+      "observed": {
+        "title": "Compatibility stop",
+        "stopVisible": false,
+        "composer": "Message Compatibility stop",
+        "partialReply": true,
+        "completedReply": false,
+        "banner": true,
+        "pairHeading": false,
+        "auth": {
+          "status": 200,
+          "authenticated": true,
+          "method": "browser-session-cookie"
+        },
+        "newSession": true,
+        "server": {
+          "status": "interrupted",
+          "streaming": false,
+          "sameRun": true,
+          "active": false,
+          "runCount": 1,
+          "pendingRequests": 0,
+          "messages": [
+            {
+              "role": "user",
+              "text": "Give me a short tour"
+            },
+            {
+              "role": "assistant",
+              "text": "The project has a single math "
+            }
+          ],
+          "checkpointCommitted": true
+        },
+        "payloadsPreserved": true
+      },
+      "screenshotSha256": "2efba131602ee2bfa1a2f825c10b74e44fb452f9ec79f8ba7ff707e4eaae3a08"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "fixtureId": "stop-turn",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/a/streaming/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/b/streaming/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/stop-and-relink/streaming-diff.png",
+    "baselineSize": [1280, 1200],
+    "candidateSize": [1280, 1200],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "c821f8fb5b48eb86d1da2410eaba4416ab22d1a569d078b7f07c9d228872239d",
+    "candidateReceipt": "c50459df555872a128163f97888a2a21bd4e34a423e780bca5efe915ba3c896b",
+    "diff": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+  }
+}

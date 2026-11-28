@@ -649,6 +649,36 @@ fn rejects_a_rehashed_version_trace_with_a_different_required_protocol() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_stop_and_relink() {
+    for (case, state) in [
+        ("stop-turn", "streaming"),
+        ("stop-turn", "stopped"),
+        ("session-revoked", "session-revoked"),
+        ("session-revoked", "relink"),
+    ] {
+        let fixture = Fixture::visual(case, state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_relink_trace_without_socket_closure() {
+    let mut fixture = Fixture::visual("session-revoked", "relink", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |capture| {
+        capture["trace"][2]["observed"]["witnessSocketClosed"] = json!(false);
+    });
+    fixture
+        .rejects("Stop and relink trace disagrees with the observed revokeBrowserSession result");
+}
+
+#[test]
 fn rejects_relabeling_witnessed_display_as_a_streaming_turn() {
     let mut fixture = Fixture::visual("chat-display", "compact", "served-chromium-linux");
     fixture.relabel_visual_case("chat-turn", "streaming");
