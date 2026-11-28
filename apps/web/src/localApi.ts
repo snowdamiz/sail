@@ -57,18 +57,34 @@ export function createLocalApi(): LocalApi {
         items: readonly ContextMenuItem<T>[],
         position?: { x: number; y: number },
         source?: ContextMenuSource,
+        menuId?: string,
       ): Promise<T | null> => {
         if (window.desktopBridge) {
-          return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
+          return (
+            menuId === undefined
+              ? window.desktopBridge.showContextMenu(items, position, source)
+              : window.desktopBridge.showContextMenu(items, position, source, menuId)
+          ) as Promise<T | null>;
         }
-        return showContextMenuFallback(items, position, source);
+        return menuId === undefined
+          ? showContextMenuFallback(items, position, source)
+          : showContextMenuFallback(items, position, source, menuId);
       },
-      update: async <T extends string>(items: readonly ContextMenuItem<T>[]): Promise<void> => {
+      update: async <T extends string>(
+        items: readonly ContextMenuItem<T>[],
+        menuId?: string,
+      ): Promise<void> => {
         if (window.desktopBridge) {
-          await window.desktopBridge.updateContextMenu?.(items);
+          await (menuId === undefined
+            ? window.desktopBridge.updateContextMenu?.(items)
+            : window.desktopBridge.updateContextMenu?.(items, menuId));
           return;
         }
-        updateContextMenuFallback(items);
+        if (menuId === undefined) {
+          updateContextMenuFallback(items);
+        } else {
+          updateContextMenuFallback(items, menuId);
+        }
       },
       // Unlike native menus, the DOM fallback needs dismissal when underlying state disappears.
       close: async () => {

@@ -61,6 +61,8 @@ import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
 
+let nextThreadActionMenuId = 0;
+
 function failureToast(title: string, error: unknown) {
   toastManager.add(
     stackedThreadToast({
@@ -171,6 +173,7 @@ export function useThreadActionMenu(input: {
           ...baseMenuState,
           sessionTransfer,
         });
+      const menuId = `thread-action-menu:${++nextThreadActionMenuId}`;
       let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
         revalidate: true,
       });
@@ -183,13 +186,14 @@ export function useThreadActionMenu(input: {
         if (nextJson === lastTransferStateJson) return;
         lastTransferStateJson = nextJson;
         sessionTransferContext = nextContext;
-        void api.contextMenu.update(buildItems(nextContext?.menuState ?? null));
+        void api.contextMenu.update(buildItems(nextContext?.menuState ?? null), menuId);
       });
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           buildItems(sessionTransferContext?.menuState ?? null),
           position,
           source,
+          menuId,
         ),
       ).finally(unsubscribeTransferMenu);
       if (clicked._tag === "Failure" || clicked.value === null) return;

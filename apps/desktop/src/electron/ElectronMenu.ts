@@ -18,11 +18,13 @@ export interface ElectronMenuContextInput {
   readonly items: readonly ContextMenuItem[];
   readonly position: Option.Option<ElectronMenuPosition>;
   readonly source: Option.Option<ContextMenuSource>;
+  readonly menuId?: string | undefined;
 }
 
 export interface ElectronMenuUpdateContextInput {
   readonly window: Electron.BrowserWindow;
   readonly items: readonly ContextMenuItem[];
+  readonly menuId?: string | undefined;
 }
 
 export interface ElectronMenuTemplateInput {
@@ -70,9 +72,32 @@ export class ElectronMenu extends Context.Service<
 >()("@t3tools/desktop/electron/ElectronMenu") {}
 
 interface ActiveContextMenu {
+  readonly menuId: string | symbol;
   menu: Electron.Menu;
   readonly popupOptions: Omit<Electron.PopupOptions, "callback">;
   readonly complete: (selectedItemId: Option.Option<string>) => void;
+}
+
+function isWindowDestroyed(window: Electron.BrowserWindow): boolean {
+  return window.isDestroyed?.() === true || window.webContents?.isDestroyed?.() === true;
+}
+
+function readWindowId(window: Electron.BrowserWindow): number | null {
+  try {
+    return typeof window.id === "number" ? window.id : null;
+  } catch {
+    return null;
+  }
+}
+
+function doesMenuUpdateMatchActive(
+  activeMenuId: string | symbol,
+  incomingMenuId: string | undefined,
+): boolean {
+  if (incomingMenuId !== undefined) {
+    return activeMenuId === incomingMenuId;
+  }
+  return typeof activeMenuId !== "string";
 }
 
 // 32x32 (@2x for 16pt) monochrome PNGs rasterized from Lucide `ship` and `laptop` paths.
@@ -158,6 +183,7 @@ export const make = Effect.gen(function* () {
   let destructiveMenuIconCache: Option.Option<Electron.NativeImage> | undefined;
   const builtInMenuIconCache = new Map<string, Option.Option<Electron.NativeImage>>();
   const activeContextMenusByWindowId = new Map<number, ActiveContextMenu>();
+  const windowIdByWindow = new WeakMap<Electron.BrowserWindow, number>();
 
   const getBuiltInMenuIcon = (iconName: string): Option.Option<Electron.NativeImage> => {
     const cached = builtInMenuIconCache.get(iconName);
@@ -310,28 +336,54 @@ export const make = Effect.gen(function* () {
     showContextMenu: Effect.fn("ElectronMenu.showContextMenu")(function (input) {
       return Effect.callback<Option.Option<string>>((resume) => {
         const normalizedItems = normalizeContextMenuItems(input.items);
-        if (normalizedItems.length === 0) {
+        if (normalizedItems.length === 0 || isWindowDestroyed(input.window)) {
           resume(Effect.succeedNone);
           return;
         }
 
         const windowId = input.window.id;
+        windowIdByWindow.set(input.window, windowId);
         const previousActive = activeContextMenusByWindowId.get(windowId);
         if (previousActive !== undefined) {
-          previousActive.menu.closePopup?.(input.window);
-          previousActive.complete(Option.none());
+          try {
+            previousActive.menu.closePopup?.(input.window);
+          } finally {
+            previousActive.complete(Option.none());
+          }
         }
 
         let completed = false;
         let active: ActiveContextMenu | null = null;
+        const onWindowClosed = () => {
+          complete(Option.none());
+        };
+        const onWebContentsDestroyed = () => {
+          complete(Option.none());
+        };
+        const detachWindowListeners = () => {
+          try {
+            input.window.removeListener?.("closed", onWindowClosed);
+          } catch {
+            // Ignore teardown errors if the native BrowserWindow is already destroyed.
+          }
+          try {
+            input.window.webContents?.removeListener?.("destroyed", onWebContentsDestroyed);
+          } catch {
+            // Ignore teardown errors if the native WebContents is already destroyed.
+          }
+        };
+        const cleanupEntry = () => {
+          detachWindowListeners();
+          if (active !== null && activeContextMenusByWindowId.get(windowId) === active) {
+            activeContextMenusByWindowId.delete(windowId);
+          }
+        };
         const complete = (selectedItemId: Option.Option<string>) => {
           if (completed) {
             return;
           }
           completed = true;
-          if (active !== null && activeContextMenusByWindowId.get(windowId) === active) {
-            activeContextMenusByWindowId.delete(windowId);
-          }
+          cleanupEntry();
           resume(Effect.succeed(selectedItemId));
         };
 
@@ -357,12 +409,19 @@ export const make = Effect.gen(function* () {
             },
           );
           const activeEntry: ActiveContextMenu = {
+            menuId: input.menuId ?? Symbol("context-menu"),
             menu,
             popupOptions,
             complete,
           };
           active = activeEntry;
           activeContextMenusByWindowId.set(windowId, activeEntry);
+          input.window.once?.("closed", onWindowClosed);
+          input.window.webContents?.once?.("destroyed", onWebContentsDestroyed);
+          if (isWindowDestroyed(input.window)) {
+            complete(Option.none());
+            return;
+          }
           menu.popup({
             ...popupOptions,
             callback: () => {
@@ -375,28 +434,53 @@ export const make = Effect.gen(function* () {
             return;
           }
           completed = true;
-          if (active !== null && activeContextMenusByWindowId.get(windowId) === active) {
-            activeContextMenusByWindowId.delete(windowId);
-          }
+          cleanupEntry();
           resume(
             Effect.die(
               new ElectronMenuOperationError({
                 operation: "show-context-menu",
                 platform,
-                windowId: typeof input.window.id === "number" ? input.window.id : null,
+                windowId: typeof windowId === "number" ? windowId : null,
                 itemCount: normalizedItems.length,
                 cause,
               }),
             ),
           );
+          return;
         }
+
+        return Effect.sync(() => {
+          if (completed) {
+            return;
+          }
+          completed = true;
+          cleanupEntry();
+          if (active !== null && !isWindowDestroyed(input.window)) {
+            try {
+              active.menu.closePopup?.(input.window);
+            } catch {
+              // Ignore popup close failures while interrupting or destroying the window.
+            }
+          }
+        });
       });
     }),
     updateContextMenu: Effect.fn("ElectronMenu.updateContextMenu")(function (input) {
       return Effect.try({
         try: () => {
-          const active = activeContextMenusByWindowId.get(input.window.id);
+          const windowId = windowIdByWindow.get(input.window) ?? readWindowId(input.window);
+          if (windowId === null) {
+            return;
+          }
+          const active = activeContextMenusByWindowId.get(windowId);
           if (active === undefined) {
+            return;
+          }
+          if (isWindowDestroyed(input.window)) {
+            active.complete(Option.none());
+            return;
+          }
+          if (!doesMenuUpdateMatchActive(active.menuId, input.menuId)) {
             return;
           }
           const normalizedItems = normalizeContextMenuItems(input.items);
@@ -422,15 +506,15 @@ export const make = Effect.gen(function* () {
           });
         },
         catch: (cause) => {
-          const active = activeContextMenusByWindowId.get(input.window.id);
+          const windowId = windowIdByWindow.get(input.window) ?? readWindowId(input.window);
+          const active = windowId === null ? undefined : activeContextMenusByWindowId.get(windowId);
           if (active !== undefined) {
-            activeContextMenusByWindowId.delete(input.window.id);
             active.complete(Option.none());
           }
           return new ElectronMenuOperationError({
             operation: "update-context-menu",
             platform,
-            windowId: typeof input.window.id === "number" ? input.window.id : null,
+            windowId,
             itemCount: input.items.length,
             cause,
           });

@@ -1779,16 +1779,27 @@ it("updates open Electron menus via desktopBridge.updateContextMenu on cold cach
   const previousBridge = window.desktopBridge;
   let activeMenuChoice: ReturnType<typeof Promise.withResolvers<string | null>> | null = null;
   const shownMenus: Array<readonly ContextMenuItem[]> = [];
+  const shownMenuIds: Array<string | undefined> = [];
   const updatedMenus: Array<readonly ContextMenuItem[]> = [];
+  const updatedMenuIds: Array<string | undefined> = [];
 
   window.desktopBridge = {
-    showContextMenu: vi.fn(async (items: readonly ContextMenuItem[]) => {
-      shownMenus.push(items);
-      activeMenuChoice = Promise.withResolvers<string | null>();
-      return await activeMenuChoice.promise;
-    }),
-    updateContextMenu: vi.fn(async (items: readonly ContextMenuItem[]) => {
+    showContextMenu: vi.fn(
+      async (
+        items: readonly ContextMenuItem[],
+        _position?: { x: number; y: number },
+        _source?: unknown,
+        menuId?: string,
+      ) => {
+        shownMenus.push(items);
+        shownMenuIds.push(menuId);
+        activeMenuChoice = Promise.withResolvers<string | null>();
+        return await activeMenuChoice.promise;
+      },
+    ),
+    updateContextMenu: vi.fn(async (items: readonly ContextMenuItem[], menuId?: string) => {
       updatedMenus.push(items);
+      updatedMenuIds.push(menuId);
     }),
   } as unknown as DesktopBridge;
 
@@ -1820,6 +1831,8 @@ it("updates open Electron menus via desktopBridge.updateContextMenu on cold cach
     });
 
     await vi.waitFor(() => expect(updatedMenus).toHaveLength(1));
+    expect(typeof shownMenuIds[0]).toBe("string");
+    expect(updatedMenuIds[0]).toBe(shownMenuIds[0]);
     expect(updatedMenus[0]!.find((item) => item.id === "move-session")).toMatchObject({
       id: "move-session",
       label: "Move to Boat",
@@ -1876,6 +1889,9 @@ it("updates open Electron menus via desktopBridge.updateContextMenu on cold cach
     });
 
     await vi.waitFor(() => expect(updatedMenus).toHaveLength(2));
+    expect(typeof shownMenuIds[1]).toBe("string");
+    expect(shownMenuIds[1]).not.toBe(shownMenuIds[0]);
+    expect(updatedMenuIds[1]).toBe(shownMenuIds[1]);
     expect(updatedMenus[1]!.find((item) => item.id === "move-session")).toMatchObject({
       id: "move-session",
       label: "Move to Boat",
@@ -2201,4 +2217,78 @@ it("does not recreate dismissed terminal toasts on route changes after Resume he
   } finally {
     addToastSpy.mockRestore();
   }
+});
+
+it("emits a new failure toast on back-to-back same-timestamp queued -> failed retry after Resume here dismissal", async () => {
+  const sourceThread = threadWithHistory("same-ts-retry-src", 1);
+  const destThread = threadWithHistory("same-ts-retry-dest", 1);
+  using _environment = installFakeEnvironment([sourceThread, destThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let eventQueue: Queue.Queue<SessionTransferProgressEvent> | null = null;
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<SessionTransferProgressEvent>();
+        eventQueue = queue;
+        yield* Queue.offer(queue, { _tag: "snapshot", transfers: [] });
+        return Stream.fromQueue(queue);
+      }),
+    ),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/same-ts-retry-src`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await vi.waitFor(() => expect(eventQueue).not.toBeNull());
+
+  const transferId = SessionTransferId.make("transfer-same-ts-retry");
+  const sameTs = IsoDateTime.make("2026-03-17T19:40:00.000Z");
+
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId,
+      sourceThreadId: sourceThread.id,
+      destinationThreadId: destThread.id,
+      phase: "failed",
+      errorMessage: "Initial failure.",
+      updatedAt: sameTs,
+    }),
+  });
+
+  await expect.element(page.getByText("Initial failure.")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Resume here" }));
+  await vi.waitFor(() => expect(page.getByText("Initial failure.").query()).toBeNull());
+
+  // Deliver queued -> failed back-to-back without awaiting an intermediate render,
+  // using the exact same transferId and timestamp.
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId,
+      sourceThreadId: sourceThread.id,
+      destinationThreadId: destThread.id,
+      phase: "queued",
+      updatedAt: sameTs,
+    }),
+  });
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId,
+      sourceThreadId: sourceThread.id,
+      destinationThreadId: destThread.id,
+      phase: "failed",
+      errorMessage: "Back-to-back same-ms retry failure.",
+      updatedAt: sameTs,
+    }),
+  });
+
+  await expect.element(page.getByText("Back-to-back same-ms retry failure.")).toBeVisible();
 });

@@ -21,6 +21,7 @@ export interface SessionTransfersState {
   readonly transfers: ReadonlyArray<SessionTransferRecord>;
   readonly byId: ReadonlyMap<SessionTransferId, SessionTransferRecord>;
   readonly originById: ReadonlyMap<SessionTransferId, SessionTransferRecordOrigin>;
+  readonly attemptById: ReadonlyMap<SessionTransferId, number>;
   readonly activeByThreadKey: ReadonlyMap<string, SessionTransferRecord>;
   readonly receivedSnapshot: boolean;
 }
@@ -29,6 +30,7 @@ export const EMPTY_SESSION_TRANSFERS_STATE: SessionTransfersState = {
   transfers: [],
   byId: new Map(),
   originById: new Map(),
+  attemptById: new Map(),
   activeByThreadKey: new Map(),
   receivedSnapshot: false,
 };
@@ -99,6 +101,7 @@ function buildState(
   transfers: ReadonlyArray<SessionTransferRecord>,
   receivedSnapshot: boolean,
   originById: ReadonlyMap<SessionTransferId, SessionTransferRecordOrigin>,
+  attemptById: ReadonlyMap<SessionTransferId, number>,
 ): SessionTransfersState {
   const byId = new Map<SessionTransferId, SessionTransferRecord>();
   const activeByThreadKey = new Map<string, SessionTransferRecord>();
@@ -129,6 +132,7 @@ function buildState(
     transfers,
     byId,
     originById,
+    attemptById,
     activeByThreadKey,
     receivedSnapshot,
   };
@@ -143,10 +147,12 @@ export function applySessionTransferEvent(
       compareIsoTimestamps(right.updatedAt, left.updatedAt),
     );
     const originById = new Map<SessionTransferId, SessionTransferRecordOrigin>();
+    const attemptById = new Map<SessionTransferId, number>();
     for (const transfer of sorted) {
       originById.set(transfer.transferId, "snapshot");
+      attemptById.set(transfer.transferId, state.attemptById.get(transfer.transferId) ?? 1);
     }
-    return buildState(sorted, true, originById);
+    return buildState(sorted, true, originById, attemptById);
   }
 
   const next = event.transfer;
@@ -166,7 +172,17 @@ export function applySessionTransferEvent(
         ];
   const originById = new Map(state.originById);
   originById.set(next.transferId, "live");
-  return buildState(transfers, state.receivedSnapshot, originById);
+  const attemptById = new Map(state.attemptById);
+  const previousAttempt = state.attemptById.get(next.transferId) ?? 1;
+  const isRetryTransition =
+    existing !== undefined &&
+    (existing.phase === "failed" || existing.phase === "cancelled") &&
+    !isTerminalSessionTransferPhase(next.phase);
+  attemptById.set(
+    next.transferId,
+    existing === undefined ? 1 : isRetryTransition ? previousAttempt + 1 : previousAttempt,
+  );
+  return buildState(transfers, state.receivedSnapshot, originById, attemptById);
 }
 
 export const foldSessionTransferEvents = <E, R>(

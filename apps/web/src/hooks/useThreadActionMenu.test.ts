@@ -28,9 +28,14 @@ const state = vi.hoisted(() => ({
     (
       items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>,
       position: { x: number; y: number },
+      source?: unknown,
+      menuId?: string,
     ) => Promise<ThreadActionMenuId | null>
   >(),
-  update: vi.fn<(items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>) => Promise<void>>(),
+  update:
+    vi.fn<
+      (items: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>>, menuId?: string) => Promise<void>
+    >(),
   dispatchTransfer:
     vi.fn<
       (input: {
@@ -325,7 +330,12 @@ describe("thread menu permissions", () => {
     state.sessionTransferContext = resolvedContext;
     emitTransferMenuUpdate();
 
+    const menuId = state.show.mock.calls[0]![3];
+    expect(typeof menuId).toBe("string");
+    expect(menuId!.length).toBeGreaterThan(0);
+
     expect(state.update).toHaveBeenCalledTimes(1);
+    expect(state.update.mock.calls[0]![1]).toBe(menuId);
     expect(state.update.mock.calls[0]![0].find((item) => item.id === "move-session")).toMatchObject(
       {
         id: "move-session",
@@ -348,6 +358,7 @@ describe("thread menu permissions", () => {
     emitTransferMenuUpdate();
 
     expect(state.update).toHaveBeenCalledTimes(2);
+    expect(state.update.mock.calls[1]![1]).toBe(menuId);
     expect(
       state.update.mock.calls[1]![0].find((item) => item.id === "move-session"),
     ).toBeUndefined();

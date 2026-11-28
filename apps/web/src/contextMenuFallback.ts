@@ -259,6 +259,7 @@ function isNodeWithinMenuStack(target: EventTarget | null, menuStack: readonly H
 
 let activeContextMenuDismiss: ((restoreFocus?: boolean) => void) | null = null;
 let activeContextMenuUpdate: ((items: readonly ContextMenuItem<string>[]) => void) | null = null;
+let activeContextMenuId: string | symbol | null = null;
 
 export function isContextMenuOpen(): boolean {
   return activeContextMenuDismiss !== null;
@@ -268,12 +269,19 @@ export function dismissContextMenu(restoreFocus = true): void {
   activeContextMenuDismiss?.(restoreFocus);
   activeContextMenuDismiss = null;
   activeContextMenuUpdate = null;
+  activeContextMenuId = null;
 }
 
 export function updateContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
+  menuId?: string,
 ): boolean {
   if (activeContextMenuUpdate === null) return false;
+  if (
+    menuId !== undefined ? activeContextMenuId !== menuId : typeof activeContextMenuId === "string"
+  ) {
+    return false;
+  }
   activeContextMenuUpdate(items);
   return true;
 }
@@ -282,6 +290,7 @@ export function showContextMenuFallback<T extends string>(
   items: readonly ContextMenuItem<T>[],
   position?: { x: number; y: number },
   source?: ContextMenuSource,
+  menuId?: string,
 ): Promise<T | null> {
   dismissContextMenu();
   return new Promise<T | null>((resolve) => {
@@ -305,6 +314,7 @@ export function showContextMenuFallback<T extends string>(
       isDisposed = true;
       if (activeContextMenuDismiss === dismiss) {
         activeContextMenuDismiss = null;
+        activeContextMenuId = null;
       }
       if (activeContextMenuUpdate === update) {
         activeContextMenuUpdate = null;
@@ -721,6 +731,7 @@ export function showContextMenuFallback<T extends string>(
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);
     activeContextMenuDismiss = dismiss;
     activeContextMenuUpdate = update;
+    activeContextMenuId = menuId ?? Symbol("context-menu-fallback");
     // A keyboard-opened menu starts on its first action, a pointer-opened one on the menu itself.
     // Without a source, guess from :focus-visible, which screen reader browse mode does not set.
     // Text fields always match :focus-visible, so they say nothing about how the menu opened.

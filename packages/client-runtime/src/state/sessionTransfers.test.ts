@@ -100,6 +100,8 @@ it.effect(
       expect(afterSnapshot.transfers.map((item) => item.transferId)).toEqual(["tx-1", "tx-0"]);
       expect(afterSnapshot.originById.get(SessionTransferId.make("tx-1"))).toBe("snapshot");
       expect(afterSnapshot.originById.get(SessionTransferId.make("tx-0"))).toBe("snapshot");
+      expect(afterSnapshot.attemptById.get(SessionTransferId.make("tx-1"))).toBe(1);
+      expect(afterSnapshot.attemptById.get(SessionTransferId.make("tx-0"))).toBe(1);
       expect(
         findActiveTransferForThread(afterSnapshot, {
           environmentId: EnvironmentId.make("env-local"),
@@ -126,6 +128,7 @@ it.effect(
       );
       expect(afterProgress.originById.get(SessionTransferId.make("tx-1"))).toBe("live");
       expect(afterProgress.originById.get(SessionTransferId.make("tx-0"))).toBe("snapshot");
+      expect(afterProgress.attemptById.get(SessionTransferId.make("tx-1"))).toBe(1);
       expect(
         findActiveTransferForThread(afterProgress, {
           environmentId: EnvironmentId.make("env-local"),
@@ -137,6 +140,7 @@ it.effect(
       const afterComplete = states[3]!;
       expect(afterComplete.byId.get(SessionTransferId.make("tx-1"))?.phase).toBe("completed");
       expect(afterComplete.originById.get(SessionTransferId.make("tx-1"))).toBe("live");
+      expect(afterComplete.attemptById.get(SessionTransferId.make("tx-1"))).toBe(1);
       expect(
         findActiveTransferForThread(afterComplete, {
           environmentId: EnvironmentId.make("env-local"),
@@ -166,6 +170,7 @@ it("inserts brand-new updates as live and replaces state and provenance cleanly 
   });
   expect(afterUpdate.transfers).toHaveLength(1);
   expect(afterUpdate.originById.get(SessionTransferId.make("tx-new"))).toBe("live");
+  expect(afterUpdate.attemptById.get(SessionTransferId.make("tx-new"))).toBe(1);
   expect(
     findActiveTransferForThread(afterUpdate, {
       environmentId: EnvironmentId.make("env-local"),
@@ -186,6 +191,8 @@ it("inserts brand-new updates as live and replaces state and provenance cleanly 
   expect(afterReconnectSnapshot.transfers).toEqual([historical]);
   expect(afterReconnectSnapshot.originById.get(SessionTransferId.make("tx-hist"))).toBe("snapshot");
   expect(afterReconnectSnapshot.originById.has(SessionTransferId.make("tx-new"))).toBe(false);
+  expect(afterReconnectSnapshot.attemptById.get(SessionTransferId.make("tx-hist"))).toBe(1);
+  expect(afterReconnectSnapshot.attemptById.has(SessionTransferId.make("tx-new"))).toBe(false);
   expect(afterReconnectSnapshot.activeByThreadKey.size).toBe(0);
   expect(afterReconnectSnapshot.receivedSnapshot).toBe(true);
 });
@@ -268,11 +275,11 @@ it("ignores older or same-timestamp regressing updates and treats completed as s
   expect(s1SameTsEarlier.byId.get(exporting.transferId)?.phase).toBe("exporting_source");
 });
 
-it("accepts same-millisecond retries from failed or cancelled to queued, blocks tied terminal oscillation, and treats equivalent ISO offsets as tied", () => {
+it("accepts same-millisecond retries from failed or cancelled to queued, increments attemptById, blocks tied terminal oscillation, and treats equivalent ISO offsets as tied", () => {
   const retryId = SessionTransferId.make("tx-same-ms-retry");
   const sameTs = IsoDateTime.make("2026-05-01T10:11:00.000Z");
 
-  // 1. Same-millisecond `failed` -> `queued` retry is accepted.
+  // 1. Same-millisecond `failed` -> `queued` -> `failed` retry increments attemptById from 1 -> 2 and keeps 2.
   const sFailed = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
     _tag: "updated",
     transfer: makeRecord({
@@ -283,6 +290,19 @@ it("accepts same-millisecond retries from failed or cancelled to queued, blocks 
     }),
   });
   expect(sFailed.activeByThreadKey.size).toBe(0);
+  expect(sFailed.attemptById.get(retryId)).toBe(1);
+
+  // Duplicate identical failed update keeps attempt at 1.
+  const sDuplicateFailed = applySessionTransferEvent(sFailed, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: retryId,
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "transient failure",
+    }),
+  });
+  expect(sDuplicateFailed.attemptById.get(retryId)).toBe(1);
 
   const sRetriedFromFailed = applySessionTransferEvent(sFailed, {
     _tag: "updated",
@@ -294,7 +314,28 @@ it("accepts same-millisecond retries from failed or cancelled to queued, blocks 
   });
   expect(sRetriedFromFailed.byId.get(retryId)?.phase).toBe("queued");
   expect(sRetriedFromFailed.originById.get(retryId)).toBe("live");
+  expect(sRetriedFromFailed.attemptById.get(retryId)).toBe(2);
   expect(sRetriedFromFailed.activeByThreadKey.size).toBe(2);
+
+  // Same-timestamp `queued` -> `failed` after retry keeps attempt at 2.
+  const sFailedAgainSameTs = applySessionTransferEvent(sRetriedFromFailed, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: retryId,
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "second failure in same ms",
+    }),
+  });
+  expect(sFailedAgainSameTs.byId.get(retryId)?.phase).toBe("failed");
+  expect(sFailedAgainSameTs.attemptById.get(retryId)).toBe(2);
+
+  // Snapshot preserves tracked attempt count for retained transfers and drops removed ids.
+  const sSnapshotPreservesAttempt = applySessionTransferEvent(sFailedAgainSameTs, {
+    _tag: "snapshot",
+    transfers: [sFailedAgainSameTs.byId.get(retryId)!],
+  });
+  expect(sSnapshotPreservesAttempt.attemptById.get(retryId)).toBe(2);
 
   // Non-queued same-ms regressions from failed remain rejected.
   const sFailedToExporting = applySessionTransferEvent(sFailed, {
@@ -307,7 +348,7 @@ it("accepts same-millisecond retries from failed or cancelled to queued, blocks 
   });
   expect(sFailedToExporting).toBe(sFailed);
 
-  // 2. Same-millisecond `cancelled` -> `queued` retry is accepted.
+  // 2. Same-millisecond `cancelled` -> `queued` -> `failed` retry increments attemptById from 1 -> 2 and keeps 2.
   const cancelRetryId = SessionTransferId.make("tx-same-ms-cancel-retry");
   const sCancelled = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
     _tag: "updated",
@@ -317,6 +358,8 @@ it("accepts same-millisecond retries from failed or cancelled to queued, blocks 
       updatedAt: sameTs,
     }),
   });
+  expect(sCancelled.attemptById.get(cancelRetryId)).toBe(1);
+
   const sRetriedFromCancelled = applySessionTransferEvent(sCancelled, {
     _tag: "updated",
     transfer: makeRecord({
@@ -326,7 +369,20 @@ it("accepts same-millisecond retries from failed or cancelled to queued, blocks 
     }),
   });
   expect(sRetriedFromCancelled.byId.get(cancelRetryId)?.phase).toBe("queued");
+  expect(sRetriedFromCancelled.attemptById.get(cancelRetryId)).toBe(2);
   expect(sRetriedFromCancelled.activeByThreadKey.size).toBe(2);
+
+  const sCancelledRetryFailedSameTs = applySessionTransferEvent(sRetriedFromCancelled, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelRetryId,
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "failed after cancel retry",
+    }),
+  });
+  expect(sCancelledRetryFailedSameTs.byId.get(cancelRetryId)?.phase).toBe("failed");
+  expect(sCancelledRetryFailedSameTs.attemptById.get(cancelRetryId)).toBe(2);
 
   // 3. Same-millisecond `failed` <-> `cancelled` keeps existing in either order (no oscillation).
   const sFailedThenCancelled = applySessionTransferEvent(sFailed, {

@@ -1,3 +1,5 @@
+import * as NodeEvents from "node:events";
+
 import { assert, describe, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type * as Electron from "electron";
@@ -94,6 +96,42 @@ vi.mock("electron", () => ({
 }));
 
 import * as ElectronMenu from "./ElectronMenu.ts";
+
+function createFakeBrowserWindow(id: number, zoomFactor = 1) {
+  const windowEmitter = new NodeEvents.EventEmitter();
+  const webContentsEmitter = new NodeEvents.EventEmitter();
+  let windowDestroyed = false;
+  let webContentsDestroyed = false;
+
+  const webContents = Object.assign(webContentsEmitter, {
+    getZoomFactor: () => zoomFactor,
+    isDestroyed: () => webContentsDestroyed,
+  });
+
+  const browserWindow = Object.assign(windowEmitter, {
+    id,
+    webContents,
+    isDestroyed: () => windowDestroyed,
+  });
+
+  return {
+    window: browserWindow as unknown as Electron.BrowserWindow,
+    windowEmitter,
+    webContentsEmitter,
+    markDestroyed: (
+      options: { readonly emitClosed?: boolean; readonly emitWebContentsDestroyed?: boolean } = {},
+    ) => {
+      windowDestroyed = true;
+      webContentsDestroyed = true;
+      if (options.emitClosed) {
+        windowEmitter.emit("closed");
+      }
+      if (options.emitWebContentsDestroyed) {
+        webContentsEmitter.emit("destroyed");
+      }
+    },
+  };
+}
 
 describe("ElectronMenu", () => {
   it.effect("shows ampersands in labels instead of reading them as mnemonics", () =>
@@ -406,5 +444,201 @@ describe("ElectronMenu", () => {
       const selected = yield* Fiber.join(fiber);
       assert.deepEqual(selected, Option.none());
     }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+  );
+
+  it.effect(
+    "ignores a late updateContextMenu from menu A after menu B opens in the same window",
+    () =>
+      Effect.gen(function* () {
+        menu.onPopup = null;
+        menu.autoCloseOnPopup = false;
+        menu.syncCallbackOnClosePopup = false;
+        menu.popups.length = 0;
+
+        const fake = createFakeBrowserWindow(101);
+        const electronMenu = yield* ElectronMenu.make;
+
+        const fiberA = yield* Effect.forkChild(
+          electronMenu.showContextMenu({
+            window: fake.window,
+            items: [{ id: "item-a", label: "Menu A" }],
+            position: Option.none(),
+            source: Option.none(),
+            menuId: "menu-a",
+          }),
+        );
+        yield* Effect.yieldNow;
+        assert.equal(menu.popups.length, 1);
+
+        // Opening menu B in the same window settles menu A to Option.none() and installs B.
+        const fiberB = yield* Effect.forkChild(
+          electronMenu.showContextMenu({
+            window: fake.window,
+            items: [{ id: "item-b", label: "Menu B" }],
+            position: Option.none(),
+            source: Option.none(),
+            menuId: "menu-b",
+          }),
+        );
+        yield* Effect.yieldNow;
+        assert.deepEqual(yield* Fiber.join(fiberA), Option.none());
+        assert.equal(menu.popups.length, 2);
+
+        // Delayed update from menu A must be ignored so B is NOT replaced.
+        yield* electronMenu.updateContextMenu({
+          window: fake.window,
+          items: [{ id: "item-a-updated", label: "Menu A Updated" }],
+          menuId: "menu-a",
+        });
+        assert.equal(menu.popups.length, 2);
+        assert.equal(menu.popups[1]!.closedWindows.length, 0);
+
+        // Untagged update also cannot replace a menuId-owned menu B.
+        yield* electronMenu.updateContextMenu({
+          window: fake.window,
+          items: [{ id: "item-untagged", label: "Untagged" }],
+        });
+        assert.equal(menu.popups.length, 2);
+
+        // Matching menuId "menu-b" updates B in place and resolves B with B's updated item.
+        yield* electronMenu.updateContextMenu({
+          window: fake.window,
+          items: [{ id: "item-b-updated", label: "Menu B Updated" }],
+          menuId: "menu-b",
+        });
+        assert.equal(menu.popups.length, 3);
+        const popupBUpdated = menu.popups[2]!;
+        assert.equal(popupBUpdated.template[0]!.label, "Menu B Updated");
+        popupBUpdated.template[0]!.click?.(
+          {} as Electron.MenuItem,
+          undefined,
+          {} as Electron.KeyboardEvent,
+        );
+        assert.deepEqual(yield* Fiber.join(fiberB), Option.some("item-b-updated"));
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+  );
+
+  it.effect(
+    "settles showContextMenu immediately when BrowserWindow closes or webContents is destroyed in the same turn",
+    () =>
+      Effect.gen(function* () {
+        menu.onPopup = null;
+        menu.autoCloseOnPopup = false;
+        menu.syncCallbackOnClosePopup = false;
+        menu.popups.length = 0;
+
+        const electronMenu = yield* ElectronMenu.make;
+
+        // Case 1: BrowserWindow emits "closed" in the same turn without popup callback firing.
+        const fakeClosed = createFakeBrowserWindow(201);
+        menu.onPopup = () => {
+          fakeClosed.markDestroyed({ emitClosed: true });
+        };
+        const selectedOnClosed = yield* electronMenu.showContextMenu({
+          window: fakeClosed.window,
+          items: [{ id: "rename", label: "Rename" }],
+          position: Option.none(),
+          source: Option.none(),
+          menuId: "menu-closed",
+        });
+        assert.deepEqual(selectedOnClosed, Option.none());
+        assert.equal(fakeClosed.windowEmitter.listenerCount("closed"), 0);
+        assert.equal(fakeClosed.webContentsEmitter.listenerCount("destroyed"), 0);
+
+        // Active map entry was removed, so a later updateContextMenu is a no-op.
+        const popupCountAfterClosed = menu.popups.length;
+        yield* electronMenu.updateContextMenu({
+          window: fakeClosed.window,
+          items: [{ id: "rename", label: "Rename 2" }],
+          menuId: "menu-closed",
+        });
+        assert.equal(menu.popups.length, popupCountAfterClosed);
+
+        // Case 2: webContents emits "destroyed" without "closed" or popup callback firing.
+        const fakeWebContentsDestroyed = createFakeBrowserWindow(202);
+        menu.onPopup = () => {
+          fakeWebContentsDestroyed.markDestroyed({ emitWebContentsDestroyed: true });
+        };
+        const selectedOnDestroyed = yield* electronMenu.showContextMenu({
+          window: fakeWebContentsDestroyed.window,
+          items: [{ id: "rename", label: "Rename" }],
+          position: Option.none(),
+          source: Option.none(),
+          menuId: "menu-wc-destroyed",
+        });
+        assert.deepEqual(selectedOnDestroyed, Option.none());
+        assert.equal(fakeWebContentsDestroyed.windowEmitter.listenerCount("closed"), 0);
+        assert.equal(fakeWebContentsDestroyed.webContentsEmitter.listenerCount("destroyed"), 0);
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+  );
+
+  it.effect(
+    "resolves Option.none() without calling popup() for an already-destroyed BrowserWindow and settles active menus on updateContextMenu after destruction",
+    () =>
+      Effect.gen(function* () {
+        menu.onPopup = null;
+        menu.autoCloseOnPopup = false;
+        menu.syncCallbackOnClosePopup = false;
+        menu.popups.length = 0;
+
+        const electronMenu = yield* ElectronMenu.make;
+
+        // Already-destroyed window -> immediate Option.none(), never calls popup().
+        const alreadyDestroyed = createFakeBrowserWindow(301);
+        alreadyDestroyed.markDestroyed();
+        const immediateResult = yield* electronMenu.showContextMenu({
+          window: alreadyDestroyed.window,
+          items: [{ id: "rename", label: "Rename" }],
+          position: Option.none(),
+          source: Option.none(),
+        });
+        assert.deepEqual(immediateResult, Option.none());
+        assert.equal(menu.popups.length, 0);
+
+        // Window becomes destroyed without emitting events, then updateContextMenu is called ->
+        // settles active showContextMenu to Option.none() without calling popup().
+        const silentDestroy = createFakeBrowserWindow(302);
+        const fiber = yield* Effect.forkChild(
+          electronMenu.showContextMenu({
+            window: silentDestroy.window,
+            items: [{ id: "rename", label: "Rename" }],
+            position: Option.none(),
+            source: Option.none(),
+            menuId: "menu-silent",
+          }),
+        );
+        yield* Effect.yieldNow;
+        assert.equal(menu.popups.length, 1);
+
+        silentDestroy.markDestroyed();
+        yield* electronMenu.updateContextMenu({
+          window: silentDestroy.window,
+          items: [{ id: "rename", label: "Rename Updated" }],
+          menuId: "menu-silent",
+        });
+
+        assert.equal(menu.popups.length, 1);
+        assert.deepEqual(yield* Fiber.join(fiber), Option.none());
+        assert.equal(silentDestroy.windowEmitter.listenerCount("closed"), 0);
+        assert.equal(silentDestroy.webContentsEmitter.listenerCount("destroyed"), 0);
+
+        // Interrupting showContextMenu closes popup, removes listeners, and cleans up active entry.
+        const interruptWindow = createFakeBrowserWindow(303);
+        const interruptFiber = yield* Effect.forkChild(
+          electronMenu.showContextMenu({
+            window: interruptWindow.window,
+            items: [{ id: "rename", label: "Rename" }],
+            position: Option.none(),
+            source: Option.none(),
+            menuId: "menu-interrupt",
+          }),
+        );
+        yield* Effect.yieldNow;
+        assert.equal(menu.popups.length, 2);
+        yield* Fiber.interrupt(interruptFiber);
+        assert.deepEqual(menu.popups[1]!.closedWindows, [interruptWindow.window]);
+        assert.equal(interruptWindow.windowEmitter.listenerCount("closed"), 0);
+        assert.equal(interruptWindow.webContentsEmitter.listenerCount("destroyed"), 0);
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
   );
 });

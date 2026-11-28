@@ -296,6 +296,8 @@ import {
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
 
+let nextSidebarThreadMenuId = 0;
+
 function sameSidebarProviderEntries(
   left: ReadonlyMap<string, SidebarProviderEntry>,
   right: ReadonlyMap<string, SidebarProviderEntry>,
@@ -2754,6 +2756,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           },
           snoozePresets,
         } as const;
+        const menuId = `sidebar-thread-menu:${++nextSidebarThreadMenuId}`;
         let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
           revalidate: true,
         });
@@ -2769,10 +2772,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           if (nextJson === lastTransferStateJson) return;
           lastTransferStateJson = nextJson;
           sessionTransferContext = nextContext;
-          void api.contextMenu.update(buildMenuItems());
+          void api.contextMenu.update(buildMenuItems(), menuId);
         });
         const clicked = await settlePromise(() =>
-          api.contextMenu.show(buildMenuItems(), position, source),
+          api.contextMenu.show(buildMenuItems(), position, source, menuId),
         ).finally(unsubscribeTransferMenu);
         if (clicked._tag === "Failure" || clicked.value === null) return;
         if (

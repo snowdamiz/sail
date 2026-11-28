@@ -1,6 +1,7 @@
 import {
   type ConfirmDialogOptions,
   type ContextMenuItem,
+  type ContextMenuSource,
   type DesktopBridge,
 } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -10,10 +11,12 @@ const showContextMenuFallbackMock =
     <T extends string>(
       items: readonly ContextMenuItem<T>[],
       position?: { x: number; y: number },
+      source?: ContextMenuSource,
+      menuId?: string,
     ) => Promise<T | null>
   >();
 const updateContextMenuFallbackMock =
-  vi.fn<<T extends string>(items: readonly ContextMenuItem<T>[]) => boolean>();
+  vi.fn<<T extends string>(items: readonly ContextMenuItem<T>[], menuId?: string) => boolean>();
 const dismissContextMenuMock = vi.fn<() => void>();
 
 const requestConfirmDialogMock =
@@ -79,31 +82,55 @@ describe("LocalApi", () => {
     await expect(createLocalApi().dialogs.confirm("Delete this thread?")).resolves.toBe(false);
   });
 
-  it("forwards contextMenu.update to desktopBridge.updateContextMenu when desktopBridge is present", async () => {
+  it("forwards contextMenu.show and contextMenu.update (with menuId) to desktopBridge when present", async () => {
+    const showContextMenu = vi.fn(async () => "move-to-boat:skiff");
     const updateContextMenu = vi.fn(async () => undefined);
     testWindow().desktopBridge = {
+      showContextMenu,
       updateContextMenu,
     } as unknown as DesktopBridge;
     const { createLocalApi } = await import("./localApi");
+    const api = createLocalApi();
     const items: readonly ContextMenuItem[] = [
       { id: "move-to-boat:skiff", label: "skiff", icon: "ship" },
     ];
 
-    await createLocalApi().contextMenu.update(items);
+    await expect(
+      api.contextMenu.show(items, { x: 12, y: 34 }, "mouse", "menu-token-1"),
+    ).resolves.toBe("move-to-boat:skiff");
+    await api.contextMenu.update(items, "menu-token-1");
 
-    expect(updateContextMenu).toHaveBeenCalledExactlyOnceWith(items);
+    expect(showContextMenu).toHaveBeenCalledExactlyOnceWith(
+      items,
+      { x: 12, y: 34 },
+      "mouse",
+      "menu-token-1",
+    );
+    expect(updateContextMenu).toHaveBeenCalledExactlyOnceWith(items, "menu-token-1");
+    expect(showContextMenuFallbackMock).not.toHaveBeenCalled();
     expect(updateContextMenuFallbackMock).not.toHaveBeenCalled();
   });
 
-  it("forwards contextMenu.update to updateContextMenuFallback when desktopBridge is absent", async () => {
+  it("forwards contextMenu.show and contextMenu.update (with menuId) to web fallback when desktopBridge is absent", async () => {
+    showContextMenuFallbackMock.mockResolvedValue("move-to-boat:skiff");
     updateContextMenuFallbackMock.mockReturnValue(true);
     const { createLocalApi } = await import("./localApi");
+    const api = createLocalApi();
     const items: readonly ContextMenuItem[] = [
       { id: "move-to-boat:skiff", label: "skiff", icon: "ship" },
     ];
 
-    await createLocalApi().contextMenu.update(items);
+    await expect(
+      api.contextMenu.show(items, { x: 12, y: 34 }, "keyboard", "menu-token-2"),
+    ).resolves.toBe("move-to-boat:skiff");
+    await api.contextMenu.update(items, "menu-token-2");
 
-    expect(updateContextMenuFallbackMock).toHaveBeenCalledExactlyOnceWith(items);
+    expect(showContextMenuFallbackMock).toHaveBeenCalledExactlyOnceWith(
+      items,
+      { x: 12, y: 34 },
+      "keyboard",
+      "menu-token-2",
+    );
+    expect(updateContextMenuFallbackMock).toHaveBeenCalledExactlyOnceWith(items, "menu-token-2");
   });
 });

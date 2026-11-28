@@ -108,12 +108,12 @@ export function sessionTransferPhaseLabel(
   }
 }
 
-function transferRenderKey(transfer: SessionTransferRecord): string {
-  return `${transfer.phase}:${transfer.phaseDetail ?? ""}:${transfer.errorMessage ?? ""}:${transfer.destinationEnvironmentId ?? ""}:${transfer.destinationThreadId ?? ""}`;
+function transferRenderKey(transfer: SessionTransferRecord, attempt: number): string {
+  return `${attempt}:${transfer.phase}:${transfer.phaseDetail ?? ""}:${transfer.errorMessage ?? ""}:${transfer.destinationEnvironmentId ?? ""}:${transfer.destinationThreadId ?? ""}`;
 }
 
-function transferTerminalKey(transfer: SessionTransferRecord): string {
-  return `${transfer.phase}:${transfer.completedAt ?? transfer.updatedAt}`;
+function transferTerminalKey(transfer: SessionTransferRecord, attempt: number): string {
+  return `${transfer.phase}:${attempt}:${transfer.completedAt ?? transfer.updatedAt}`;
 }
 
 function waitForEnvironmentCatalogEntry(
@@ -329,7 +329,7 @@ export function useOpenTransferredThread() {
 export function SessionTransferToasts() {
   const router = useRouter();
   const coordinatorId = useSessionTransferCoordinatorId();
-  const { transfers, originById, receivedSnapshot } = useSessionTransfers();
+  const { transfers, originById, attemptById, receivedSnapshot } = useSessionTransfers();
   const routeThreadRef = useThreadRouteRef();
   const openTransferredThread = useOpenTransferredThread();
 
@@ -345,9 +345,10 @@ export function SessionTransferToasts() {
     for (const transfer of transfers) {
       seen.add(transfer.transferId);
       const origin = originById.get(transfer.transferId) ?? "snapshot";
+      const attempt = attemptById.get(transfer.transferId) ?? 1;
       const tracked = toastsRef.current.get(transfer.transferId);
       const isTerminal = isTerminalSessionTransferPhase(transfer.phase);
-      const terminalKey = isTerminal ? transferTerminalKey(transfer) : null;
+      const terminalKey = isTerminal ? transferTerminalKey(transfer, attempt) : null;
 
       // Unseen terminal records from any snapshot (initial mount or later resubscription) are
       // historical state and must not emit toasts or auto-navigate.
@@ -365,7 +366,7 @@ export function SessionTransferToasts() {
         continue;
       }
 
-      const key = transferRenderKey(transfer);
+      const key = transferRenderKey(transfer, attempt);
       if (tracked && tracked.renderedKey === key) continue;
       const transitionedToTerminal =
         tracked !== undefined && !isTerminalSessionTransferPhase(tracked.phase) && isTerminal;
@@ -584,6 +585,7 @@ export function SessionTransferToasts() {
       }
     }
   }, [
+    attemptById,
     coordinatorId,
     openTransferredThread,
     originById,

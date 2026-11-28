@@ -1201,8 +1201,12 @@ export interface DesktopBridge {
     items: readonly ContextMenuItem<T>[],
     position?: { x: number; y: number },
     source?: ContextMenuSource,
+    menuId?: string,
   ) => Promise<T | null>;
-  updateContextMenu?: <T extends string>(items: readonly ContextMenuItem<T>[]) => Promise<void>;
+  updateContextMenu?: <T extends string>(
+    items: readonly ContextMenuItem<T>[],
+    menuId?: string,
+  ) => Promise<void>;
   receiveProviderAuthCallback: (authorizationUrl: string) => Promise<string>;
   cancelProviderAuthCallback: (authorizationUrl: string) => Promise<void>;
   startFileDrag: (input: { environmentId: EnvironmentId; path: string }) => Promise<boolean>;
@@ -1445,8 +1449,12 @@ export interface LocalApi {
       items: readonly ContextMenuItem<T>[],
       position?: { x: number; y: number },
       source?: ContextMenuSource,
+      menuId?: string,
     ) => Promise<T | null>;
-    update: <T extends string>(items: readonly ContextMenuItem<T>[]) => Promise<void>;
+    update: <T extends string>(
+      items: readonly ContextMenuItem<T>[],
+      menuId?: string,
+    ) => Promise<void>;
     close: () => Promise<void>;
   };
   persistence: {
