@@ -35,11 +35,26 @@ function boatCliStatusText(boatCli: BoatCliStatus, gt: ReturnType<typeof useGT>)
           return boatCli.update.message;
         case "updated":
           if (boatCli.autoUpdate === false) {
-            return gt("Updated to the latest release. Automatic updates are off.");
-          }
-          return boatCli.update.previousVersion && boatCli.version
-            ? gt("Updated from {previous} to {version}. Checks run hourly.", {
+            if (boatCli.update.previousVersion && boatCli.version) {
+              return gt("Updated from {previous} to {version}. Automatic updates are off.", {
                 previous: boatCli.update.previousVersion,
+                version: boatCli.version,
+              });
+            }
+            return boatCli.version
+              ? gt("Updated to {version}. Automatic updates are off.", {
+                  version: boatCli.version,
+                })
+              : gt("Updated to the latest release. Automatic updates are off.");
+          }
+          if (boatCli.update.previousVersion && boatCli.version) {
+            return gt("Updated from {previous} to {version}. Checks run hourly.", {
+              previous: boatCli.update.previousVersion,
+              version: boatCli.version,
+            });
+          }
+          return boatCli.version
+            ? gt("Updated to {version}. Checks run hourly.", {
                 version: boatCli.version,
               })
             : gt("Updated to the latest release. Checks run hourly.");

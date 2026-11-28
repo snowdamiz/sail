@@ -715,7 +715,10 @@ impl Daemon {
 
     async fn ensure_boat_available(&self) -> std::result::Result<(), CmdErr> {
         if self.boat.is_available() {
-            return Ok(());
+            self.boat.refresh_discovery().await;
+            if self.boat.is_available() {
+                return Ok(());
+            }
         }
         let _busy = self.busy();
         self.boat.ensure_available().await.map_err(err)
@@ -2081,5 +2084,44 @@ esac
         assert_eq!(res2.status(), StatusCode::BAD_REQUEST);
         server2.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_boat_setup_action_repairs_damaged_managed_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        let broken = cli.join("generations").join("bbbb").join("boat");
+        std::fs::create_dir_all(broken.parent().unwrap()).unwrap();
+        std::fs::write(&broken, "#!/nonexistent-interpreter\n").unwrap();
+        std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(cli.join("state.json"), json!({
+            "activeId": "bbbb", "previousId": null, "enrolled": true,
+            "lastCheckedAtMs": null, "consecutiveFailures": 0,
+        }).to_string()).unwrap();
+
+        let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "boat 1.2.3"; exit 0; fi
+case "$*" in
+  *"status"*) echo '{"account":{"signedIn":true,"identifier":"repaired@example.com","plan":"pro"}}' ;;
+  *"list"*) echo '{"sandboxes":[]}' ;;
+  *) echo '{}' ;;
+esac
+"#;
+        let base = spawn_cli_download_server(script).await;
+        let fake_t3 = dir.path().join("fake-t3");
+        let daemon = Daemon::new_with_boat_and_desktop(
+            TOKEN.to_owned(), dir.path().to_owned(), 0,
+            move |d, on_change| Boat::for_test(d, None, None, None, base, on_change),
+            move || Some(t3desktop::T3Desktop::at(fake_t3.clone())),
+        );
+        daemon.setup_action("installBoat", None).await.unwrap();
+        assert_eq!(daemon.state().setup, Setup::Ready);
+        assert_eq!(daemon.state().boat_cli.management, crate::boat::BoatCliManagement::Managed);
+        assert_eq!(daemon.state().boat_cli.version.as_deref(), Some("1.2.3"));
+        assert!(!broken.parent().unwrap().exists());
+        daemon.request_shutdown();
+        daemon.shutdown_app();
     }
 }

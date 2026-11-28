@@ -1,5 +1,8 @@
 #[cfg(test)]
 use super::store::DEFAULT_DOWNLOAD_BASE_URL;
+pub use super::store::{
+    BoatCliManagement, BoatCliStatus, BoatCliUpdateState, UpdateError, UpdateOutcome,
+};
 use super::{
     release::{
         SELF_UPDATE_TIMEOUT, SelfUpdateOutcome, compare_semver, parse_self_update, probe_version,
@@ -12,7 +15,6 @@ use super::{
     },
 };
 use anyhow::{Context, Result, anyhow, bail};
-use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
     path::{Path, PathBuf},
@@ -24,83 +26,16 @@ use tokio::sync::{Notify, watch};
 const SETTLE_DELAY: Duration = Duration::from_secs(5);
 const BACKOFF_STEPS_SECS: [u64; 3] = [5 * 60, 15 * 60, 60 * 60];
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum BoatCliManagement {
-    Missing,
-    InvalidOverride,
-    Override,
-    External,
-    Managed,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "status",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum BoatCliUpdateState {
-    #[default]
-    Idle,
-    Updating,
-    UpToDate,
-    Updated {
-        previous_version: Option<String>,
-    },
-    Failed {
-        message: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct BoatCliStatus {
-    pub version: Option<String>,
-    pub management: BoatCliManagement,
-    pub update: BoatCliUpdateState,
-    pub last_checked_at: Option<u64>,
-    #[serde(rename = "autoUpdate")]
-    pub auto_update: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(
-    tag = "outcome",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase"
-)]
-pub enum UpdateOutcome {
-    UpToDate {
-        version: Option<String>,
-    },
-    Updated {
-        version: Option<String>,
-        previous_version: Option<String>,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum UpdateError {
-    Refused(String),
-    Failed(String),
-}
-
-impl std::fmt::Display for UpdateError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Refused(msg) | Self::Failed(msg) => f.write_str(msg),
-        }
-    }
-}
-
-impl std::error::Error for UpdateError {}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UpdateTrigger {
     Install,
     Manual,
     Background,
+}
+
+enum ProbeTarget {
+    Managed(Arc<Generation>),
+    Path(PathBuf),
 }
 
 type InFlightResult = std::result::Result<UpdateOutcome, UpdateError>;
@@ -258,56 +193,194 @@ impl Manager {
     }
 
     pub(super) async fn probe_initial_version(&self) {
-        let (lease, already_known) = {
+        let target = {
             let st = self.state.lock().unwrap();
-            let known = st.selection.version().is_some();
-            (st.selection.lease().ok(), known)
-        };
-        if already_known {
-            return;
-        }
-        let Some(lease) = lease else { return };
-        let Ok(version) = probe_version(lease.path()).await else {
-            return;
-        };
-        let changed = {
-            let mut st = self.state.lock().unwrap();
-            match (&mut st.selection, &lease) {
-                (
-                    Selection::Override {
-                        path,
-                        version: slot,
-                    },
-                    ExecutableLease::Path(lp),
-                ) if path == lp && slot.is_none() => {
-                    *slot = Some(version);
-                    true
+            if st.selection.version().is_some() {
+                return;
+            }
+            match &st.selection {
+                Selection::Managed(generation) => Some(ProbeTarget::Managed(generation.clone())),
+                Selection::Override { path, .. } | Selection::External { path, .. } => {
+                    Some(ProbeTarget::Path(path.clone()))
                 }
-                (
-                    Selection::External {
-                        path,
-                        version: slot,
-                        ..
-                    },
-                    ExecutableLease::Path(lp),
-                ) if path == lp && slot.is_none() => {
-                    *slot = Some(version);
-                    true
-                }
-                (Selection::Managed(generation), ExecutableLease::Managed(lg))
-                    if Arc::ptr_eq(generation, lg) =>
-                {
-                    generation.set_version_if_empty(version)
-                }
-                _ => false,
+                Selection::InvalidOverride | Selection::Missing => None,
             }
         };
+        let Some(target) = target else { return };
+        match target {
+            ProbeTarget::Managed(generation) => {
+                if generation.validate().is_ok()
+                    && let Ok(version) = probe_version(&generation.bin).await
+                {
+                    let changed = {
+                        let st = self.state.lock().unwrap();
+                        matches!(
+                            &st.selection,
+                            Selection::Managed(current) if Arc::ptr_eq(current, &generation)
+                        ) && generation.set_version_if_empty(version)
+                    };
+                    if changed {
+                        self.notify_change();
+                    }
+                } else {
+                    self.recover_damaged_managed(generation).await;
+                }
+            }
+            ProbeTarget::Path(path) => {
+                let Ok(version) = probe_version(&path).await else {
+                    return;
+                };
+                let changed = {
+                    let mut st = self.state.lock().unwrap();
+                    match &mut st.selection {
+                        Selection::Override {
+                            path: current,
+                            version: slot,
+                        }
+                        | Selection::External {
+                            path: current,
+                            version: slot,
+                        } if current == &path && slot.is_none() => {
+                            *slot = Some(version);
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if changed {
+                    self.notify_change();
+                }
+            }
+        }
+    }
+
+    async fn resolve_and_probe_external(&self) -> Selection {
+        let discovery = if self.refresh_from_env {
+            DiscoveryConfig::from_env()
+        } else {
+            self.discovery.clone()
+        };
+        let mut next = resolve_external(&discovery);
+        if let Selection::External { path, version } | Selection::Override { path, version } =
+            &mut next
+        {
+            *version = probe_version(path).await.ok();
+        }
+        next
+    }
+
+    async fn recover_damaged_managed(&self, broken: Arc<Generation>) {
+        let prev = {
+            let st = self.state.lock().unwrap();
+            if st.in_flight.is_some() || st.shutting_down {
+                return;
+            }
+            match &st.selection {
+                Selection::Managed(current) if Arc::ptr_eq(current, &broken) => {
+                    st.previous_gen.clone()
+                }
+                _ => return,
+            }
+        };
+
+        if let Some(prev_gen) = &prev
+            && prev_gen.validate().is_ok()
+            && let Ok(prev_version) = probe_version(&prev_gen.bin).await
+        {
+            let changed = {
+                let mut st = self.state.lock().unwrap();
+                let still_same = st.in_flight.is_none()
+                    && !st.shutting_down
+                    && matches!(
+                        &st.selection,
+                        Selection::Managed(current) if Arc::ptr_eq(current, &broken)
+                    )
+                    && st
+                        .previous_gen
+                        .as_ref()
+                        .is_some_and(|p| Arc::ptr_eq(p, prev_gen));
+                if !still_same {
+                    return;
+                }
+                prev_gen.set_version(prev_version);
+                if !st.receipt_corrupt
+                    && let Some(cli_dir) = self.cli_dir.as_deref()
+                {
+                    let mut next_receipt = st.receipt.clone();
+                    next_receipt.active_id = Some(prev_gen.id.clone());
+                    next_receipt.previous_id = None;
+                    match persist_receipt(cli_dir, &next_receipt) {
+                        Ok(()) => st.receipt = next_receipt,
+                        Err(e) => tracing::warn!(
+                            "persisting Boat CLI receipt after rollback to previous generation: {e:#}"
+                        ),
+                    }
+                }
+                st.selection = Selection::Managed(prev_gen.clone());
+                st.previous_gen = None;
+                st.retired.push(broken);
+                true
+            };
+            if changed {
+                self.collect_retired();
+                self.notify_change();
+                self.wake_maintenance.notify_one();
+            }
+            return;
+        }
+
+        let next = self.resolve_and_probe_external().await;
+        let changed = {
+            let mut st = self.state.lock().unwrap();
+            if st.in_flight.is_some()
+                || st.shutting_down
+                || !matches!(&st.selection, Selection::Managed(current) if Arc::ptr_eq(current, &broken))
+            {
+                return;
+            }
+            let retire_prev = prev.as_ref().is_some_and(|p| {
+                st.previous_gen
+                    .as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(cur, p))
+            });
+            if !st.receipt_corrupt
+                && let Some(cli_dir) = self.cli_dir.as_deref()
+                && !matches!(next, Selection::Override { .. } | Selection::InvalidOverride)
+            {
+                let mut next_receipt = st.receipt.clone();
+                next_receipt.active_id = None;
+                if retire_prev || st.previous_gen.is_none() {
+                    next_receipt.previous_id = None;
+                }
+                match persist_receipt(cli_dir, &next_receipt) {
+                    Ok(()) => st.receipt = next_receipt,
+                    Err(e) => tracing::warn!(
+                        "persisting Boat CLI receipt after retiring damaged generation: {e:#}"
+                    ),
+                }
+            }
+            if retire_prev && let Some(bad_prev) = st.previous_gen.take() {
+                st.retired.push(bad_prev);
+            }
+            st.selection = next;
+            st.retired.push(broken);
+            true
+        };
         if changed {
+            drop(prev);
+            self.collect_retired();
             self.notify_change();
+            self.wake_maintenance.notify_one();
         }
     }
 
     pub(super) async fn ensure_available(&self) -> Result<()> {
+        if matches!(
+            self.state.lock().unwrap().selection,
+            Selection::Managed(_)
+        ) {
+            self.refresh_discovery().await;
+        }
         self.run_single_flight(UpdateTrigger::Install)
             .await
             .map(|_| ())
@@ -388,43 +461,67 @@ impl Manager {
                 _ => None,
             }
         };
-        if let Some(generation) = &managed
-            && generation.validate().is_ok()
-            && probe_version(&generation.bin).await.is_ok()
-        {
+        if let Some(generation) = managed {
+            if generation.validate().is_ok()
+                && let Ok(version) = probe_version(&generation.bin).await
+            {
+                let changed = {
+                    let st = self.state.lock().unwrap();
+                    matches!(
+                        &st.selection,
+                        Selection::Managed(current) if Arc::ptr_eq(current, &generation)
+                    ) && generation.set_version(version)
+                };
+                if changed {
+                    self.notify_change();
+                }
+                return;
+            }
+            self.recover_damaged_managed(generation).await;
             return;
         }
-        let discovery = if self.refresh_from_env {
-            DiscoveryConfig::from_env()
-        } else {
-            self.discovery.clone()
+
+        let next = self.resolve_and_probe_external().await;
+        let (selection_changed, version_changed) = {
+            let mut st = self.state.lock().unwrap();
+            if st.in_flight.is_some()
+                || st.shutting_down
+                || matches!(st.selection, Selection::Managed(_))
+            {
+                return;
+            }
+            let same_target = match (&st.selection, &next) {
+                (Selection::External { path: a, .. }, Selection::External { path: b, .. })
+                | (Selection::Override { path: a, .. }, Selection::Override { path: b, .. }) => {
+                    a == b
+                }
+                (Selection::Missing, Selection::Missing)
+                | (Selection::InvalidOverride, Selection::InvalidOverride) => true,
+                _ => false,
+            };
+            if !same_target {
+                st.selection = next;
+                (true, false)
+            } else {
+                let next_version = next.version();
+                let updated = match &mut st.selection {
+                    Selection::External { version: slot, .. }
+                    | Selection::Override { version: slot, .. }
+                        if *slot != next_version =>
+                    {
+                        *slot = next_version;
+                        true
+                    }
+                    _ => false,
+                };
+                (false, updated)
+            }
         };
-        let mut st = self.state.lock().unwrap();
-        if st.in_flight.is_some() || st.shutting_down {
-            return;
-        }
-        match (&st.selection, &managed) {
-            (Selection::Managed(current), Some(probed)) if Arc::ptr_eq(current, probed) => {}
-            (Selection::Managed(_), _) | (_, Some(_)) => return,
-            _ => {}
-        }
-        let next = resolve_external(&discovery);
-        // Keep damaged managed generations eligible for verified repair when no alternative exists.
-        if managed.is_some() && matches!(next, Selection::Missing) {
-            return;
-        }
-        let unchanged = match (&st.selection, &next) {
-            (Selection::External { path: a, .. }, Selection::External { path: b, .. })
-            | (Selection::Override { path: a, .. }, Selection::Override { path: b, .. }) => a == b,
-            (Selection::Missing, Selection::Missing)
-            | (Selection::InvalidOverride, Selection::InvalidOverride) => true,
-            _ => false,
-        };
-        if !unchanged {
-            st.selection = next;
-            drop(st);
+        if selection_changed {
             self.notify_change();
             self.wake_maintenance.notify_one();
+        } else if version_changed {
+            self.notify_change();
         }
     }
 
@@ -622,7 +719,7 @@ impl Manager {
                         .map(Some);
                 }
                 let new_gen = promote_generation(&staging, probed_version).await?;
-                self.commit_promoted_generation(cli_dir, new_gen, Some(previous_version))
+                self.commit_promoted_generation(cli_dir, new_gen, Some(previous_version), true)
                     .map(Some)
             }
         }
@@ -658,8 +755,10 @@ impl Manager {
                 return self.commit_up_to_date(cli_dir, previous_version);
             }
         }
+        let prior_managed_healthy =
+            matches!(prior_selection, Selection::Managed(_)) && previous_version.is_some();
         let new_gen = promote_generation(&staging, probed_version).await?;
-        self.commit_promoted_generation(cli_dir, new_gen, previous_version)
+        self.commit_promoted_generation(cli_dir, new_gen, previous_version, prior_managed_healthy)
     }
 
     fn commit_up_to_date(&self, cli_dir: &Path, version: Option<String>) -> Result<UpdateOutcome> {
@@ -700,14 +799,21 @@ impl Manager {
         cli_dir: &Path,
         new_gen: Arc<Generation>,
         previous_version: Option<String>,
+        prior_managed_healthy: bool,
     ) -> Result<UpdateOutcome> {
         let mut st = self.state.lock().unwrap();
         let old_managed = match &st.selection {
             Selection::Managed(generation) => Some(generation.clone()),
             _ => None,
         };
+        let keep_existing_previous = old_managed.is_some() && !prior_managed_healthy;
+        let next_previous_id = if keep_existing_previous {
+            st.previous_gen.as_ref().map(|g| g.id.clone())
+        } else {
+            old_managed.as_ref().map(|g| g.id.clone())
+        };
         let mut next_receipt = st.receipt.clone();
-        next_receipt.previous_id = old_managed.as_ref().map(|g| g.id.clone());
+        next_receipt.previous_id = next_previous_id;
         next_receipt.active_id = Some(new_gen.id.clone());
         next_receipt.enrolled = true;
         next_receipt.last_checked_at_ms = Some((self.clock)());
@@ -726,10 +832,16 @@ impl Manager {
         st.receipt = next_receipt;
         st.receipt_corrupt = false;
         st.failures = 0;
-        if let Some(older) = st.previous_gen.take() {
-            st.retired.push(older);
+        if keep_existing_previous {
+            if let Some(corrupted) = old_managed {
+                st.retired.push(corrupted);
+            }
+        } else {
+            if let Some(older) = st.previous_gen.take() {
+                st.retired.push(older);
+            }
+            st.previous_gen = old_managed;
         }
-        st.previous_gen = old_managed;
         st.selection = Selection::Managed(new_gen);
         if equivalent_external {
             Ok(UpdateOutcome::UpToDate { version })

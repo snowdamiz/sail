@@ -505,7 +505,7 @@ fi
         std::fs::remove_file(cli.join("state.json")).unwrap();
         std::fs::create_dir(cli.join("state.json")).unwrap();
         assert!(
-            mgr.commit_promoted_generation(&cli, generation, Some("1.0.0".into()))
+            mgr.commit_promoted_generation(&cli, generation, Some("1.0.0".into()), true)
                 .is_err()
         );
         assert!(!promoted.exists());
@@ -521,7 +521,7 @@ fi
         let staged = StagingDirGuard::create(&cli).unwrap();
         write_script(&staged.bin().unwrap(), &make_version_script("2.0.0", ""));
         let generation = promote_generation(&staged, "2.0.0".into()).await.unwrap();
-        mgr.commit_promoted_generation(&cli, generation, Some("1.0.0".into()))
+        mgr.commit_promoted_generation(&cli, generation, Some("1.0.0".into()), true)
             .unwrap();
         mgr.collect_retired();
         assert!(mgr.acquire_lease().unwrap().path().exists());
@@ -876,6 +876,90 @@ fi
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn damaged_active_falls_back_to_healthy_previous_on_startup_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        let prev = cli.join("generations").join("aaaa").join(EXE_NAME);
+        write_script(&prev, &make_version_script("1.0.0", ""));
+        let broken = seed(&cli, "bbbb", Some("aaaa"), "#!/nonexistent-interpreter\n");
+        let mgr = manager(dir.path(), String::new(), None);
+        mgr.probe_initial_version().await;
+        assert_eq!(mgr.status().management, BoatCliManagement::Managed);
+        assert_eq!(mgr.status().version.as_deref(), Some("1.0.0"));
+        assert_eq!(mgr.acquire_lease().unwrap().path(), prev);
+        assert!(mgr.state.lock().unwrap().previous_gen.is_none());
+        assert!(!broken.parent().unwrap().exists());
+        assert_eq!(receipt(&cli).active_id.as_deref(), Some("aaaa"));
+        assert_eq!(receipt(&cli).previous_id, None);
+    }
+
+    #[tokio::test]
+    async fn damaged_active_without_rollback_repairs_via_ensure_available_with_no_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        let broken = seed(&cli, "bbbb", None, "#!/nonexistent-interpreter\n");
+        let base = spawn_download_server(
+            make_version_script("1.2.0", "").into_bytes(), None, Arc::new(AtomicUsize::new(0)), Duration::ZERO,
+        ).await;
+        let mgr = Manager::new_inner(
+            Some(cli.clone()), discovery(base, None), Arc::new(|| 1000), Arc::new(|| {}), false, automatic_updates_enabled(Some("1")),
+        );
+        mgr.probe_initial_version().await;
+        assert!(!mgr.is_available());
+        assert_eq!(mgr.status().management, BoatCliManagement::Missing);
+        assert!(receipt(&cli).enrolled && receipt(&cli).active_id.is_none());
+        assert!(!broken.parent().unwrap().exists());
+        mgr.ensure_available().await.unwrap();
+        assert!(mgr.is_available());
+        assert_eq!(mgr.status().management, BoatCliManagement::Managed);
+        assert_eq!(mgr.status().version.as_deref(), Some("1.2.0"));
+        assert!(!mgr.status().auto_update);
+    }
+
+    #[tokio::test]
+    async fn repairing_corrupted_active_preserves_healthy_previous_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("cli");
+        let prev = cli.join("generations").join("aaaa").join(EXE_NAME);
+        write_script(&prev, &make_version_script("1.0.0", ""));
+        let active = seed(&cli, "bbbb", Some("aaaa"), &make_version_script("2.0.0", ""));
+        let base = spawn_download_server(
+            make_version_script("2.1.0", "").into_bytes(), None, Arc::new(AtomicUsize::new(0)), Duration::ZERO,
+        ).await;
+        let mgr = manager(dir.path(), base, None);
+        mgr.probe_initial_version().await;
+        write_script(&active, "#!/nonexistent-interpreter\n");
+        let out = mgr.update_now().await.unwrap();
+        assert_eq!(out, UpdateOutcome::Updated { version: Some("2.1.0".into()), previous_version: None });
+        assert_eq!(mgr.status().version.as_deref(), Some("2.1.0"));
+        assert_eq!(mgr.state.lock().unwrap().previous_gen.as_ref().map(|g| g.id.as_str()), Some("aaaa"));
+        assert_eq!(receipt(&cli).previous_id.as_deref(), Some("aaaa"));
+        assert!(prev.exists());
+        assert!(!active.parent().unwrap().exists());
+    }
+
+    #[tokio::test]
+    async fn refresh_discovery_reprobes_in_place_upgraded_external_and_override() {
+        let dir = tempfile::tempdir().unwrap();
+        for is_override in [false, true] {
+            let bin = dir.path().join(if is_override { "override-boat" } else { "ext-boat" });
+            write_script(&bin, &make_version_script("1.0.0", ""));
+            let changes = Arc::new(AtomicUsize::new(0));
+            let bump = changes.clone();
+            let mut cfg = discovery(String::new(), (!is_override).then(|| bin.clone()));
+            if is_override { cfg.override_bin = Some(bin.clone().into_os_string()); }
+            let mgr = Manager::new_for_test(dir.path(), cfg, Arc::new(|| 1000), Arc::new(move || { bump.fetch_add(1, AtomicOrdering::SeqCst); }));
+            mgr.probe_initial_version().await;
+            assert_eq!(mgr.status().version.as_deref(), Some("1.0.0"));
+            let before = changes.load(AtomicOrdering::SeqCst);
+            write_script(&bin, &make_version_script("1.1.0", ""));
+            mgr.refresh_discovery().await;
+            assert_eq!(mgr.status().version.as_deref(), Some("1.1.0"));
+            assert!(changes.load(AtomicOrdering::SeqCst) > before);
+        }
     }
 }
 

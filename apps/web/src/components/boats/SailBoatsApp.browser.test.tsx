@@ -1983,6 +1983,36 @@ it("shows disabled automatic Boat CLI updates without disabling manual updates",
   await userEvent.click(screen.getByRole("button", { name: "Boat settings" }));
   await expect.element(screen.getByText("Automatic updates are off.")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Update now" })).toBeEnabled();
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: "1.0.111",
+        management: "managed",
+        update: { status: "updated", previousVersion: "1.0.110" },
+        lastCheckedAt: 1000,
+        autoUpdate: false,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByText("Updated from 1.0.110 to 1.0.111. Automatic updates are off."))
+    .toBeVisible();
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: "1.0.111",
+        management: "managed",
+        update: { status: "updated", previousVersion: null },
+        lastCheckedAt: 1000,
+        autoUpdate: false,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByText("Updated to 1.0.111. Automatic updates are off."))
+    .toBeVisible();
 });
 
 it("diagnoses an invalid Boat CLI override during setup", async () => {

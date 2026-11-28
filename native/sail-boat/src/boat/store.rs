@@ -1,7 +1,4 @@
-use super::{
-    manager::BoatCliManagement,
-    release::{SPAWN_BUSY_RETRY_CAP, is_spawn_busy},
-};
+use super::release::{SPAWN_BUSY_RETRY_CAP, is_spawn_busy};
 use anyhow::{Context, Result, bail};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -15,6 +12,78 @@ use std::{
 
 pub(super) const EXE_NAME: &str = if cfg!(windows) { "boat.exe" } else { "boat" };
 pub(super) const DEFAULT_DOWNLOAD_BASE_URL: &str = "https://boat.dev";
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BoatCliManagement {
+    Missing,
+    InvalidOverride,
+    Override,
+    External,
+    Managed,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BoatCliUpdateState {
+    #[default]
+    Idle,
+    Updating,
+    UpToDate,
+    Updated {
+        previous_version: Option<String>,
+    },
+    Failed {
+        message: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoatCliStatus {
+    pub version: Option<String>,
+    pub management: BoatCliManagement,
+    pub update: BoatCliUpdateState,
+    pub last_checked_at: Option<u64>,
+    #[serde(rename = "autoUpdate")]
+    pub auto_update: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(
+    tag = "outcome",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum UpdateOutcome {
+    UpToDate {
+        version: Option<String>,
+    },
+    Updated {
+        version: Option<String>,
+        previous_version: Option<String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateError {
+    Refused(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for UpdateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(msg) | Self::Failed(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for UpdateError {}
 
 #[derive(Debug)]
 pub(super) struct Generation {
@@ -38,8 +107,15 @@ impl Generation {
             false
         }
     }
-    pub(super) fn set_version(&self, version: String) {
-        *self.version.lock().unwrap() = Some(version);
+
+    pub(super) fn set_version(&self, version: String) -> bool {
+        let mut slot = self.version.lock().unwrap();
+        if slot.as_deref() != Some(version.as_str()) {
+            *slot = Some(version);
+            true
+        } else {
+            false
+        }
     }
 }
 
