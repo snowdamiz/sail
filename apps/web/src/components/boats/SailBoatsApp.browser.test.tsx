@@ -1909,3 +1909,111 @@ it("disarms row primary delete confirmation when an ordinary control replaces it
     }),
   );
 });
+
+it("shows Boat CLI status in settings and triggers manual updates", async () => {
+  setup({
+    state: uiState({
+      boatCli: {
+        version: "1.0.110",
+        management: "managed",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+      },
+    }),
+  });
+  state.replies.update_boat_cli = {
+    data: { outcome: "updated", version: "1.0.111", previousVersion: "1.0.110" },
+  };
+  await using screen = await mount();
+
+  await userEvent.click(screen.getByRole("button", { name: "Boat settings" }));
+  await expect.element(screen.getByText("Boat CLI")).toBeVisible();
+  await expect.element(screen.getByText("1.0.110")).toBeVisible();
+  await expect.element(screen.getByText("Managed by Sail. Checks run hourly.")).toBeVisible();
+
+  await userEvent.click(screen.getByRole("button", { name: "Update now" }));
+  await vi.waitFor(() => expect(state.invoked).toContainEqual({ command: "update_boat_cli" }));
+  await expect.element(screen.getByText("Updated Boat CLI to 1.0.111.")).toBeVisible();
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: "1.0.111",
+        management: "managed",
+        update: { status: "updating" },
+        lastCheckedAt: 1000,
+      },
+    }),
+  );
+  const busyButton = screen.getByRole("button", { name: "Updating…" });
+  await expect.element(busyButton).toBeDisabled();
+  await expect.element(busyButton).toHaveAttribute("aria-busy", "true");
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: "1.0.111",
+        management: "managed",
+        update: {
+          status: "failed",
+          message: "Could not reach boat.dev to check for Boat CLI updates.",
+        },
+        lastCheckedAt: 1000,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByText("Could not reach boat.dev to check for Boat CLI updates."))
+    .toBeVisible();
+});
+
+it("gates Boat CLI update button by maintain scope, hides it for non-updatable modes, and tolerates missing boatCli", async () => {
+  setup({
+    state: uiState({
+      boatCli: {
+        version: "1.0.110",
+        management: "external",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+      },
+    }),
+    allowed: ALL_COMMANDS.filter((command) => command !== "update_boat_cli"),
+  });
+  await using screen = await mount();
+
+  await userEvent.click(screen.getByRole("button", { name: "Boat settings" }));
+  await expect.element(screen.getByRole("button", { name: "Update now" })).toBeDisabled();
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: "1.0.110",
+        management: "override",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByText("Managed via SAIL_BOAT_BIN. Automatic updates are off."))
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Update now" })).not.toBeInTheDocument();
+
+  await publish(
+    uiState({
+      boatCli: {
+        version: null,
+        management: "invalidOverride",
+        update: { status: "idle" },
+        lastCheckedAt: null,
+      },
+    }),
+  );
+  await expect
+    .element(screen.getByText("SAIL_BOAT_BIN does not point to an executable Boat CLI."))
+    .toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Update now" })).not.toBeInTheDocument();
+
+  await publish(uiState({}));
+  await expect.element(screen.getByText("Boat CLI")).not.toBeInTheDocument();
+});

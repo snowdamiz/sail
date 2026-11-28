@@ -163,6 +163,7 @@ const HOME = standInHome("boat", "FAKE_BOAT_HOME");
 const HOME_ID = homeId(HOME);
 const at = (...parts: ReadonlyArray<string>) => NodePath.join(HOME, ...parts);
 const ACCOUNT_FILE = at("account.json");
+const VERSION_FILE = at("version.json");
 const SIGN_INS = at("sign-ins");
 const now = () => new Date().toISOString();
 const container = (id: string) => `sail-boat-${id}`;
@@ -290,6 +291,12 @@ function deadline(ttlSeconds: number | null): string | null {
 
 function account(): AccountRecord | undefined {
   return readJson<AccountRecord>(ACCOUNT_FILE);
+}
+
+function currentVersion(): string {
+  const stored = readJson<{ readonly version?: string }>(VERSION_FILE)?.version?.trim();
+  if (stored) return stored;
+  return process.env.FAKE_BOAT_VERSION?.trim() || "1.0.0-fake";
 }
 
 function plan(): Plan {
@@ -1511,11 +1518,40 @@ const TABLE: ReadonlyArray<Command> = [
       return 0;
     },
   },
+  {
+    path: ["self-update"],
+    mutating: true,
+    prints: "json",
+    signedIn: false,
+    run: async () => {
+      if (process.env.FAKE_BOAT_UPDATE_UNSUPPORTED === "1") {
+        throw new UsageError("unknown_command", "unrecognized subcommand 'self-update'");
+      }
+      const err = process.env.FAKE_BOAT_UPDATE_ERROR?.trim();
+      if (err) {
+        throw new BoatError("update_failed", err);
+      }
+      const target = process.env.FAKE_BOAT_UPDATE_TO?.trim();
+      if (target && target !== currentVersion()) {
+        writeJsonAtomic(VERSION_FILE, { version: target });
+        print({ event: "updated", version: target });
+        return 0;
+      }
+      print({ event: "up_to_date" });
+      return 0;
+    },
+  },
 ];
 
 async function main(argv: ReadonlyArray<string>): Promise<{ code: number; mutating: boolean }> {
   let mutating = false;
   try {
+    const dash = argv.indexOf("--");
+    const head = (dash === -1 ? argv : argv.slice(0, dash)).filter((token) => token !== "--json");
+    if (head.length === 1 && (head[0] === "--version" || head[0] === "-V")) {
+      console.log(`boat ${currentVersion()}`);
+      return { code: 0, mutating: false };
+    }
     const invocation = parse(TABLE, argv, ["--json"]);
     const command = invocation.command;
     mutating = command.mutating;

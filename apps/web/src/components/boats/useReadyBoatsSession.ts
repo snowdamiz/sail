@@ -387,6 +387,31 @@ export function useReadyBoatsSession({
       },
     );
 
+  const updateBoatCli = () =>
+    call("update_boat_cli", undefined).then(
+      ({ data }) => {
+        if (!mountedRef.current) return;
+        if (data?.outcome === "updated") {
+          notify(
+            data.version
+              ? gt("Updated Boat CLI to {version}.", { version: data.version })
+              : gt("Updated Boat CLI."),
+            "info",
+          );
+        } else {
+          notify(
+            data?.version
+              ? gt("Boat CLI is up to date ({version}).", { version: data.version })
+              : gt("Boat CLI is up to date."),
+            "info",
+          );
+        }
+      },
+      (error) => {
+        if (mountedRef.current) notify(errorText(error));
+      },
+    );
+
   return {
     view,
     back,
@@ -400,5 +425,6 @@ export function useReadyBoatsSession({
     saveSettings,
     addMcp,
     signOut,
+    updateBoatCli,
   };
 }

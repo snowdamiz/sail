@@ -486,6 +486,58 @@ describe("fake boat records and output", () => {
     );
   });
 
+  it("reports --version/-V without --json and supports offline self-update modes", async () => {
+    const home = await NodeFSP.mkdtemp(NodePath.join(state, "version-home-"));
+    const baseEnv = { ...strippedEnv(), FAKE_BOAT_HOME: home, PATH: BOAT_PATH };
+
+    const defaultVer = await run("boat", ["--version"], baseEnv);
+    expect(defaultVer.status).toBe(0);
+    expect(defaultVer.stdout.trim()).toBe("boat 1.0.0-fake");
+
+    const customVer = await run("boat", ["-V"], { ...baseEnv, FAKE_BOAT_VERSION: "1.0.110" });
+    expect(customVer.status).toBe(0);
+    expect(customVer.stdout.trim()).toBe("boat 1.0.110");
+
+    const upToDate = await run("boat", ["--json", "self-update"], baseEnv);
+    expect(upToDate.status).toBe(0);
+    expect(lastJson(upToDate.stdout)).toEqual({ event: "up_to_date" });
+
+    const unsupported = await run("boat", ["--json", "self-update"], {
+      ...baseEnv,
+      FAKE_BOAT_UPDATE_UNSUPPORTED: "1",
+    });
+    expect(unsupported.status).toBe(1);
+    expect(lastJson<Failure>(unsupported.stderr).code).toBe("unknown_command");
+
+    const failed = await run("boat", ["--json", "self-update"], {
+      ...baseEnv,
+      FAKE_BOAT_UPDATE_ERROR: "download offline",
+    });
+    expect(failed.status).toBe(1);
+    expect(lastJson<Failure>(failed.stderr)).toEqual({
+      code: "update_failed",
+      error: "download offline",
+    });
+
+    const updated = await run("boat", ["--json", "self-update"], {
+      ...baseEnv,
+      FAKE_BOAT_UPDATE_TO: "1.0.111",
+    });
+    expect(updated.status).toBe(0);
+    expect(lastJson(updated.stdout)).toEqual({ event: "updated", version: "1.0.111" });
+
+    const afterVer = await run("boat", ["--version"], baseEnv);
+    expect(afterVer.status).toBe(0);
+    expect(afterVer.stdout.trim()).toBe("boat 1.0.111");
+
+    const second = await run("boat", ["--json", "self-update"], {
+      ...baseEnv,
+      FAKE_BOAT_UPDATE_TO: "1.0.111",
+    });
+    expect(second.status).toBe(0);
+    expect(lastJson(second.stdout)).toEqual({ event: "up_to_date" });
+  });
+
   it("lists saved snapshots while one still saves, and fails a command that needs that save", async () => {
     const home = await NodeFSP.mkdtemp(NodePath.join(state, "saving-"));
     const id = "bx-000000000001";

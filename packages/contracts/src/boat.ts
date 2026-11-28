@@ -39,6 +39,7 @@ export const BoatCommand = Schema.Literals([
   "update_settings",
   "setup_action",
   "add_mcp",
+  "update_boat_cli",
 ]);
 export type BoatCommand = typeof BoatCommand.Type;
 
@@ -68,6 +69,7 @@ export const BOAT_COMMAND_SCOPES = {
   update_settings: AuthOrchestrationOperateScope,
   setup_action: AuthEnvironmentMaintainScope,
   add_mcp: AuthEnvironmentMaintainScope,
+  update_boat_cli: AuthEnvironmentMaintainScope,
 } as const satisfies Record<BoatCommand, AuthEnvironmentScope>;
 
 /** `args` is the command's own argument object; the daemon parses it and refuses a bad one. */
