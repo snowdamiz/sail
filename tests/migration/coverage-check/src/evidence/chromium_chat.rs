@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
+mod navigation_commands;
 mod read_only;
 mod reading_position;
 mod replay_resume;
@@ -31,6 +32,7 @@ pub(super) fn verify(
         "stop-turn" | "session-revoked" => "stopRelinkStates",
         "read-only-chat" => "readOnlyStates",
         "chat-scroll-position" => "readingPositionStates",
+        "direct-thread-url" | "thread-palette" | "thread-shortcuts" => "navigationStates",
         "chat-turn" if name == "streaming" => "replayResumeStates",
         "replay-resume" => "replayResumeStates",
         "chat-turn" | "send-once" => "sendOnceStates",
@@ -41,12 +43,15 @@ pub(super) fn verify(
     let entrypoint = match case {
         "version-rejection" => "settings",
         "session-revoked" => "permitted-remote-route",
+        "direct-thread-url" => "direct-url",
+        "thread-palette" => "command-palette",
+        "thread-shortcuts" => "keybinding",
         _ => "chat",
     };
-    let (width, height) = if case == "chat-scroll-position" {
-        (1440, 1000)
-    } else {
-        (640, 600)
+    let (width, height) = match case {
+        "chat-scroll-position" => (1440, 1000),
+        "direct-thread-url" | "thread-palette" | "thread-shortcuts" => (960, 720),
+        _ => (640, 600),
     };
     ensure!(
         state["browser"] == "Google Chrome for Testing 158.0.8127.88"
@@ -88,6 +93,9 @@ pub(super) fn verify(
         "read-only-chat" => read_only::verify(&state, records, name, capture)?,
         "chat-scroll-position" => {
             reading_position::verify(evidence, run, &state, records, name, capture)?;
+        }
+        "direct-thread-url" | "thread-palette" | "thread-shortcuts" => {
+            navigation_commands::verify(&state, record, case, name, capture)?;
         }
         "chat-turn" if name == "streaming" => {
             replay_resume::verify(&state, records, case, name, capture)?

@@ -395,6 +395,12 @@ def capture():
         with preview_session() as call:
             capture_entrypoints(ROOT, source, call, prepare)
         return
+    if (ROOT / "navigation-commands").is_file():
+        from navigation_commands import capture_navigation_commands
+
+        with preview_session() as call:
+            capture_navigation_commands(ROOT, source, call, prepare)
+        return
     if (ROOT / "display").is_file():
         from display import capture_display
 

@@ -12,6 +12,7 @@ case "${2:-}" in
   --approval) touch "$root/approval" ;;
   --version-rejection) touch "$root/version-rejection" ;;
   --entrypoints) touch "$root/entrypoints" ;;
+  --navigation-commands) touch "$root/navigation-commands" ;;
   --display) touch "$root/display" ;;
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
@@ -68,7 +69,7 @@ root = Path(sys.argv[1])
 with sqlite3.connect("file:/seed.sqlite?immutable=1", uri=True) as source:
     with sqlite3.connect(root / "state/userdata/statev2.sqlite") as target:
         source.backup(target)
-    if any((root / case).is_file() for case in ("approval", "read-only", "reading-position")):
+    if any((root / case).is_file() for case in ("approval", "read-only", "reading-position", "navigation-commands")):
         workspace, = source.execute(
             "SELECT workspace_root FROM projection_projects WHERE title='Compatibility demo'"
         ).fetchone()
@@ -124,7 +125,7 @@ export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
 case "${2:-}" in
-  --version-rejection|--display|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position)
+  --version-rejection|--display|--stop-relink|--read-only|--send-once|--replay-resume|--reading-position|--navigation-commands)
     export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture" ;;
 esac
 cli="$root/runtime/t3"
@@ -169,6 +170,10 @@ elif [ -f "$root/version-rejection" ]; then
   done
 elif [ -f "$root/entrypoints" ]; then
   for state in chat-link palette-link; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/navigation-commands" ]; then
+  for state in known-thread unknown-thread linked-thread searched selected created new-thread switch-thread panel-toggle; do
     test -s "$root/$state/capture.png"
   done
 elif [ -f "$root/display" ]; then

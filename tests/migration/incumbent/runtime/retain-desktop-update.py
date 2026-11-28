@@ -204,7 +204,48 @@ def retain(raw, output, arch, packages, installed, bad_manifest, seed, seed_sha)
     write_capture(raw, output, screenshots, state, process)
 
 
-def retain_mac_zip(raw, output, args, packages, installed, bad_manifest, seed, seed_sha):
+def verify_mac_download(log):
+    events = re.findall(
+        r"(?m)^\[[^\n]+?\] (?:INFO|ERROR) \(#\d+\): "
+        r"(downloading update|update downloaded|before-quit received)$"
+        r"|^  cause: Error: (The update archive failed checksum verification\.)$",
+        log,
+    )
+    assert [event or cause for event, cause in events] == [
+        "downloading update",
+        "The update archive failed checksum verification.",
+        "downloading update",
+        "update downloaded",
+        "before-quit received",
+    ], "expected checksum rejection during the first download and completion on retry"
+
+
+def verify_mac_launch(raw, receipt, thread):
+    witness = json.loads((raw / "launch-witness.json").read_text())
+    internal = json.loads((raw / "internal.json").read_text())
+    runtime = witness["runtime"]
+    before, after = runtime["before"], runtime["afterRelaunch"]
+    assert runtime["afterChecksumRejection"] == before and runtime["afterReopen"] == after
+    assert [before["version"], after["version"]] == [BEFORE, AFTER]
+    assert before["environment"] == after["environment"] == internal["environment"]
+    assert before["port"] == after["port"] and 0 < before["port"] < 65536
+    pids = [stage[key] for stage in (before, after) for key in ("desktopPid", "backendPid")]
+    assert all(type(pid) is int and pid > 0 for pid in pids) and len(set(pids)) == len(pids)
+    assert after["desktopPid"] == internal["restartedPid"]
+    assert internal["thread"] == thread
+    assert witness["activation"] == {
+        "method": "Launch Services", "exitCode": 0, "thread": thread,
+        "capturedPid": after["desktopPid"],
+        "screenshotSha256": receipt["screenshots"]["reopened"]["sha256"],
+    }
+    assert receipt["launch"]["reopenedThroughLaunchServices"] is True
+    owners = {"before": before["ownerSha256"], "after": after["ownerSha256"]}
+    assert owners == receipt["owners"] and owners["before"] != owners["after"]
+    assert all(re.fullmatch(r"[0-9a-f]{64}", owner) for owner in owners.values())
+    return owners
+
+
+def retain_mac_zip(raw, output, args, packages, installed, bad_manifest, seed, seed_sha, seen_owners):
     receipt = json.loads((raw / "receipt.json").read_text())
     assert receipt["osVersion"] == "27.0.1"
     assert receipt["changedChecksumManifestSha256"] == bad_manifest
@@ -241,14 +282,15 @@ def retain_mac_zip(raw, output, args, packages, installed, bad_manifest, seed, s
         assert request["bytes"] == (manifest_size if request["asset"] == "latest-mac.yml" else target["size"])
         requests.append(["/" + request["asset"], 200, request["badManifest"]])
     assert "failed checksum verification" in receipt["steps"]["checksumRejected"]["message"]
-    assert "The update archive failed checksum verification." in (raw / "desktop.private.log").read_text()
+    verify_mac_download((raw / "desktop.private.log").read_text())
     screenshots = {}
     for phase in ("available", "checksumRejected", "reopened"):
         frame = receipt["screenshots"][phase]
         assert [frame["width"], frame["height"], frame["pixelWidth"], frame["pixelHeight"]] == [1100, 780, 2200, 1560]
         screenshots[frame["name"]] = frame["sha256"]
-    owners = receipt["owners"]
-    assert owners["before"] != owners["after"] and all(re.fullmatch(r"[0-9a-f]{64}", owner) for owner in owners.values())
+    owners = verify_mac_launch(raw, receipt, args.thread)
+    assert seen_owners.isdisjoint(owners.values()), "both captures must have distinct predecessor and successor owners"
+    seen_owners.update(owners.values())
     state = {
         "schemaVersion": 1, "runtimeSha256": owners["before"],
         "seedDatabaseSha256": seed_sha, "fingerprints": fingerprints,
@@ -257,7 +299,7 @@ def retain_mac_zip(raw, output, args, packages, installed, bad_manifest, seed, s
         "schemaVersion": 1, "arch": args.arch, "distribution": "macOS " + receipt["osVersion"],
         "artifacts": packages, "execution": "macOS archive updater", "owners": owners,
         "packageInstall": receipt["packageInstall"], "installedBundleDirectoryMode": mode,
-        "checksumRejection": "archive-checksum", "reopenedThroughLaunchServices": True,
+        "checksumRejection": "archive-checksum", "reopenedThroughLaunchServices": launch["reopenedThroughLaunchServices"],
         "badManifestSha256": bad_manifest,
         "feed": {"mode": "packaged test-feed override to a loopback mirror", "requests": requests},
         "before": {"version": launch["initialVersion"], "migration": launch["sqliteMigration"]},
@@ -299,9 +341,10 @@ def main():
         seed = recorded_state(copied, args.thread)
     assert len(seed["messages"]) == 3 and len(seed["runs"]) == 1
     args.output.mkdir()
+    seen_owners = set()
     for label, raw in (("a", args.first), ("b", args.repeat)):
         if args.mac_zip:
-            retain_mac_zip(raw, args.output / label, args, packages, installed, bad_manifest, seed, seed_sha)
+            retain_mac_zip(raw, args.output / label, args, packages, installed, bad_manifest, seed, seed_sha, seen_owners)
         else:
             retain(raw, args.output / label, args.arch, packages, installed, bad_manifest, seed, seed_sha)
 

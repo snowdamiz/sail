@@ -679,6 +679,40 @@ fn rejects_a_rehashed_chromium_navigation_trace_with_the_wrong_environment() {
 }
 
 #[test]
+fn verifies_the_published_linux_chromium_navigation_commands() {
+    for (case, state) in [
+        ("direct-thread-url", "known-thread"),
+        ("direct-thread-url", "linked-thread"),
+        ("direct-thread-url", "unknown-thread"),
+        ("thread-palette", "searched"),
+        ("thread-palette", "selected"),
+        ("thread-palette", "created"),
+        ("thread-shortcuts", "new-thread"),
+        ("thread-shortcuts", "switch-thread"),
+        ("thread-shortcuts", "panel-toggle"),
+    ] {
+        let fixture = Fixture::visual(case, state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{case}/{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_rehashed_navigation_trace_that_leaves_the_panel_open() {
+    let mut fixture = Fixture::visual("thread-shortcuts", "panel-toggle", "served-chromium-linux");
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][0]["observed"]["closedOnRepeat"] = json!(false);
+    });
+    fixture.rejects("navigation trace disagrees with the observed action or browser state");
+}
+
+#[test]
 fn verifies_the_published_linux_chromium_chat_states() {
     for state in ["empty", "initial-loading", "error"] {
         let fixture = Fixture::visual("chat-view-states", state, "served-chromium-linux");

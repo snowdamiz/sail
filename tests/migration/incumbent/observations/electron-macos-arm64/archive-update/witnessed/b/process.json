@@ -20,8 +20,8 @@
   },
   "execution": "macOS archive updater",
   "owners": {
-    "before": "bcef0621c453c73a9f07aa3165634a000bb38a1334a53a826a66eec3afb5aaa8",
-    "after": "181592ad330955be78ac0d35c35023730a07329c638b4e1939b06a51e3d7e580"
+    "before": "4b948e7e125483ff49b563313a1e1cb5ef536e985934307f5d521aad813e233a",
+    "after": "66f4d6490924ff41554dde12ba3c8b3f64a8b96c33ce5665acc9ac224317b491"
   },
   "packageInstall": {
     "before": {

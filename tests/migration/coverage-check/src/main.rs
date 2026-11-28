@@ -184,7 +184,10 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
             | "read-only-chat"
             | "send-once"
             | "replay-resume"
-            | "chat-scroll-position" => Some("interaction"),
+            | "chat-scroll-position"
+            | "direct-thread-url"
+            | "thread-palette"
+            | "thread-shortcuts" => Some("interaction"),
             _ => None,
         };
         if let Some(profile) = required_profile {

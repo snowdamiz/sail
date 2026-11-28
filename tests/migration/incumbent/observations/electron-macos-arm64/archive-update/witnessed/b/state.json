@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "runtimeSha256": "bcef0621c453c73a9f07aa3165634a000bb38a1334a53a826a66eec3afb5aaa8",
+  "runtimeSha256": "4b948e7e125483ff49b563313a1e1cb5ef536e985934307f5d521aad813e233a",
   "seedDatabaseSha256": "84b10b976c546179059ed6200c7e6e5ef2c883ee9cbf6795c0c85c2995f1adbd",
   "fingerprints": {
     "before": {
@@ -17,8 +17,8 @@
     }
   },
   "screenshots": {
-    "available": "f3e946af98379bfab469246dab641de10017548c102332d83a47bfccde2ae5db",
+    "available": "379f8acff58486449b506f908f28205d728d9470d84c2202d56e9c397c43028b",
     "failed-recovery": "3d5a0af8f3ab0861cd3f07e2fdfc168de2e6a5dd45b77db76499ae6314f697d0",
-    "installed": "a6a02c2bf90b76e5745f23102838a13a50c7f2a5f8aa9567a5d4c896cb8c4b70"
+    "installed": "6c15e64213f4372dcbd5374a8a897c5fef5be29f11460f3854a6258079d3ff9b"
   }
 }

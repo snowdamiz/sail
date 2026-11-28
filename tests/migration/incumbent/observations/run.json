@@ -727,7 +727,58 @@
   },
   "arm64MacZipUpdaterWitnesses": {
     "path": "electron-macos-arm64/archive-update/witnessed",
-    "scope": "Two isolated macOS 27.0.1 arm64 installations upgraded the published v0.1.17 ZIP to v0.1.18 from a loopback mirror. Each offer screenshot showed the enabled Download control. A bad checksum retained all 327 incumbent bundle entries and the saved Replay payloads. The published retry replaced the app, matched all 327 successor entries, relaunched on the original port and reopened the thread through Launch Services.",
+    "scope": "Two isolated macOS 27.0.1 arm64 installations upgraded the published v0.1.17 ZIP to v0.1.18 from a loopback mirror. The first download failed checksum verification and preserved all 327 incumbent bundle entries and the saved Replay payloads. The published retry replaced the app and matched all 327 successor entries. Separate runtime readings confirmed the original port and environment and the successor owner and PID before and after Launch Services reopened the saved thread.",
     "states": ["available", "failed-recovery", "installed"]
+  },
+  "linuxChromiumNavigationCommands": {
+    "directory": "served-chromium-linux/navigation-commands",
+    "comparisons": {
+      "known-thread": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "linked-thread": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "unknown-thread": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "searched": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "selected": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "created": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "new-thread": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "switch-thread": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "panel-toggle": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated v0.1.17 Linux Chromium sessions matched on nine direct URL, palette, and keyboard states. An unknown thread URL opened an empty draft in the paired environment. The saved thread remained accessible. Creating drafts, switching threads, and toggling the panel preserved both seeded threads. The capture covers Debian arm64 at 960 \u00d7 720 CSS pixels with 2\u00d7 scale. Candidate comparisons and timings remain open."
   }
 }

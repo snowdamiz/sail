@@ -224,6 +224,8 @@ The seed script adds a second Replay thread through the packaged CLI. Its isolat
 
 For served web, use the same navigation seed and thread IDs with the [Linux Chromium capture command](#linux). Mount `$navigation_input/source-thread-id` at `/source-thread-id` read-only and append `--entrypoints`. Both actions must open the saved thread in its original environment, focus its composer, and preserve the stored Replay payloads. The screenshots capture the destination after clearing focus. [Linux Chromium navigation](observations/served-chromium-linux/entrypoints)
 
+Use `--navigation-commands` with the same seed and mounts to capture direct URLs, palette search and creation, and the keyboard shortcuts. Repeat in a fresh capture directory within the same clock interval so the palette's relative timestamps match. An unknown thread URL in the paired environment opens an empty draft. The probe then returns to the saved thread. The keyboard checks use Ctrl+Shift+N, Ctrl+Shift+], and Ctrl+Alt+B. [Linux Chromium capture pairs](observations/served-chromium-linux/navigation-commands)
+
 The Rust verifier binds each capture to the observed route and raw state digest in the [Linux capture witness ledger](runtime/linux-capture-witnesses.json). The same ledger pins the display captures to their observed pixels and independent runs.
 
 ## Capture Replay approval and denied access

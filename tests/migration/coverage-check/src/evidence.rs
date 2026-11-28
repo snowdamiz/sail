@@ -216,7 +216,10 @@ impl ReferenceVerifier {
                 | "read-only-chat"
                 | "send-once"
                 | "replay-resume"
-                | "chat-scroll-position",
+                | "chat-scroll-position"
+                | "direct-thread-url"
+                | "thread-palette"
+                | "thread-shortcuts",
             ) => Self::ChromiumChat,
             _ => Self::Archived,
         }
