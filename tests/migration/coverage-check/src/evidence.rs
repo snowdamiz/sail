@@ -202,9 +202,17 @@ impl ReferenceVerifier {
             ) => Self::Navigation,
             (
                 "served-chromium-linux",
-                "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
-                | "version-rejection" | "stop-turn" | "session-revoked" | "read-only-chat"
-                | "send-once" | "replay-resume",
+                "chat-view-states"
+                | "disconnect-recover"
+                | "browser-preview"
+                | "approval"
+                | "version-rejection"
+                | "stop-turn"
+                | "session-revoked"
+                | "read-only-chat"
+                | "send-once"
+                | "replay-resume"
+                | "chat-scroll-position",
             ) => Self::ChromiumChat,
             _ => Self::Archived,
         }

@@ -7,6 +7,7 @@ use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
 mod read_only;
+mod reading_position;
 mod replay_resume;
 mod send_once;
 mod stop_relink;
@@ -29,6 +30,7 @@ pub(super) fn verify(
         "version-rejection" => "versionStates",
         "stop-turn" | "session-revoked" => "stopRelinkStates",
         "read-only-chat" => "readOnlyStates",
+        "chat-scroll-position" => "readingPositionStates",
         "chat-turn" if name == "streaming" => "replayResumeStates",
         "replay-resume" => "replayResumeStates",
         "chat-turn" | "send-once" => "sendOnceStates",
@@ -41,6 +43,11 @@ pub(super) fn verify(
         "session-revoked" => "permitted-remote-route",
         _ => "chat",
     };
+    let (width, height) = if case == "chat-scroll-position" {
+        (1440, 1000)
+    } else {
+        (640, 600)
+    };
     ensure!(
         state["browser"] == "Google Chrome for Testing 158.0.8127.88"
             && state["browser"].as_str() == run.environment.browser_version.as_deref()
@@ -48,14 +55,15 @@ pub(super) fn verify(
             && state["osVersion"] == "Debian 12.15"
             && state["arch"] == "arm64"
             && observation.configuration_id
-                == "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
+                == format!("chrome-158.0.8127.88-debian-arm64-en-light-{width}x{height}-2x")
             && observation.cell.entrypoint == entrypoint
             && capture.profile["surface"] == "server-served-web"
             && capture.profile["origin"] == "server-served loopback"
             && profile["browser"] == "Chrome/158.0.0.0"
             && profile["theme"] == "light"
             && profile["locale"] == "en"
-            && profile["viewport"] == json!({"width": 640, "height": 600, "scale": 2, "zoom": 1})
+            && profile["viewport"]
+                == json!({"width": width, "height": height, "scale": 2, "zoom": 1})
             && record["screenshotSha256"] == capture.screenshot_sha256,
         "chat state screenshot disagrees with the observed browser profile or pixels"
     );
@@ -78,6 +86,9 @@ pub(super) fn verify(
         "approval" => verify_approval(&state, records, name, capture)?,
         "stop-turn" | "session-revoked" => stop_relink::verify(records, case, name, capture)?,
         "read-only-chat" => read_only::verify(&state, records, name, capture)?,
+        "chat-scroll-position" => {
+            reading_position::verify(evidence, run, &state, records, name, capture)?;
+        }
         "chat-turn" if name == "streaming" => {
             replay_resume::verify(&state, records, case, name, capture)?
         }
@@ -95,7 +106,7 @@ pub(super) fn verify(
         }
         _ => verify_chat_view(&state, &record["observed"], name, capture)?,
     }
-    capture_witness::verify_png(image, 1280, 1200)
+    capture_witness::verify_png(image, width * 2, height * 2)
 }
 
 fn verify_chat_view(state: &Value, observed: &Value, name: &str, capture: &Capture) -> Result<()> {

@@ -163,6 +163,8 @@ In the long thread, close the sidebar and details, expand the full user message,
 
 The [reading position receipt](observations/served-chromium-macos/reading-position/receipt.json) records Browser panel actions and two full-resolution Chromium captures per state and build. The anchor stayed at 47.75 CSS pixels across the panel transition, and the empty composer kept focus. The cross-build images differ by 3,170 pixels in the composer row where Poteto shifts the model control.
 
+For Linux Chromium, use the backup containing the browser-submitted thread and the idle empty thread as `/seed.sqlite`. Set `$seed_thread_id` to the long thread and append `--reading-position` to the [Linux capture command](#linux). The Browser panel captures at 1440 × 1000 CSS pixels and 2× scale, with geometry and focus checked around each screenshot. The [Linux receipts](observations/served-chromium-linux/reading-position) bind the panel-open screenshot to the ordered long-thread trace.
+
 ## Capture hosted HTTPS pairing
 
 Build the web client at the release tag with `VITE_HOSTED_APP_CHANNEL=latest` and `VITE_HOSTED_APP_URL` set to the hosted fixture's HTTPS origin. Serve the static assets with an index fallback for application routes. Expose the isolated installed backend on a second HTTPS origin with HTTP and WebSocket forwarding. Keep the backend's CORS responses and forward the public host and scheme.

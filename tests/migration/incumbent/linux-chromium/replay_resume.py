@@ -65,9 +65,10 @@ def capture_partial(root, call, tab, name, document, timer, *, offline):
     return value
 
 
-def verify_resumed(wire, before, after, expected):
+def verify_resumed(wire, before, after, expected, acknowledged_before_capture):
     cut, resumed = wire["cut"], wire["resumed"]
-    assert wire["blockedAttempts"] > 0 and wire["httpSnapshotsAfterCut"] == 0 and not wire["held"]
+    assert wire["blockedAttempts"] > 0 and not wire["held"]
+    assert wire["httpSnapshotsAfterCut"] == wire["rpcProjectionReadsAfterCut"] == 0
     assert cut["connection"] <= wire["openedThrough"] < resumed["connection"]
     assert resumed["afterSequence"] == cut["sequence"]
     assert resumed["requestCompletionMarker"] is True
@@ -77,7 +78,11 @@ def verify_resumed(wire, before, after, expected):
     events = resumed["events"]
     sequences = [cut["sequence"], *(record["sequence"] for record in events)]
     assert len(sequences) == len(set(sequences)) and sequences == sorted(sequences)
-    assert sequences[-1] == resumed["synchronizedThrough"] == resumed["acknowledgedThrough"]
+    assert sequences[-1] == resumed["synchronizedThrough"] == resumed["acknowledgedThrough"] == acknowledged_before_capture
+    cursor = sequences[-1]
+    for event in resumed["postSynchronization"]:
+        assert event["type"] == "thread.visit-recorded" and event["sequence"] > cursor
+        cursor = event["sequence"]
     assert any(record.get("run") == {"id": before["runId"], "status": "completed"} for record in events)
 
     by_id = {row["id"]: row for row in before["messages"]}
@@ -126,6 +131,13 @@ def capture_replay_resume(root, source, call, prepare, command):
         assert evaluate(call, tab, TRANSCRIPT) == [["user", PROMPT], ["assistant", PARTIAL.strip()]]
         restore = gate_request(origin, "/__replay_resume/restore", "POST")
         assert restore["blockedAttempts"] > 0
+
+        def acknowledged_resume():
+            result = gate_request(origin, "/__replay_resume/status")
+            return result if (result["resumed"] or {}).get("acknowledgedThrough") else None
+
+        synchronized = wait_for(acknowledged_resume, "browser acknowledgement through synchronization", seconds=45)
+        acknowledged_before_capture = synchronized["resumed"]["acknowledgedThrough"]
         call("preview_wait_for", **tab, text="This turn is a replay.", timeoutMs=45000)
         call("preview_wait_for", **tab, selector="main .chat-markdown-shiki pre code .line:first-child")
         reveal_recovered_transcript(call, tab)
@@ -136,13 +148,9 @@ def capture_replay_resume(root, source, call, prepare, command):
         assert observed["finalReply"] and not observed["reconnecting"]
         assert observed["code"] == REPLAY_CODE and observed["table"] == REPLAY_TABLE
 
-        def acknowledged_resume():
-            result = gate_request(origin, "/__replay_resume/status")
-            return result if (result["resumed"] or {}).get("acknowledgedThrough") else None
-
-        wire = wait_for(acknowledged_resume, "browser acknowledgement through synchronization")
+        wire = gate_request(origin, "/__replay_resume/status")
         expected = json.loads(Path("/wire/incumbent-replay-v2.json").read_text())["expected"]["messages"]
-        verify_resumed(wire, before, offline, expected)
+        verify_resumed(wire, before, offline, expected, acknowledged_before_capture)
         assert server_state(database) == offline
 
     provider = json.loads((root / "held-replay.json").read_text())
@@ -153,6 +161,7 @@ def capture_replay_resume(root, source, call, prepare, command):
         "packageSha256": source["archiveSha256"], "arch": "arm64", "osVersion": identity["distribution"],
         "browser": identity["browser"], "pairing": identity["pairing"],
         "runtimeOwnerSha256": sha256(runtime["ownerId"].encode()).hexdigest(),
+        "acknowledgedBeforeCapture": acknowledged_before_capture,
         "replayResumeStates": states, "wire": wire, "before": before, "completedOffline": offline, "provider": provider,
     }
     (root / "state.json").write_text(json.dumps(receipt, indent=2) + "\n")

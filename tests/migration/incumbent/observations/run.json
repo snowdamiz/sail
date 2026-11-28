@@ -687,6 +687,22 @@
         "changedSteps": []
       }
     },
-    "scope": "Two isolated published v0.1.17 Linux Chromium installations cut the browser connection after two visible Replay chunks. Both resumed cursor 127 on a fresh cookie-authenticated socket and acknowledged through 162 without requesting a snapshot. The 33 replay records reconstructed the exact completed SQLite transcript in both original tabs. The active and offline captures use fixed work timer readings. Candidate comparisons and timing remain open."
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations cut the browser connection after two visible Replay chunks. Both resumed cursor 127 on a fresh cookie-authenticated socket and acknowledged through 162 before the recovered screenshots, with no alternate HTTP or RPC projection reads. The 33 replay records reconstructed the exact completed SQLite transcript in both original tabs. The final status after the DOM read recorded only a thread visit after synchronization. The active and offline captures use fixed work timer readings. Candidate comparisons and timing remain open."
+  },
+  "linuxChromiumReadingPosition": {
+    "directory": "served-chromium-linux/reading-position",
+    "comparisons": {
+      "long-settled": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "empty": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium homes opened the same seeded long and empty threads. Character 2,500 of the expanded message stayed at 48 CSS pixels as the timeline narrowed from 1,440 to 900 CSS pixels. Focus moved to Open a surface, then to the empty thread composer. All three screenshots per run matched. Candidate comparisons and timing remain open."
   }
 }

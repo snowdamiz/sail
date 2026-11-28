@@ -165,10 +165,21 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
             "cli-open" | "installer-home" | "installer-formats" | "updater" | "host-upgrade" => {
                 Some("process")
             }
-            "chat-display" | "chat-link" | "palette-link" | "chat-view-states"
-            | "disconnect-recover" | "browser-preview" | "approval" | "version-rejection"
-            | "stop-turn" | "session-revoked" | "chat-turn" | "read-only-chat" | "send-once"
-            | "replay-resume" => Some("interaction"),
+            "chat-display"
+            | "chat-link"
+            | "palette-link"
+            | "chat-view-states"
+            | "disconnect-recover"
+            | "browser-preview"
+            | "approval"
+            | "version-rejection"
+            | "stop-turn"
+            | "session-revoked"
+            | "chat-turn"
+            | "read-only-chat"
+            | "send-once"
+            | "replay-resume"
+            | "chat-scroll-position" => Some("interaction"),
             _ => None,
         };
         if let Some(profile) = required_profile {

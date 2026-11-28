@@ -14,6 +14,7 @@ let resumed;
 let held = false;
 let blockedAttempts = 0;
 let httpSnapshotsAfterCut = 0;
+let rpcProjectionReadsAfterCut = 0;
 let openedThrough;
 const upgradesAfterRestore = new WeakSet();
 
@@ -38,8 +39,11 @@ startLoopbackWireProxy({
   port: 0,
   upstreamPort,
   onHttp(request, response, url, forward) {
-    if (cut && url.pathname === "/api/orchestration/threads/" + encodeURIComponent(threadId)) {
+    const threadRoute = url.pathname.match(/^\/api\/orchestration\/threads\/([^/]+)(?:\/|$)/);
+    if (cut && threadRoute && decodeURIComponent(threadRoute[1]) === threadId) {
       httpSnapshotsAfterCut++;
+      respond(response, 409, { error: "The fixture requires replay from the acknowledged cursor" });
+      return;
     }
     if (url.pathname === "/__replay_resume/status" && request.method === "GET") {
       respond(response, 200, {
@@ -49,6 +53,7 @@ startLoopbackWireProxy({
         cut: cut ?? null,
         resumed: resumed ?? null,
         httpSnapshotsAfterCut,
+        rpcProjectionReadsAfterCut,
       });
       return;
     }
@@ -97,6 +102,16 @@ startLoopbackWireProxy({
       toServer(data, binary, forward) {
         const frame = parseWireFrame(data, binary);
         if (
+          cut &&
+          frame?._tag === "Request" &&
+          frame.payload?.threadId === threadId &&
+          (frame.tag === "orchestration.getThreadProjection" ||
+            frame.tag === "orchestration.getTurnItem")
+        ) {
+          rpcProjectionReadsAfterCut++;
+          return;
+        }
+        if (
           frame?._tag === "Request" &&
           frame.tag === subscribe &&
           frame.payload.threadId === threadId
@@ -123,6 +138,7 @@ startLoopbackWireProxy({
               afterSequence: cursor,
               requestCompletionMarker: true,
               events: [],
+              postSynchronization: [],
             };
           } else {
             live = stream;
@@ -164,8 +180,14 @@ startLoopbackWireProxy({
               );
               stream.cursor = record.sequence;
               const event = captureEvent(record);
-              if (replay && replay.synchronizedThrough === undefined) replay.events.push(event);
-              else if (!replay && event.message?.role === "assistant" && event.message.streaming) {
+              if (replay) {
+                if (replay.synchronizedThrough === undefined) {
+                  replay.events.push(event);
+                } else {
+                  replay.postSynchronization.push({ sequence: event.sequence, type: event.type });
+                  if (event.type !== "thread.visit-recorded") return;
+                }
+              } else if (event.message?.role === "assistant" && event.message.streaming) {
                 stream.partial = { sequence: event.sequence, ...event.message };
               }
             }

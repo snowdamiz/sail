@@ -39,6 +39,7 @@ struct ReplayWire {
     blocked_attempts: u64,
     opened_through: u64,
     http_snapshots_after_cut: u64,
+    rpc_projection_reads_after_cut: u64,
     cut: Cut,
     resumed: Resumed,
 }
@@ -66,6 +67,7 @@ struct Resumed {
     synchronized_through: u64,
     acknowledged_through: u64,
     events: Vec<ReplayEvent>,
+    post_synchronization: Vec<ReplayEvent>,
 }
 
 #[derive(Deserialize)]
@@ -182,13 +184,20 @@ fn verify_projection(state: &Value) -> Result<()> {
     ensure!(
         !wire.held
             && wire.blocked_attempts > 0
-            && wire.http_snapshots_after_cut == 0
             && wire.cut.connection > 0
             && wire.cut.connection <= wire.opened_through
             && resumed.connection > wire.opened_through
             && resumed.after_sequence == wire.cut.sequence
             && resumed.request_completion_marker,
         "browser did not resume its acknowledged cursor on a fresh connection"
+    );
+    ensure!(
+        wire.http_snapshots_after_cut == 0 && wire.rpc_projection_reads_after_cut == 0,
+        "browser attempted to replace the replay with a projection read"
+    );
+    ensure!(
+        state["acknowledgedBeforeCapture"] == resumed.acknowledged_through,
+        "browser did not acknowledge synchronization before the recovered capture"
     );
     let mut cursor = wire.cut.sequence;
     let mut messages = before.messages.clone();
@@ -244,24 +253,74 @@ fn verify_projection(state: &Value) -> Result<()> {
             && cursor == resumed.acknowledged_through,
         "replay through synchronization did not reconstruct the exact saved run and transcript"
     );
+    for event in resumed.post_synchronization {
+        ensure!(
+            event.sequence > cursor
+                && event.kind == "thread.visit-recorded"
+                && event.message.is_none()
+                && event.run.is_none(),
+            "target conversation changed after replay synchronization"
+        );
+        cursor = event.sequence;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::verify_projection;
-    use serde_json::Value;
+    use serde_json::{Value, json};
+
+    fn sample() -> Value {
+        serde_json::from_str(include_str!(
+            "../../../../incumbent/observations/served-chromium-linux/replay-resume/a/state.json"
+        ))
+        .unwrap()
+    }
 
     #[test]
     fn rejects_a_replayed_event_at_the_cut_cursor() {
-        let mut state: Value = serde_json::from_str(include_str!(
-            "../../../../incumbent/observations/served-chromium-linux/replay-resume/a/state.json"
-        ))
-        .unwrap();
+        let mut state = sample();
         verify_projection(&state).unwrap();
         state["wire"]["resumed"]["events"][0]["sequence"] =
             state["wire"]["cut"]["sequence"].clone();
         let error = verify_projection(&state).unwrap_err();
         assert_eq!(error.to_string(), "replay repeated or reversed a cursor");
+    }
+
+    #[test]
+    fn rejects_a_transcript_update_after_synchronization() {
+        let mut state = sample();
+        let sequence = state["wire"]["resumed"]["synchronizedThrough"]
+            .as_u64()
+            .unwrap()
+            + 1;
+        state["wire"]["resumed"]["postSynchronization"] =
+            json!([{"type": "message.updated", "sequence": sequence}]);
+        let error = verify_projection(&state).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "target conversation changed after replay synchronization"
+        );
+    }
+
+    #[test]
+    fn rejects_projection_reads_and_late_acknowledgement() {
+        for key in ["httpSnapshotsAfterCut", "rpcProjectionReadsAfterCut"] {
+            let mut state = sample();
+            state["wire"][key] = json!(1);
+            let error = verify_projection(&state).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "browser attempted to replace the replay with a projection read"
+            );
+        }
+        let mut state = sample();
+        state["acknowledgedBeforeCapture"] = Value::Null;
+        let error = verify_projection(&state).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "browser did not acknowledge synchronization before the recovered capture"
+        );
     }
 }

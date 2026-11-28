@@ -10332,12 +10332,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/streaming/receipt.json",
-              "sha256": "88a25ad21663e6d58bcc83c169956a57713ae3c034929ce6b6f8eb3bd74de2d8"
+              "sha256": "3a95e5a9d62ffbb46656802d4792ac1e7863995093971beb81852716d921e424"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/state.json",
-              "sha256": "34d7f3bfb629781ccb90ead087088e76a26feda9f2c7f1bec983d96897b6e3f7"
+              "sha256": "f38e59257213599c82ad354cf9721299242ec196945d4f43a57c3711efb383f1"
             }
           ]
         },
@@ -10377,12 +10377,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/streaming/receipt.json",
-              "sha256": "53a386eb00d1d48a49827cf8c727bcf9e2165a45015d5c3c544a4e6334c83ed2"
+              "sha256": "5b79dbb9793e82ff1f03e5c26310b785ab402db040df7d7204b3c8f04e5922cb"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/state.json",
-              "sha256": "5cd1db32ef8cb07bf0f8aea46a9df8b7de2c9c401bcc23afa44b33c3411af1ad"
+              "sha256": "634257ca393eae4a3d1395ff941f8aaef9af2980b6192089d0f42b7064f6f798"
             }
           ]
         }
@@ -10396,7 +10396,7 @@
         {
           "kind": "action-and-state",
           "path": "observations/served-chromium-linux/replay-resume/streaming-comparison.json",
-          "sha256": "3214acf16f394e9a6d9d98e41ae815288c61ae4e2c33480b9bd675c56299d54d"
+          "sha256": "453247c31bcfb09b05435dcce67ca6efc8d149f7785409831dc68db3aefc5ed1"
         }
       ]
     },
@@ -10445,12 +10445,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/disconnected-between-chunks/receipt.json",
-              "sha256": "3530e2a320d51c6647f78ebf8c79898e27e3898d75621414fd24b0a62da7bcad"
+              "sha256": "ddd9e4a2c3ab4d47e3792b0d1794c65d6799f8cfd86422a941a6eecbd4e43d3e"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/state.json",
-              "sha256": "34d7f3bfb629781ccb90ead087088e76a26feda9f2c7f1bec983d96897b6e3f7"
+              "sha256": "f38e59257213599c82ad354cf9721299242ec196945d4f43a57c3711efb383f1"
             }
           ]
         },
@@ -10490,12 +10490,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/disconnected-between-chunks/receipt.json",
-              "sha256": "8d7218f0e325e6655b53fefdb94809ea920206917a13d7a61ee1a2366d60c2c0"
+              "sha256": "1b29cdc56dbf4fef29222781e35be7ed837787e99556a614065adf78fe3ad303"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/state.json",
-              "sha256": "5cd1db32ef8cb07bf0f8aea46a9df8b7de2c9c401bcc23afa44b33c3411af1ad"
+              "sha256": "634257ca393eae4a3d1395ff941f8aaef9af2980b6192089d0f42b7064f6f798"
             }
           ]
         }
@@ -10509,7 +10509,7 @@
         {
           "kind": "action-and-state",
           "path": "observations/served-chromium-linux/replay-resume/disconnected-between-chunks-comparison.json",
-          "sha256": "0266890108fa7be0300a61b495ed93830564909e7ab979adf937f1ed581d5af3"
+          "sha256": "155c86bbcbee74467389f0de32dcd9a36d0a77c119bcbf1a5cd3c7b6b65b845a"
         }
       ]
     },
@@ -10559,12 +10559,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/cursor-replayed/receipt.json",
-              "sha256": "183ef0134b0b492e3cad1ec204250aa79d4b604e633496a406a7fd0b74c59974"
+              "sha256": "2de67e651b58b8f82390bee8a700f62e91bb316ac5c4d02768756789c2778854"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/a/state.json",
-              "sha256": "34d7f3bfb629781ccb90ead087088e76a26feda9f2c7f1bec983d96897b6e3f7"
+              "sha256": "f38e59257213599c82ad354cf9721299242ec196945d4f43a57c3711efb383f1"
             }
           ]
         },
@@ -10605,12 +10605,12 @@
             {
               "kind": "capture-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/cursor-replayed/receipt.json",
-              "sha256": "3c7eaa5abe0615d5c8b8c22f15f188f89f92fabd42e4e61d0084c474320fd90b"
+              "sha256": "1cd7b05093fad077bcc0b1832359a521a5b78aaddded9a34d9af5855fe05b58e"
             },
             {
               "kind": "state-receipt",
               "path": "observations/served-chromium-linux/replay-resume/b/state.json",
-              "sha256": "5cd1db32ef8cb07bf0f8aea46a9df8b7de2c9c401bcc23afa44b33c3411af1ad"
+              "sha256": "634257ca393eae4a3d1395ff941f8aaef9af2980b6192089d0f42b7064f6f798"
             }
           ]
         }
@@ -10624,7 +10624,7 @@
         {
           "kind": "action-and-state",
           "path": "observations/served-chromium-linux/replay-resume/cursor-replayed-comparison.json",
-          "sha256": "deb77d7978462677edb419997b822fa1ec1efc7665ad49aedd42d081b4ee4478"
+          "sha256": "ebe65ecf2b629f4e94753bd4d5bac010b94268786cf0745ee5992220f89cb534"
         }
       ]
     },
@@ -10966,6 +10966,242 @@
           "kind": "action-and-state",
           "path": "observations/served-chromium-linux/send-once/reconnected-comparison.json",
           "sha256": "8d5dc61003463280c6037c9b22b44707c9500a04b0aff4d83532e565c9375f2a"
+        }
+      ]
+    },
+    {
+      "caseId": "chat-scroll-position",
+      "platformId": "served-chromium-linux",
+      "state": "long-settled",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-1440x1000-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-scroll-position",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 1440,
+              "viewportHeight": 1000,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/reading-position/a/long-settled/capture.png",
+              "sha256": "894ddd30ec9332a5952962110c944e9a2788aaae655cd34e71fa7e961fb6b6b8"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/reading-position/a/long-settled/receipt.json",
+              "sha256": "dca82c0b7dbbbbf6e5d81f60455e51b88a3be01fc139d8a6a6d8582db1a7eecd"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/reading-position/a/state.json",
+              "sha256": "459576468b5fa2cb829b4c3357db2d29f7c440da36820efa78ff1c30bbeaf857"
+            },
+            {
+              "kind": "panel-open-screenshot",
+              "path": "observations/served-chromium-linux/reading-position/a/panel-open/capture.png",
+              "sha256": "e56f6d05729a1bb9185d62d9b7ec5a8fb32fb5e4b8bd00d8f6631cc1db1493ca"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-scroll-position",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 1440,
+              "viewportHeight": 1000,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/reading-position/b/long-settled/capture.png",
+              "sha256": "894ddd30ec9332a5952962110c944e9a2788aaae655cd34e71fa7e961fb6b6b8"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/reading-position/b/long-settled/receipt.json",
+              "sha256": "1b1ca18b68d8353205bdf76f0b3585beb3e6c3656b71119871e0f29cca8ef903"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/reading-position/b/state.json",
+              "sha256": "3ada2cdc91b04605b3d2a5b2d5c6591091348ea3e70b9bfc5aa424b092fbe6de"
+            },
+            {
+              "kind": "panel-open-screenshot",
+              "path": "observations/served-chromium-linux/reading-position/b/panel-open/capture.png",
+              "sha256": "e56f6d05729a1bb9185d62d9b7ec5a8fb32fb5e4b8bd00d8f6631cc1db1493ca"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/reading-position/long-settled-diff.png",
+          "sha256": "b03951163179624c9090a6af83f390bfbdd8055a3ab20ea821ff9397546dd435"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/reading-position/long-settled-comparison.json",
+          "sha256": "177c3093f08b3b1e2babf188a8df94838b7c40da952be75b92d9977e2a481268"
+        }
+      ]
+    },
+    {
+      "caseId": "chat-scroll-position",
+      "platformId": "served-chromium-linux",
+      "state": "empty",
+      "entrypoint": "chat",
+      "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-1440x1000-2x",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-scroll-position",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 1440,
+              "viewportHeight": 1000,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/reading-position/a/empty/capture.png",
+              "sha256": "ec75bacc1d033f0ea640f406cc00a53a6fa2ae0035f584f115fbdcb13342d6b6"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/reading-position/a/empty/receipt.json",
+              "sha256": "4744d0d67b25991d889d115e011763201972ebdddd5c4136d2c977a489f302ae"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/reading-position/a/state.json",
+              "sha256": "459576468b5fa2cb829b4c3357db2d29f7c440da36820efa78ff1c30bbeaf857"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "chat-scroll-position",
+          "environment": {
+            "osVersion": "Debian 12.15",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "browserVersion": "Google Chrome for Testing 158.0.8127.88",
+            "installerAssetDigest": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+            "origin": "server-served loopback",
+            "connectionMode": "loopback",
+            "displayProfile": {
+              "viewportWidth": 1440,
+              "viewportHeight": 1000,
+              "deviceScale": 2,
+              "zoom": 1,
+              "theme": "light",
+              "locale": "en",
+              "motion": "standard",
+              "fonts": [
+                "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+              ]
+            }
+          },
+          "artifacts": [
+            {
+              "kind": "screenshot",
+              "path": "observations/served-chromium-linux/reading-position/b/empty/capture.png",
+              "sha256": "ec75bacc1d033f0ea640f406cc00a53a6fa2ae0035f584f115fbdcb13342d6b6"
+            },
+            {
+              "kind": "capture-receipt",
+              "path": "observations/served-chromium-linux/reading-position/b/empty/receipt.json",
+              "sha256": "fd1f4eca6e0df4d60853a0b6f547206ee7abd12b26b5f2f77075f75e6cc5589e"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/served-chromium-linux/reading-position/b/state.json",
+              "sha256": "3ada2cdc91b04605b3d2a5b2d5c6591091348ea3e70b9bfc5aa424b092fbe6de"
+            }
+          ]
+        }
+      ],
+      "comparisonArtifacts": [
+        {
+          "kind": "pixel-diff",
+          "path": "observations/served-chromium-linux/reading-position/empty-diff.png",
+          "sha256": "b03951163179624c9090a6af83f390bfbdd8055a3ab20ea821ff9397546dd435"
+        },
+        {
+          "kind": "action-and-state",
+          "path": "observations/served-chromium-linux/reading-position/empty-comparison.json",
+          "sha256": "7f0ac5df4fa3845dd49f09a4a3c80027f75e5f9937c28c1e5b7c56e9403b17ca"
         }
       ]
     }

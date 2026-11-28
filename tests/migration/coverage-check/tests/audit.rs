@@ -770,7 +770,7 @@ fn rejects_streaming_relabel_with_invented_ids_and_reformatted_states() {
     }
     fixture.relabel_visual_case("chat-turn", "streaming");
     fixture.rejects("missing observed capture witness");
-    fixture.relabel_visual_case("chat-scroll-position", "long-settled");
+    fixture.relabel_visual_case("transcript-tools", "streaming");
     fixture
         .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
 }
@@ -792,6 +792,34 @@ fn verifies_the_published_linux_chromium_cursor_replay() {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["verifiedVisualReferenceObservations"], 1);
     }
+}
+
+#[test]
+fn verifies_the_published_linux_chromium_reading_position() {
+    for state in ["long-settled", "empty"] {
+        let fixture = Fixture::visual("chat-scroll-position", state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
+}
+
+#[test]
+fn rejects_a_reading_position_trace_with_the_panel_anchor_moved() {
+    let mut fixture = Fixture::visual(
+        "chat-scroll-position",
+        "long-settled",
+        "served-chromium-linux",
+    );
+    fixture.edit_process_json(0, "capture-receipt", |receipt| {
+        receipt["trace"][1]["observed"]["anchor"]["relativeY"] = json!(82);
+    });
+    fixture.rejects("reading-position trace disagrees with the observed actions");
 }
 
 #[test]

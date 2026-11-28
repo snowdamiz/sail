@@ -425,6 +425,12 @@ def capture():
         with preview_session() as call:
             capture_replay_resume(ROOT, source, call, prepare, command)
         return
+    if (ROOT / "reading-position").is_file():
+        from reading_position import capture_reading_position
+
+        with preview_session() as call:
+            capture_reading_position(ROOT, source, call, prepare)
+        return
     probe = Path("/fixture/settled-replay-browser.js").read_text().strip()
     if "captureRounds" in source:
         with preview_session() as call:
