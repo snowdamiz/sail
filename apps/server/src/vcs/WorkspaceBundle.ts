@@ -1822,14 +1822,14 @@ const make = Effect.gen(function* () {
       }
       // Verify `<wtGitDir>/index` whether or not `worktreePath` exists on disk:
       // 1) catches `--assume-unchanged` / `--skip-worktree` tracked edits hidden from `git status`,
-      // 2) catches staged changes on a moved/absent worktree before `worktree remove` or `prune`
+      // 2) catches staged changes on a moved/absent worktree before targeted `worktree remove`
       //    would delete `<wtGitDir>/index`.
       yield* verifyCleanWorktreeIndex(wtGitDir, input.repoCwd, worktreePath);
     }
 
-    // When requireCleanWorktree is true, invoke git worktree remove WITHOUT --force so Git itself
-    // refuses to remove a worktree that becomes dirty in the window after git status (and still
-    // removes a stale ENOENT registration, falling back to git worktree prune only on ENOENT).
+    // When requireCleanWorktree is true, invoke targeted `git worktree remove` WITHOUT --force so
+    // Git itself refuses to remove a worktree that becomes dirty in the window after git status
+    // (and still removes a single stale ENOENT registration without touching sibling worktrees).
     const removeArgs =
       input.requireCleanWorktree === true
         ? ["worktree", "remove", "--", worktreePath]
@@ -1855,51 +1855,10 @@ const make = Effect.gen(function* () {
     }
 
     if (gitRemoveDetail !== null) {
-      const pathStateAfterRemove = yield* inspectPathWithLstat(worktreePath);
-      if (pathStateAfterRemove === "exists") {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to remove worktree '${worktreePath}' in '${input.repoCwd}': ${gitRemoveDetail}`,
-        });
-      }
-      // Directory is already ENOENT on disk; re-verify index cleanliness under requireCleanWorktree
-      // before pruning so a concurrent move + stage cannot lose `<wtGitDir>/index`.
-      if (input.requireCleanWorktree === true) {
-        if (wtGitDir === null) {
-          return yield* new WorkspaceBundleError({
-            code: "git_error",
-            message: `Refusing to prune worktree '${worktreePath}' in '${input.repoCwd}' because its git directory could not be resolved to verify clean status.`,
-          });
-        }
-        yield* verifyCleanWorktreeIndex(wtGitDir, input.repoCwd, worktreePath);
-      }
-      // Directory is already ENOENT on disk; prune the stale Git worktree admin entry and
-      // confirm the worktree is no longer registered.
-      const pruneResult = yield* runGit(
-        "WorkspaceBundle.pruneWorktrees",
-        input.repoCwd,
-        ["worktree", "prune"],
-        { allowNonZeroExit: true },
-      );
-      if (pruneResult.exitCode !== 0) {
-        const detail =
-          pruneResult.stderr.trim() ||
-          pruneResult.stdout.trim() ||
-          `exit code ${pruneResult.exitCode}`;
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: `Failed to prune worktrees in '${input.repoCwd}': ${detail}`,
-        });
-      }
-      const verifyUnregistered = yield* findRegisteredWorktree(input.repoCwd, worktreePath);
-      if (verifyUnregistered !== null) {
-        return yield* new WorkspaceBundleError({
-          code: "git_error",
-          message: verifyUnregistered.locked
-            ? `Worktree '${worktreePath}' is locked and still registered in '${input.repoCwd}'.`
-            : `Worktree '${worktreePath}' is still registered in '${input.repoCwd}' after prune (${gitRemoveDetail}).`,
-        });
-      }
+      return yield* new WorkspaceBundleError({
+        code: "git_error",
+        message: `Failed to remove worktree '${worktreePath}' in '${input.repoCwd}': ${gitRemoveDetail}`,
+      });
     }
   });
 

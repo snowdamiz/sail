@@ -5210,4 +5210,145 @@ describe("WorkspaceBundle", () => {
         );
       }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "Round 22: failing targeted removeWorktree on an absent worktree never falls back to repo-wide git worktree prune and preserves sibling worktree registrations and staged indexes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const bundleService = yield* WorkspaceBundle.WorkspaceBundle;
+        const vcsProcess = yield* VcsProcess.VcsProcess;
+
+        const root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-wb-r22-no-prune-sibling-",
+        });
+        const dstRepo = path.join(root, "dst");
+        yield* fs.makeDirectory(dstRepo, { recursive: true });
+        yield* git(dstRepo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(dstRepo, "file.txt"), "base\n");
+        yield* git(dstRepo, ["add", "-A"]);
+        yield* git(dstRepo, ["commit", "-m", "base"]);
+
+        const dstRepoInfo = (yield* bundleService.resolveGitCommonDirIdentity(dstRepo))!;
+
+        // 1. Create two linked worktrees A and B in the same destination repository.
+        const wtAPath = path.join(root, "wt-a");
+        const wtBPath = path.join(root, "wt-b");
+        const branchA = "feat/r22-wt-a";
+        const branchB = "feat/r22-wt-b";
+        yield* git(dstRepo, ["worktree", "add", "-b", branchA, wtAPath, "HEAD"]);
+        yield* git(dstRepo, ["worktree", "add", "-b", branchB, wtBPath, "HEAD"]);
+
+        const branchASha = (yield* git(dstRepo, ["rev-parse", `refs/heads/${branchA}`])).trim();
+        const branchBSha = (yield* git(dstRepo, ["rev-parse", `refs/heads/${branchB}`])).trim();
+        const wtARealPath = yield* fs.realPath(wtAPath);
+        const wtBRealPath = yield* fs.realPath(wtBPath);
+        const wtAGitDir = (yield* git(wtAPath, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-dir",
+        ])).trim();
+        const wtBGitDir = (yield* git(wtBPath, [
+          "rev-parse",
+          "--path-format=absolute",
+          "--git-dir",
+        ])).trim();
+        const wtBIndexPath = path.join(wtBGitDir, "index");
+
+        // 2. In sibling B, stage one version of a tracked file and overwrite the working copy
+        //    with a different version.
+        const wtBFile = path.join(wtBPath, "file.txt");
+        yield* fs.writeFileString(wtBFile, "sibling-b-staged\n");
+        yield* git(wtBPath, ["add", "file.txt"]);
+        yield* fs.writeFileString(wtBFile, "sibling-b-working-copy\n");
+
+        // 3. Rename both worktree directories A and B outside Git so both paths are absent
+        //    on disk, then make A's administrative gitdir read-only (0555) so targeted
+        //    `git worktree remove` for A fails.
+        const wtAMovedPath = `${wtAPath}-moved`;
+        const wtBMovedPath = `${wtBPath}-moved`;
+        yield* fs.rename(wtAPath, wtAMovedPath);
+        yield* fs.rename(wtBPath, wtBMovedPath);
+        expect(yield* fs.exists(wtAPath)).toBe(false);
+        expect(yield* fs.exists(wtBPath)).toBe(false);
+
+        yield* fs.chmod(wtAGitDir, 0o555);
+        yield* Effect.gen(function* () {
+          // 4. Call WorkspaceBundle.removeWorktree for A with requireCleanWorktree: true.
+          const removeARes = yield* Effect.result(
+            bundleService.removeWorktree({
+              repoCwd: dstRepo,
+              expectedGitCommonDir: dstRepoInfo.gitCommonDir,
+              expectedGitCommonDirIdentity: dstRepoInfo.identity,
+              worktreePath: wtAPath,
+              expectedBranch: branchA,
+              expectedHeadSha: branchASha,
+              requireCleanWorktree: true,
+            }),
+          );
+
+          // 5. Assert removeWorktree fails with git_error, preserving A's registration for retry,
+          //    AND sibling B remains registered in `git worktree list`, with B's administrative
+          //    directory + <wtBGitDir>/index (including B's staged diff) completely intact!
+          expect(Result.isFailure(removeARes)).toBe(true);
+          if (Result.isFailure(removeARes)) {
+            expect(removeARes.failure.code).toBe("git_error");
+          }
+
+          const worktreeList = yield* git(dstRepo, ["worktree", "list", "--porcelain"]);
+          expect(worktreeList).toContain(`worktree ${wtARealPath}`);
+          expect(worktreeList).toContain(`worktree ${wtBRealPath}`);
+          expect(yield* bundleService.findRegisteredWorktree(dstRepo, wtAPath)).not.toBeNull();
+          expect(yield* bundleService.findRegisteredWorktree(dstRepo, wtBPath)).not.toBeNull();
+
+          expect(yield* fs.exists(wtBGitDir)).toBe(true);
+          expect(yield* fs.exists(wtBIndexPath)).toBe(true);
+          const diffIndexB = yield* vcsProcess.run({
+            operation: "WorkspaceBundle.test.verifySiblingBStagedDiff",
+            command: "git",
+            args: ["--git-dir", wtBGitDir, "diff-index", "--quiet", "--cached", "HEAD", "--"],
+            cwd: dstRepo,
+            env: GIT_TEST_ENV,
+            allowNonZeroExit: true,
+            timeoutMs: 15_000,
+          });
+          expect(diffIndexB.exitCode).toBe(1);
+          expect(yield* fs.readFileString(path.join(wtBMovedPath, "file.txt"))).toBe(
+            "sibling-b-working-copy\n",
+          );
+          expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchA}`])).trim()).toBe(
+            branchASha,
+          );
+          expect((yield* git(dstRepo, ["rev-parse", `refs/heads/${branchB}`])).trim()).toBe(
+            branchBSha,
+          );
+        }).pipe(Effect.ensuring(fs.chmod(wtAGitDir, 0o755).pipe(Effect.ignore)));
+
+        // After restoring 0755 on A's admin gitdir, retrying targeted removeWorktree for A succeeds
+        // and removes ONLY A's stale registration while sibling B and its staged index stay intact.
+        yield* bundleService.removeWorktree({
+          repoCwd: dstRepo,
+          expectedGitCommonDir: dstRepoInfo.gitCommonDir,
+          expectedGitCommonDirIdentity: dstRepoInfo.identity,
+          worktreePath: wtAPath,
+          expectedBranch: branchA,
+          expectedHeadSha: branchASha,
+          requireCleanWorktree: true,
+        });
+        expect(yield* bundleService.findRegisteredWorktree(dstRepo, wtAPath)).toBeNull();
+        expect(yield* bundleService.findRegisteredWorktree(dstRepo, wtBPath)).not.toBeNull();
+        expect(yield* fs.exists(wtBIndexPath)).toBe(true);
+        const diffIndexBAfterRetry = yield* vcsProcess.run({
+          operation: "WorkspaceBundle.test.verifySiblingBStagedDiffAfterRetry",
+          command: "git",
+          args: ["--git-dir", wtBGitDir, "diff-index", "--quiet", "--cached", "HEAD", "--"],
+          cwd: dstRepo,
+          env: GIT_TEST_ENV,
+          allowNonZeroExit: true,
+          timeoutMs: 15_000,
+        });
+        expect(diffIndexBAfterRetry.exitCode).toBe(1);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });
