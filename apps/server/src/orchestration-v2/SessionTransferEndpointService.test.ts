@@ -5527,36 +5527,9 @@ describe("SessionTransferEndpointService", () => {
               "",
             );
 
-            // Attempt 1: block worktree removal -> abort fails, independent attachment cleanup
-            // still runs, and stagingDir (with durable worktree-ownership.json) remains intact on
-            // disk alongside worktree + created branch so cleanup survives a destination restart.
-            blockedWorktreePath = worktreePath;
-            blockWorktreeRemoval = true;
-            const abort1 = yield* Effect.result(
-              svc.abort({
-                transferId,
-                role: "destination",
-              }),
-            );
-            expect(Result.isFailure(abort1)).toBe(true);
-            if (Result.isFailure(abort1)) {
-              expect(abort1.failure.code).toBe("workspace_error");
-            }
-            const ownershipPath = resolveWorktreeOwnershipPath(config.stateDir, transferId, path)!;
-            expect(NodeFS.existsSync(stagingDir)).toBe(true);
-            expect(NodeFS.existsSync(ownershipPath)).toBe(true);
-            expect(NodeFS.existsSync(NodePath.join(stagingDir, "worktree-ownership.json"))).toBe(
-              false,
-            );
-            expect(NodeFS.existsSync(pendingAttachmentPath)).toBe(false);
-            expect(NodeFS.existsSync(worktreePath)).toBe(true);
-            expect(git(dstRepo, ["branch", "--list", "feat/dst-abort-wt-fail"]).trim()).not.toBe(
-              "",
-            );
-
-            // Attempt 2: unblock worktree removal, but lock the created branch ref so worktree
-            // removal succeeds while branch deletion fails -> abort fails and retains createdBranch.
-            blockWorktreeRemoval = false;
+            // Attempt 1: lock the created branch ref -> delete-before-remove fails immediately
+            // without removing worktreePath, independent attachment cleanup still runs, and
+            // stagingDir + durable ownership ledger remain intact alongside worktree + branch.
             const branchLockPath = NodePath.join(
               dstRepo,
               ".git",
@@ -5565,19 +5538,26 @@ describe("SessionTransferEndpointService", () => {
               "feat",
               "dst-abort-wt-fail.lock",
             );
+            const ownershipPath = resolveWorktreeOwnershipPath(config.stateDir, transferId, path)!;
             NodeFS.writeFileSync(branchLockPath, "locked\n");
             try {
-              const abort2 = yield* Effect.result(
+              const abort1 = yield* Effect.result(
                 svc.abort({
                   transferId,
                   role: "destination",
                 }),
               );
-              expect(Result.isFailure(abort2)).toBe(true);
-              if (Result.isFailure(abort2)) {
-                expect(abort2.failure.code).toBe("workspace_error");
+              expect(Result.isFailure(abort1)).toBe(true);
+              if (Result.isFailure(abort1)) {
+                expect(abort1.failure.code).toBe("workspace_error");
               }
-              expect(NodeFS.existsSync(worktreePath)).toBe(false);
+              expect(NodeFS.existsSync(stagingDir)).toBe(true);
+              expect(NodeFS.existsSync(ownershipPath)).toBe(true);
+              expect(NodeFS.existsSync(NodePath.join(stagingDir, "worktree-ownership.json"))).toBe(
+                false,
+              );
+              expect(NodeFS.existsSync(pendingAttachmentPath)).toBe(false);
+              expect(NodeFS.existsSync(worktreePath)).toBe(true);
               expect(git(dstRepo, ["branch", "--list", "feat/dst-abort-wt-fail"]).trim()).not.toBe(
                 "",
               );
@@ -5585,15 +5565,39 @@ describe("SessionTransferEndpointService", () => {
               NodeFS.rmSync(branchLockPath, { force: true });
             }
 
-            // Attempt 3: once branch deletion is unblocked, retry finishes deleting the leftover
-            // branch, removes stagingDir & ownership file, clears staged state, and returns cleanedUp: true.
+            // Attempt 2: unlock branch ref, but block worktree removal -> branch is deleted first
+            // while worktreePath holds it, then worktree removal fails and retains the unborn
+            // worktree + stagingDir + ownership ledger for idempotent ZERO_OID retry.
+            blockedWorktreePath = worktreePath;
+            blockWorktreeRemoval = true;
+            const abort2 = yield* Effect.result(
+              svc.abort({
+                transferId,
+                role: "destination",
+              }),
+            );
+            expect(Result.isFailure(abort2)).toBe(true);
+            if (Result.isFailure(abort2)) {
+              expect(abort2.failure.code).toBe("workspace_error");
+            }
+            expect(git(dstRepo, ["branch", "--list", "feat/dst-abort-wt-fail"]).trim()).toBe("");
+            expect(NodeFS.existsSync(worktreePath)).toBe(true);
+            expect(NodeFS.existsSync(stagingDir)).toBe(true);
+            expect(NodeFS.existsSync(ownershipPath)).toBe(true);
+
+            // Attempt 3: once worktree removal is unblocked, retry recognizes the ZERO_OID
+            // already-deleted branch state, removes worktreePath + stagingDir + ownership file,
+            // clears staged state, and returns cleanedUp: true.
+            blockWorktreeRemoval = false;
             const abort3 = yield* svc.abort({
               transferId,
               role: "destination",
             });
             expect(abort3.cleanedUp).toBe(true);
+            expect(NodeFS.existsSync(worktreePath)).toBe(false);
             expect(git(dstRepo, ["branch", "--list", "feat/dst-abort-wt-fail"]).trim()).toBe("");
             expect(NodeFS.existsSync(stagingDir)).toBe(false);
+            expect(NodeFS.existsSync(ownershipPath)).toBe(false);
 
             // Attempt 4: subsequent abort is a clean no-op.
             const abort4 = yield* svc.abort({
@@ -6246,7 +6250,8 @@ describe("SessionTransferEndpointService", () => {
               completedAt: null,
             });
 
-            // First abort fails to remove the worktree -> ownership file and stagingDir must stay.
+            // First abort deletes the branch while worktreePath holds it, then fails to remove
+            // worktreePath -> unborn worktree, ownership file, and stagingDir stay for restart retry.
             blockedWorktreePath = worktreePath;
             blockWorktreeRemoval = true;
             const abort1 = yield* Effect.result(
@@ -6260,7 +6265,7 @@ describe("SessionTransferEndpointService", () => {
               expect(abort1.failure.code).toBe("workspace_error");
             }
             expect(NodeFS.existsSync(worktreePath)).toBe(true);
-            expect(git(dstRepo, ["branch", "--list", featureBranch])).not.toBe("");
+            expect(git(dstRepo, ["branch", "--list", featureBranch])).toBe("");
             expect(NodeFS.existsSync(stagingDir)).toBe(true);
             expect(NodeFS.existsSync(ownershipPath)).toBe(true);
           }).pipe(Effect.provide(repo1Layer));
@@ -7289,11 +7294,12 @@ describe("SessionTransferEndpointService", () => {
               nowMs: futureNowMs,
             });
             expect(swept.deletedDirs).toBeGreaterThanOrEqual(1);
-            // Expired staging payload dir IS swept, while the durable ownership ledger SURVIVES!
+            // Expired staging payload dir IS swept, while the durable ownership ledger and
+            // unborn worktree SURVIVE (branch was already deleted before the blocked worktree remove)!
             expect(NodeFS.existsSync(stagingDir)).toBe(false);
             expect(NodeFS.existsSync(ownershipPath)).toBe(true);
             expect(NodeFS.existsSync(worktreePath)).toBe(true);
-            expect(git(dstRepo, ["branch", "--list", featureBranch])).not.toBe("");
+            expect(git(dstRepo, ["branch", "--list", featureBranch])).toBe("");
           }).pipe(Effect.provide(repo1Layer));
 
           // Simulate destination restart after the 1-hour sweep with worktree removal unblocked.
@@ -10171,6 +10177,147 @@ describe("SessionTransferEndpointService", () => {
             );
             expect(commitA.destinationWorktreePath).toBe(`${expectedRenamedPathInRepoA}-2`);
             expect(NodeFS.existsSync(commitA.destinationWorktreePath!)).toBe(true);
+          }).pipe(Effect.provide(layer));
+        } finally {
+          NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect(
+    "cleans up a clean detached worktree on restart abort when worktreeCreated is false without touching external branches, and preserves a dirty detached worktree",
+    () =>
+      Effect.gen(function* () {
+        const tmpRoot = NodeFS.mkdtempSync(
+          NodePath.join(NodeOS.tmpdir(), "t3-xfer-r19-detached-restart-"),
+        );
+        try {
+          const dstRepo = NodePath.join(tmpRoot, "dst-repo");
+          const sharedBaseDir = NodePath.join(tmpRoot, "state-base");
+          initGitRepo(dstRepo);
+
+          const headSha = git(dstRepo, ["rev-parse", "HEAD"]);
+          const allocatedBranch = "feat/r19-detached-restart";
+          // Independently create a branch with the same name as allocation.branch so we verify
+          // detached restart recovery NEVER deletes it.
+          git(dstRepo, ["branch", allocatedBranch, headSha]);
+          const externalBranchSha = git(dstRepo, ["rev-parse", `refs/heads/${allocatedBranch}`]);
+
+          const dstProjectId = ProjectId.make("proj-r19-detached-restart");
+          const layer = makeEndpointTestLayer({
+            environmentId: "env-r19-detached-restart",
+            environmentLabel: "Detached Restart Recovery Env",
+            sharedBaseDir,
+            projects: [{ id: dstProjectId, title: "dst", workspaceRoot: dstRepo }],
+            providers: [{ instanceId: ProviderInstanceId.make("codex"), driver: "codex" }],
+            recorder: { dispatches: [], forceStops: [], detachedSessions: [], sentMessages: [] },
+          });
+
+          yield* Effect.gen(function* () {
+            const svc = yield* SessionTransferEndpointService.SessionTransferEndpointService;
+            const config = yield* ServerConfig.ServerConfig;
+            const path = yield* Path.Path;
+
+            // Part 1: Clean detached worktree created between `git worktree add --detach` and
+            // `attachWorktreeBranch` (worktreeCreated: false) -> restart abort MUST remove the
+            // detached worktree from disk and `git worktree list`, clear ownership, and leave
+            // the external branch untouched!
+            const transferClean = SessionTransferId.make("xfer-r19-detached-clean");
+            const cleanDetachedWt = NodePath.join(tmpRoot, "detached-clean-wt");
+            git(dstRepo, ["worktree", "add", "--detach", cleanDetachedWt, headSha]);
+            const cleanOwnershipPath = resolveWorktreeOwnershipPath(
+              config.stateDir,
+              transferClean,
+              path,
+            )!;
+            NodeFS.mkdirSync(NodePath.dirname(cleanOwnershipPath), { recursive: true });
+            NodeFS.writeFileSync(
+              cleanOwnershipPath,
+              JSON.stringify({
+                schemaVersion: 1,
+                transferId: transferClean,
+                destinationProjectId: dstProjectId,
+                projectWorkspaceRoot: dstRepo,
+                repoRoot: dstRepo,
+                gitCommonDir: NodeFS.realpathSync(NodePath.join(dstRepo, ".git")),
+                gitCommonDirIdentity: readGitCommonDirIdentitySync(dstRepo),
+                destinationThreadId: ThreadId.make("thread-r19-detached-clean"),
+                worktreePath: cleanDetachedWt,
+                branch: allocatedBranch,
+                baseCommitSha: headSha,
+                branchHeadSha: null,
+                allowedBranchHeadShas: [headSha],
+                createdBranch: true,
+                worktreeCreated: false,
+                importCompleted: false,
+              }),
+            );
+
+            const cleanAbort = yield* svc.abort({
+              transferId: transferClean,
+              role: "destination",
+            });
+            expect(cleanAbort.cleanedUp).toBe(true);
+            expect(NodeFS.existsSync(cleanDetachedWt)).toBe(false);
+            expect(git(dstRepo, ["worktree", "list", "--porcelain"])).not.toContain(
+              cleanDetachedWt,
+            );
+            expect(NodeFS.existsSync(cleanOwnershipPath)).toBe(false);
+            expect(git(dstRepo, ["rev-parse", `refs/heads/${allocatedBranch}`])).toBe(
+              externalBranchSha,
+            );
+
+            // Part 2: Detached worktree containing an untracked file written before restart ->
+            // restart abort MUST fail closed (workspace_error) and preserve the detached worktree,
+            // untracked file, ownership ledger, and external branch untouched!
+            const transferDirty = SessionTransferId.make("xfer-r19-detached-dirty");
+            const dirtyDetachedWt = NodePath.join(tmpRoot, "detached-dirty-wt");
+            git(dstRepo, ["worktree", "add", "--detach", dirtyDetachedWt, headSha]);
+            const untrackedFile = NodePath.join(dirtyDetachedWt, "user-untracked.txt");
+            NodeFS.writeFileSync(untrackedFile, "precious untracked file\n");
+            const dirtyOwnershipPath = resolveWorktreeOwnershipPath(
+              config.stateDir,
+              transferDirty,
+              path,
+            )!;
+            NodeFS.writeFileSync(
+              dirtyOwnershipPath,
+              JSON.stringify({
+                schemaVersion: 1,
+                transferId: transferDirty,
+                destinationProjectId: dstProjectId,
+                projectWorkspaceRoot: dstRepo,
+                repoRoot: dstRepo,
+                gitCommonDir: NodeFS.realpathSync(NodePath.join(dstRepo, ".git")),
+                gitCommonDirIdentity: readGitCommonDirIdentitySync(dstRepo),
+                destinationThreadId: ThreadId.make("thread-r19-detached-dirty"),
+                worktreePath: dirtyDetachedWt,
+                branch: allocatedBranch,
+                baseCommitSha: headSha,
+                branchHeadSha: null,
+                allowedBranchHeadShas: [headSha],
+                createdBranch: true,
+                worktreeCreated: false,
+                importCompleted: false,
+              }),
+            );
+
+            const dirtyAbort = yield* Effect.result(
+              svc.abort({
+                transferId: transferDirty,
+                role: "destination",
+              }),
+            );
+            expect(Result.isFailure(dirtyAbort)).toBe(true);
+            if (Result.isFailure(dirtyAbort)) {
+              expect(dirtyAbort.failure.code).toBe("workspace_error");
+            }
+            expect(NodeFS.existsSync(dirtyDetachedWt)).toBe(true);
+            expect(NodeFS.readFileSync(untrackedFile, "utf8")).toBe("precious untracked file\n");
+            expect(NodeFS.existsSync(dirtyOwnershipPath)).toBe(true);
+            expect(git(dstRepo, ["rev-parse", `refs/heads/${allocatedBranch}`])).toBe(
+              externalBranchSha,
+            );
           }).pipe(Effect.provide(layer));
         } finally {
           NodeFS.rmSync(tmpRoot, { recursive: true, force: true });
