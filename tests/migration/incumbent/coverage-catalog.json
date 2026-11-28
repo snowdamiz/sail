@@ -1137,6 +1137,11 @@
       "id": "feature-inventory-expansion",
       "status": "missing",
       "detail": "The catalog identifies workflow families and immediate chat slices. Fill in the remaining action, settings control, entrypoint, state and applicable configuration cells against the published app before full-platform qualification."
+    },
+    {
+      "id": "desktop-updater-formats",
+      "status": "missing",
+      "detail": "Debian full downloads through the packaged loopback feed have paired receipts. Public feeds, interactive privilege prompts, native amd64, AppImage and macOS updater configurations still need scoped repeat qualification."
     }
   ],
   "observations": [
@@ -11202,6 +11207,516 @@
           "kind": "action-and-state",
           "path": "observations/served-chromium-linux/reading-position/empty-comparison.json",
           "sha256": "7f0ac5df4fa3845dd49f09a4a3c80027f75e5f9937c28c1e5b7c56e9403b17ca"
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "available",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/terminal.png",
+              "sha256": "b7b88646f4e763885425cd3947a0c4cbe5a1534a48f36888fa33771515b11ff2"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/state.json",
+              "sha256": "124865439c02e6a79bb04a177274bf5e2dbba9d8e6f0d71630d37bbd46b17d71"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/update-available.png",
+              "sha256": "cf96d143be724ef03d203cf8c8d745d2b2e2a00d164513a87a382337d8ebe6ea"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/terminal.png",
+              "sha256": "d67ff402c01c76953fa40d7d6657c38935ae16bd6e9f6b20efc153a7f6461492"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/state.json",
+              "sha256": "3a9a73aa9f119d09fff476ceac158c3bd9e44e3a775a1defbfca6b100f4e24b0"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/update-available.png",
+              "sha256": "a7fd29c477a740c88692b728a02543ff42c7500f7dbf8bbab82318eb4424b955"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "failed-recovery",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/terminal.png",
+              "sha256": "b7b88646f4e763885425cd3947a0c4cbe5a1534a48f36888fa33771515b11ff2"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/state.json",
+              "sha256": "124865439c02e6a79bb04a177274bf5e2dbba9d8e6f0d71630d37bbd46b17d71"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/update-rejected.png",
+              "sha256": "b4515169b84a1e0ad6aed1f51aa4241d39cba25aa2db24b6a1ca0972ccdfa307"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/terminal.png",
+              "sha256": "d67ff402c01c76953fa40d7d6657c38935ae16bd6e9f6b20efc153a7f6461492"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/state.json",
+              "sha256": "3a9a73aa9f119d09fff476ceac158c3bd9e44e3a775a1defbfca6b100f4e24b0"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/update-rejected.png",
+              "sha256": "b4515169b84a1e0ad6aed1f51aa4241d39cba25aa2db24b6a1ca0972ccdfa307"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-arm64",
+      "state": "installed",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-arm64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/terminal.png",
+              "sha256": "b7b88646f4e763885425cd3947a0c4cbe5a1534a48f36888fa33771515b11ff2"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/state.json",
+              "sha256": "124865439c02e6a79bb04a177274bf5e2dbba9d8e6f0d71630d37bbd46b17d71"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/a/update-reopened.png",
+              "sha256": "15720f238c1f1b371096eedf607704c7718778b36b8f612811d8feafab30e1c0"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "arm64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "586f462a77a7973d51bea119712dcc3bc1245753cff986f32d6568040fa20f91",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/terminal.png",
+              "sha256": "d67ff402c01c76953fa40d7d6657c38935ae16bd6e9f6b20efc153a7f6461492"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/process.json",
+              "sha256": "6ad4704f43851a3f1e83c8037d49d508576b04e8695702edf2ba5dfd2403b71b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/state.json",
+              "sha256": "3a9a73aa9f119d09fff476ceac158c3bd9e44e3a775a1defbfca6b100f4e24b0"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-arm64/deb-update/witnessed/b/update-reopened.png",
+              "sha256": "1a251bd3108e63ecf1f844b1bfb591d191fb61e4a7ddccfd143a2bdd933ffabd"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-x64",
+      "state": "available",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-x64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/terminal.png",
+              "sha256": "7e6776d450986aefefd4492efb3ef7eca688f4f959ec132af22e7aa7b5adb570"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/process.json",
+              "sha256": "344046df98cc4310533f7dcd60b38dcf52173bc3226c35e95eb7bf924c91a02a"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/state.json",
+              "sha256": "2ef52c41004db12ba12df60f34866f6a1d9109d9a01f4e36e2c3dc9d6dc76e07"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/update-available.png",
+              "sha256": "86db509be8f5e1a3d6289895915d4196855dc308e6982623e0cc500aa7f0f300"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/terminal.png",
+              "sha256": "7d5a9a28e96fa8d0c83ddb6a3eadfdb0820cfd9a63aa7c2c1fa985c4d108140c"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/process.json",
+              "sha256": "eca321e9a673b608370bfe9658455677c3bc6bac146d5f35956ca597046da70b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/state.json",
+              "sha256": "0705d740e7d0d7dcbd651e7e7bf3872f9fa40f8e2759b96b8a9b29df55c5b447"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/update-available.png",
+              "sha256": "2674a3511e93190c306c263073c3ecda88236f32e8d49b2849babdd8194b8ee1"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-x64",
+      "state": "failed-recovery",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-x64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/terminal.png",
+              "sha256": "7e6776d450986aefefd4492efb3ef7eca688f4f959ec132af22e7aa7b5adb570"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/process.json",
+              "sha256": "344046df98cc4310533f7dcd60b38dcf52173bc3226c35e95eb7bf924c91a02a"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/state.json",
+              "sha256": "2ef52c41004db12ba12df60f34866f6a1d9109d9a01f4e36e2c3dc9d6dc76e07"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/update-rejected.png",
+              "sha256": "96372833132cba25265e9a4fde270291b49a077d69d78b9faf40e3835a3a560e"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/terminal.png",
+              "sha256": "7d5a9a28e96fa8d0c83ddb6a3eadfdb0820cfd9a63aa7c2c1fa985c4d108140c"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/process.json",
+              "sha256": "eca321e9a673b608370bfe9658455677c3bc6bac146d5f35956ca597046da70b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/state.json",
+              "sha256": "0705d740e7d0d7dcbd651e7e7bf3872f9fa40f8e2759b96b8a9b29df55c5b447"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/update-rejected.png",
+              "sha256": "96372833132cba25265e9a4fde270291b49a077d69d78b9faf40e3835a3a560e"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "caseId": "updater",
+      "platformId": "electron-linux-x64",
+      "state": "installed",
+      "entrypoint": "settings",
+      "configurationId": "debian-13.8-x64-deb-loopback-full-download",
+      "stage": "p01-release-reference",
+      "result": "pass",
+      "runs": [
+        {
+          "role": "incumbent-first",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/terminal.png",
+              "sha256": "7e6776d450986aefefd4492efb3ef7eca688f4f959ec132af22e7aa7b5adb570"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/process.json",
+              "sha256": "344046df98cc4310533f7dcd60b38dcf52173bc3226c35e95eb7bf924c91a02a"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/state.json",
+              "sha256": "2ef52c41004db12ba12df60f34866f6a1d9109d9a01f4e36e2c3dc9d6dc76e07"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/a/update-reopened.png",
+              "sha256": "29d88c34ff993825c958f3d730b2b047fa24f7897cdcef252d57a148e666ec11"
+            }
+          ]
+        },
+        {
+          "role": "incumbent-repeat",
+          "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "serverImplementation": "Node",
+          "serverSourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+          "fixtureId": "debian-desktop-update",
+          "environment": {
+            "osVersion": "Debian 13.8",
+            "arch": "x64",
+            "clientVersion": "0.1.17",
+            "installerAssetDigest": "31ecd16a6cc3b63bce892aa8f37d24fd8e569acf0461260b3755366890ed59cf",
+            "origin": "desktop loopback feed",
+            "connectionMode": "loopback"
+          },
+          "artifacts": [
+            {
+              "kind": "terminal-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/terminal.png",
+              "sha256": "7d5a9a28e96fa8d0c83ddb6a3eadfdb0820cfd9a63aa7c2c1fa985c4d108140c"
+            },
+            {
+              "kind": "process-transcript",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/process.json",
+              "sha256": "eca321e9a673b608370bfe9658455677c3bc6bac146d5f35956ca597046da70b"
+            },
+            {
+              "kind": "state-receipt",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/state.json",
+              "sha256": "0705d740e7d0d7dcbd651e7e7bf3872f9fa40f8e2759b96b8a9b29df55c5b447"
+            },
+            {
+              "kind": "updater-screenshot",
+              "path": "observations/electron-linux-x64/deb-update/witnessed/b/update-reopened.png",
+              "sha256": "a02f9473fa62bf68545a9e044b924395daf5e8b08e44733eaed33104df342c27"
+            }
+          ]
         }
       ]
     }

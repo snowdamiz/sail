@@ -264,6 +264,66 @@ fn verifies_both_published_oci_lifecycle_manifests() {
 }
 
 #[test]
+fn verifies_both_published_debian_updaters() {
+    for platform in ["electron-linux-arm64", "electron-linux-x64"] {
+        for state in ["available", "failed-recovery", "installed"] {
+            let result = Fixture::process("updater", state, platform).run();
+            assert!(
+                result.status.success(),
+                "{platform}/{state}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["verifiedDebianUpdaterObservations"], 1);
+        }
+    }
+}
+
+#[test]
+fn rejects_a_debian_updater_when_the_retry_skips_the_published_manifest() {
+    let mut fixture = Fixture::process("updater", "failed-recovery", "electron-linux-arm64");
+    fixture.edit_process_json(0, "process-transcript", |process| {
+        process["feed"]["requests"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|request| request[2] == true);
+    });
+    fixture.rejects("Debian updater did not retry the target download with the published manifest");
+}
+
+#[test]
+fn rejects_a_debian_updater_when_the_repeat_reuses_the_first_capture() {
+    let mut fixture = Fixture::process("updater", "installed", "electron-linux-x64");
+    let runs = &mut fixture.catalog["observations"][0]["runs"];
+    runs[1]["artifacts"] = runs[0]["artifacts"].clone();
+    fixture.rejects("Debian updater references reuse one installation");
+}
+
+#[test]
+fn rejects_a_debian_updater_screenshot_from_a_different_phase() {
+    let mut fixture = Fixture::process("updater", "available", "electron-linux-arm64");
+    let rejected = Fixture::process("updater", "failed-recovery", "electron-linux-arm64");
+    let image = rejected.catalog["observations"][0]["runs"][0]["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|artifact| artifact["kind"] == "updater-screenshot")
+        .unwrap();
+    fixture.copy(
+        &fixture.repo.join("tests/migration/incumbent"),
+        &image["path"],
+    );
+    let artifacts = fixture.catalog["observations"][0]["runs"][0]["artifacts"]
+        .as_array_mut()
+        .unwrap();
+    *artifacts
+        .iter_mut()
+        .find(|artifact| artifact["kind"] == "updater-screenshot")
+        .unwrap() = image.clone();
+    fixture.rejects("Debian updater screenshot does not show the claimed phase");
+}
+
+#[test]
 fn rejects_an_oci_release_reference_with_the_other_architecture_digest() {
     let mut fixture = Fixture::process("cli-open", "start", "oci-linux-arm64");
     let amd64 = Fixture::process("cli-open", "start", "oci-linux-amd64");

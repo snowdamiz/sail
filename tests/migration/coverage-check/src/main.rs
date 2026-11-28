@@ -12,9 +12,9 @@ use std::{
 
 use catalog::{Catalog, Cell, Inventory, OpenItem};
 use evidence::{
-    Evidence, is_hex, oci_manifest, read_json, render_cli_terminal, render_oci_terminal,
-    render_service_terminal, verify_linux_cli_lifecycle, verify_oci_lifecycle,
-    verify_reference_pair, verify_service_upgrade,
+    Evidence, is_hex, oci_manifest, read_json, render_cli_terminal, render_deb_update_terminal,
+    render_oci_terminal, render_service_terminal, verify_deb_update, verify_linux_cli_lifecycle,
+    verify_oci_lifecycle, verify_reference_pair, verify_service_upgrade,
 };
 
 #[derive(Serialize)]
@@ -31,6 +31,7 @@ struct Report {
     verified_cli_reference_observations: usize,
     verified_oci_reference_observations: usize,
     verified_service_upgrade_observations: usize,
+    verified_debian_updater_observations: usize,
     supplemental_receipts: usize,
     open_matrix_items: Vec<OpenItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -252,6 +253,7 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
     let mut verified_cli_references = 0;
     let mut verified_oci_references = 0;
     let mut verified_service_upgrades = 0;
+    let mut verified_debian_updates = 0;
     for observation in &catalog.observations {
         let cell = &observation.cell;
         let label = format!(
@@ -473,6 +475,11 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
                         .with_context(|| label.clone())?;
                     verified_service_upgrades += 1;
                 }
+                ("updater", "electron-linux-arm64" | "electron-linux-x64", _) => {
+                    verify_deb_update(&evidence, &inventory, observation)
+                        .with_context(|| label.clone())?;
+                    verified_debian_updates += 1;
+                }
                 _ => anyhow::bail!("no process verifier for passing release reference: {label}"),
             }
         }
@@ -503,6 +510,7 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
         verified_cli_reference_observations: verified_cli_references,
         verified_oci_reference_observations: verified_oci_references,
         verified_service_upgrade_observations: verified_service_upgrades,
+        verified_debian_updater_observations: verified_debian_updates,
         supplemental_receipts: supplemental.len(),
         open_matrix_items: catalog.open_matrix_items,
         missing: list_missing.then(|| {
@@ -520,6 +528,7 @@ fn main() -> Result<()> {
         Some("--render-cli") => Some(render_cli_terminal),
         Some("--render-oci") => Some(render_oci_terminal),
         Some("--render-service") => Some(render_service_terminal),
+        Some("--render-deb-update") => Some(render_deb_update_terminal),
         _ => None,
     };
     if let Some(render) = render {

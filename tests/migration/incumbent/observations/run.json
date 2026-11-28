@@ -704,5 +704,20 @@
       }
     },
     "scope": "Two isolated published v0.1.17 Linux Chromium homes opened the same seeded long and empty threads. Character 2,500 of the expanded message stayed at 48 CSS pixels as the timeline narrowed from 1,440 to 900 CSS pixels. Focus moved to Open a surface, then to the empty thread composer. All three screenshots per run matched. Candidate comparisons and timing remain open."
+  },
+  "debianDesktopUpdaterWitnesses": {
+    "scope": "Two independent retained Debian 13.8 installations per architecture under Xvfb. Both published packages were rehashed and their bundled ASARs matched each checkpoint. The bad checksum kept the predecessor running. The published retry installed with dpkg, relaunched the app and reopened the saved Replay thread.",
+    "configurations": {
+      "arm64": {
+        "execution": "native ARM64 execution within a Debian arm64 container",
+        "path": "electron-linux-arm64/deb-update/witnessed",
+        "states": ["available", "failed-recovery", "installed"]
+      },
+      "x64": {
+        "execution": "amd64 emulation within a Debian amd64 container",
+        "path": "electron-linux-x64/deb-update/witnessed",
+        "states": ["available", "failed-recovery", "installed"]
+      }
+    }
   }
 }

@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "containerSha256": "5aa17c98220ddeffbef7e011fc4c5564bebd803b138aaaf9902d1756b15a535c",
+  "seedDatabaseSha256": "84b10b976c546179059ed6200c7e6e5ef2c883ee9cbf6795c0c85c2995f1adbd",
+  "fingerprints": {
+    "before": {
+      "messages": "f43a5141ecb019bc1e7cb6a32925600c5414a3d2d0310fb68aa228c1420433f5",
+      "runs": "47828771de717dca1fd8a0d75397dc09f74f73f5cf57a5e6ba7e8e410129e5f4"
+    },
+    "afterChecksumRejection": {
+      "messages": "f43a5141ecb019bc1e7cb6a32925600c5414a3d2d0310fb68aa228c1420433f5",
+      "runs": "47828771de717dca1fd8a0d75397dc09f74f73f5cf57a5e6ba7e8e410129e5f4"
+    },
+    "afterInstall": {
+      "messages": "f43a5141ecb019bc1e7cb6a32925600c5414a3d2d0310fb68aa228c1420433f5",
+      "runs": "47828771de717dca1fd8a0d75397dc09f74f73f5cf57a5e6ba7e8e410129e5f4"
+    }
+  },
+  "screenshots": {
+    "available": "cf96d143be724ef03d203cf8c8d745d2b2e2a00d164513a87a382337d8ebe6ea",
+    "failed-recovery": "b4515169b84a1e0ad6aed1f51aa4241d39cba25aa2db24b6a1ca0972ccdfa307",
+    "installed": "15720f238c1f1b371096eedf607704c7718778b36b8f612811d8feafab30e1c0"
+  }
+}

@@ -137,6 +137,8 @@ Run [the saved-thread fingerprint check](upgrade_state.py) against the fixture d
 
 The [arm64 receipt](../observations/electron-linux-arm64/deb-update/receipt.json) and [x64 receipt](../observations/electron-linux-x64/deb-update/receipt.json) record the checks for the packaged updater through sudo and dpkg. The x64 run used amd64 emulation. Interactive privilege prompts and the public network feed need separate runs.
 
+Use `python3 runtime/retain-deb-update.py ARCH BEFORE_RELEASE AFTER_RELEASE SEED FIRST REPEAT OUT THREAD` from `tests/migration/incumbent` to verify two retained capture directories. The verifier reads their container IDs, update logs, full state checkpoints, and screenshots. It also rehashes both release packages and compares each installed ASAR with the one in its package. Format the two JSON receipts in each output directory, then run `sail-migration-coverage --render-deb-update DIRECTORY` to render their terminal summary. The coverage audit binds the phase screenshot and both receipts to the witnessed installation.
+
 ## Published OCI runtime
 
 The [OCI receipt](v0.1.17-oci.json) records both platform manifests from the pinned v0.1.17 index. Run the default image entrypoint with port 8080 published to loopback and a fresh writable `/data` mount for each case. Run the [wire checker](../../wire/README.md) against the fresh container, using `docker exec … t3` to issue its fixture sessions. For the copied case, put the isolated Replay database under `/data/sail/userdata/` before launch, then read the saved thread with `docker exec … t3 thread show --json`.
