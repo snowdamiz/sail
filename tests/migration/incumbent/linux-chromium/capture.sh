@@ -16,6 +16,7 @@ case "${2:-}" in
   --stop-relink) touch "$root/stop-relink" ;;
   --read-only) touch "$root/read-only" ;;
   --send-once) touch "$root/send-once" ;;
+  --replay-resume) touch "$root/replay-resume" ;;
   "") ;;
   *) exit 2 ;;
 esac
@@ -107,6 +108,12 @@ if (root / "stop-relink").is_file():
             ],
         },
     }
+if (root / "replay-resume").is_file():
+    replay = settings["providerInstances"]["devReplay"]["config"]
+    replay["commandArgs"] = [
+        "/fixture/linux-chromium/hold-replay.mjs", replay["commandArgs"][0],
+        str(root / "held-replay.json"), str(root / "resume-provider"),
+    ]
 (root / "state/userdata/settings.json").write_text(json.dumps(settings))
 PY
 
@@ -115,9 +122,10 @@ export SAIL_HOME="$root/state"
 export T3CODE_HOME="$root/state"
 export T3CODE_TELEMETRY_ENABLED=false
 export T3CODE_SERVER_BROWSER_SANDBOX=0
-if [ -f "$root/version-rejection" ] || [ -f "$root/display" ] || [ -f "$root/stop-relink" ] || [ -f "$root/read-only" ] || [ -f "$root/send-once" ]; then
-  export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture"
-fi
+case "${2:-}" in
+  --version-rejection|--display|--stop-relink|--read-only|--send-once|--replay-resume)
+    export T3CODE_ENVIRONMENT_LABEL="Compatibility fixture" ;;
+esac
 cli="$root/runtime/t3"
 test "$("$cli" --version)" = "t3 v$edition"
 "$cli" serve --base-dir "$root/state" --host 127.0.0.1 --port 47717 --startup-pairing off \
@@ -176,6 +184,10 @@ elif [ -f "$root/read-only" ]; then
   done
 elif [ -f "$root/send-once" ]; then
   for state in draft accepted-reply-lost reconnected; do
+    test -s "$root/$state/capture.png"
+  done
+elif [ -f "$root/replay-resume" ]; then
+  for state in streaming disconnected-between-chunks cursor-replayed; do
     test -s "$root/$state/capture.png"
   done
 else

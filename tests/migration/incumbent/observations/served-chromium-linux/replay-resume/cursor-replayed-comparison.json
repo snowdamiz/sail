@@ -1,0 +1,20 @@
+{
+  "fixtureId": "replay-resume",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/a/cursor-replayed/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/b/cursor-replayed/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/cursor-replayed-diff.png",
+    "baselineSize": [1280, 1200],
+    "candidateSize": [1280, 1200],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "183ef0134b0b492e3cad1ec204250aa79d4b604e633496a406a7fd0b74c59974",
+    "candidateReceipt": "3c7eaa5abe0615d5c8b8c22f15f188f89f92fabd42e4e61d0084c474320fd90b",
+    "diff": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+  }
+}

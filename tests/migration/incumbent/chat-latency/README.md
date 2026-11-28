@@ -30,4 +30,12 @@ Pair through the gate's loopback origin. Open `latency-00`, type **Give me a sho
 
 After the reply settles, expand **Worked for…** and check all three messages in order. Verify one accepted dispatch receipt and one completed run in the scratch database. Check that the stored receipt sequence matches the two wire responses. [Published v0.1.17 send-once receipt](../observations/served-chromium-macos/send-once/receipt.json)
 
-For Linux Chromium, mount `tests/migration/wire` at `/wire` read-only and append `--send-once` to the [Linux capture command](../README.md#linux). The probe seeds a fresh thread, takes the draft screenshot, and submits once. The gate holds reconnects after it drops the accepted reply. The probe captures the reconnecting view with the Send spinner paused at its first frame, resumes the animation, and restores access. The recovery capture follows the full transcript check in the original browser document. [Linux Chromium comparison receipts](../observations/served-chromium-linux/send-once/)
+For Linux Chromium, mount `tests/migration/wire` at `/wire` read-only and append `--send-once` to the [Linux capture command](../README.md#linux). The probe seeds a fresh thread, takes the draft screenshot, and submits once. The gate drops the accepted reply and holds reconnects. Restore requires a refused upgrade from the original browser cookie, and the retry must use a new upgrade after restore. The gate records the retry receipt after its WebSocket write succeeds.
+
+The offline capture samples the original Send spinner and live activity shimmer at their first frame when the work timer reads **Working for 8s**. The probe expands the work group and checks all three messages immediately before and after the recovery screenshot in the original document. [Linux Chromium comparison receipts](../observations/served-chromium-linux/send-once/)
+
+## Capture the Linux Chromium cursor replay
+
+Use the same mounts and append `--replay-resume` to the [Linux capture command](../README.md#linux). The fixture pauses Replay after two reply chunks. Close the browser socket after it acknowledges the partial reply. Capture the active and offline views at work timer readings of 12 s and 18 s, then let the provider complete while the gate holds reconnects.
+
+Restore access after the completed run commits its checkpoint. Check that the new socket requests the acknowledged cursor and replays through the synchronization marker without a snapshot. The audit applies the recorded message updates in cursor order and checks the resulting transcript against SQLite and both browser reads. [Linux Chromium cursor replay comparisons](../observations/served-chromium-linux/replay-resume/)

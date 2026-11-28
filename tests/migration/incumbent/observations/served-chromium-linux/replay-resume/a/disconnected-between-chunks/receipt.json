@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "fixtureId": "replay-resume",
+  "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "client": "Sail 0.1.17 in Google Chrome for Testing 158.0.8127.88",
+  "server": "Node 0.1.17",
+  "profile": {
+    "surface": "server-served-web",
+    "platform": "Debian 12.15 arm64",
+    "origin": "server-served loopback",
+    "browser": "Chrome/158.0.0.0",
+    "locale": "en",
+    "theme": "light",
+    "motion": "standard",
+    "fonts": [
+      "-apple-system, BlinkMacSystemFont, \"Inter Variable\", \"Segoe UI\", system-ui, sans-serif"
+    ],
+    "viewport": {
+      "width": 640,
+      "height": 600,
+      "scale": 2,
+      "zoom": 1
+    }
+  },
+  "coverage": {
+    "caseId": "replay-resume",
+    "platformId": "served-chromium-linux",
+    "state": "disconnected-between-chunks",
+    "entrypoint": "chat",
+    "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
+  },
+  "captureRunId": "cedb942d-f82f-499e-a2a8-000864e996ea",
+  "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
+  "screenshotSha256": "01cb0df5b2b17c5b4ecdd24e1f5dc9d35609811d5a3971e170a83117c82bab79",
+  "stateReceiptSha256": "34d7f3bfb629781ccb90ead087088e76a26feda9f2c7f1bec983d96897b6e3f7",
+  "trace": [
+    {
+      "action": "observeVisiblePartialReply",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": false,
+        "code": null,
+        "table": [],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          ["assistant", "The project has a single math"]
+        ],
+        "workingLabel": "Working for 12s",
+        "stopVisible": true
+      }
+    },
+    {
+      "action": "disconnectAfterAcknowledgedChunk",
+      "observed": {
+        "title": "Compatibility replay 00",
+        "draft": "",
+        "submitAvailable": false,
+        "promptRows": ["Give me a short tour"],
+        "finalReply": false,
+        "reconnecting": true,
+        "code": null,
+        "table": [],
+        "orderedMessages": [
+          ["user", "Give me a short tour"],
+          ["assistant", "The project has a single math"]
+        ],
+        "workingLabel": "Working for 18s",
+        "stopVisible": true
+      }
+    }
+  ]
+}

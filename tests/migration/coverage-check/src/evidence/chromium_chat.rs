@@ -7,6 +7,7 @@ use super::{Capture, Evidence, capture_witness, is_hex, one_artifact};
 use crate::catalog::{Observation, Run};
 
 mod read_only;
+mod replay_resume;
 mod send_once;
 mod stop_relink;
 
@@ -28,6 +29,8 @@ pub(super) fn verify(
         "version-rejection" => "versionStates",
         "stop-turn" | "session-revoked" => "stopRelinkStates",
         "read-only-chat" => "readOnlyStates",
+        "chat-turn" if name == "streaming" => "replayResumeStates",
+        "replay-resume" => "replayResumeStates",
         "chat-turn" | "send-once" => "sendOnceStates",
         _ => anyhow::bail!("unknown Linux Chromium capture case {case}"),
     }];
@@ -75,6 +78,10 @@ pub(super) fn verify(
         "approval" => verify_approval(&state, records, name, capture)?,
         "stop-turn" | "session-revoked" => stop_relink::verify(records, case, name, capture)?,
         "read-only-chat" => read_only::verify(&state, records, name, capture)?,
+        "chat-turn" if name == "streaming" => {
+            replay_resume::verify(&state, records, case, name, capture)?
+        }
+        "replay-resume" => replay_resume::verify(&state, records, case, name, capture)?,
         "chat-turn" | "send-once" => send_once::verify(&state, records, case, name, capture)?,
         "browser-preview" => verify_browser_preview(&state, &record["observed"], name, capture)?,
         "disconnect-recover" => {

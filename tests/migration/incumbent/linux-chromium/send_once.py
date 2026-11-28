@@ -1,132 +1,44 @@
-from contextlib import closing, contextmanager
+from contextlib import closing
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
-import re
 import sqlite3
-import subprocess
 import time
-from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from browser_capture import PROFILE, REPLAY_CODE, REPLAY_TABLE, SETTLE, snapshot
+from browser_capture import REPLAY_CODE, REPLAY_TABLE
+from browser_replay import (
+    BANNER, COMPOSER, PROMPT, SUBMIT, THREAD, capture, evaluate, gate_request,
+    open_replay_thread, reveal_recovered_transcript, seed, wire_gate,
+)
 
 
-THREAD = "latency-00"
-TITLE = "Compatibility replay 00"
-PROMPT = "Give me a short tour"
-BANNER = "Compatibility fixture is reconnecting"
-COMPOSER = f'main [contenteditable="true"][aria-label="Message {TITLE}"]'
-SUBMIT = 'main button[aria-label="Submit message"]'
-WORK_GROUP = 'main button[aria-expanded]:has-text("Worked for ")'
-OBSERVE = """(selector => {
-  const main = document.querySelector("main");
-  const composer = main.querySelector(selector);
-  const code = main.querySelector(".chat-markdown-shiki pre code");
-  const profile = """ + PROFILE + """;
-  if (code) profile.fonts.push(getComputedStyle(code).fontFamily);
-  const submit = main.querySelector('button[aria-label="Submit message"]');
-  return {
-    document: {path: location.pathname, timeOrigin: performance.timeOrigin},
-    profile,
-    observed: {
-      title: main.querySelector("h2")?.textContent ?? null,
-      draft: composer?.innerText.trim() ?? null,
-      submitAvailable: !!submit && !submit.disabled,
-      promptRows: [...main.querySelectorAll('[data-message-role="user"]')]
-        .map(row => row.querySelector(".chat-markdown")?.innerText.trim()),
-      finalReply: main.innerText.includes("This turn is a replay."),
-      reconnecting: main.innerText.includes("Compatibility fixture is reconnecting"),
-      code: code?.innerText.trim() ?? null,
-      table: [...(main.querySelector("table")?.rows ?? [])].map(
-        row => [...row.cells].map(cell => cell.innerText.trim())),
-    },
-  };
-})"""
-TRANSCRIPT = r"""[...document.querySelectorAll("main [data-message-role]")].map(row =>
-  [row.dataset.messageRole, row.querySelector(".chat-markdown")?.innerText.replace(/\s+/g, " ").trim()])"""
-SCROLL_TO_END = """(() => {
-  const timeline = document.querySelector(".messages-timeline-scroll");
-  if (!timeline) return false;
-  timeline.scrollTo({top: timeline.scrollHeight, behavior: "instant"});
-  return true;
-})()"""
-PAUSE_SPINNER = """(async () => {
+PAUSE_PENDING = """(async () => {
   const glyph = document.querySelector('main button[aria-busy="true"] svg[role="status"]');
   const spin = glyph?.getAnimations().find(animation => animation.animationName === "spin");
-  if (!spin) return false;
-  spin.pause();
-  spin.currentTime = 0;
-  await spin.ready;
-  window.fixtureSendSpinner = spin;
-  return spin.playState === "paused" && spin.currentTime === 0;
+  if (!spin) return null;
+  const pending = document.querySelector("main").getAnimations({subtree: true}).filter(animation =>
+    animation === spin || (animation.playState === "running" && animation.effect?.getComputedTiming().endTime === Infinity)
+  );
+  for (const animation of pending) {
+    animation.pause();
+    animation.currentTime = 0;
+  }
+  await Promise.all(pending.map(animation => animation.ready));
+  window.fixturePendingAnimations = pending;
+  return pending.every(animation => animation.playState === "paused" && animation.currentTime === 0)
+    ? pending.map(animation => animation.animationName).sort()
+    : null;
 })()"""
-RESUME_SPINNER = "window.fixtureSendSpinner?.play()"
-
-
-def evaluate(call, tab, expression):
-    return call("preview_evaluate", **tab, expression=expression)["value"]
-
-
-def seed(root, command):
-    workspace = root / "recovery-project"
-    command(["git", "init", "--quiet", "--initial-branch=main", workspace])
-    token = command([
-        root / "runtime/t3", "auth", "session", "issue", "--base-dir", root / "state", "--token-only",
-        "--scope", "orchestration:read", "--scope", "orchestration:operate",
-    ]).strip()
-    observed = command(
-        ["/usr/local/bin/node", "/fixture/chat-latency/seed.mjs", "http://127.0.0.1:47717", workspace, "1"],
-        env=os.environ | {"SAIL_WIRE_OPERATE_TOKEN": token},
-    )
-    assert json.loads(observed) == [THREAD]
-
-
-@contextmanager
-def gate(root):
-    log = root / "send-once-wire.ndjson"
-    with log.open("w") as output, subprocess.Popen(
-        ["/usr/local/bin/node", "/fixture/send-once-gate.mjs", "47717", THREAD, "--hold"],
-        stdout=output, stderr=output, env=os.environ | {"SAIL_MIGRATION_WS_MODULE": "/usr/share/nodejs/ws"},
-    ) as proxy:
-        try:
-            deadline = time.monotonic() + 12
-            while time.monotonic() < deadline and proxy.poll() is None:
-                if bound := re.search(r"^Listening on (127\.0\.0\.1:[0-9]+)$", log.read_text(), re.M):
-                    yield "http://" + bound[1], log
-                    return
-                time.sleep(0.05)
-            raise RuntimeError("The send receipt gate did not start")
-        finally:
-            if proxy.poll() is None:
-                proxy.terminate()
-                try:
-                    proxy.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proxy.kill()
-                    proxy.wait()
-
-
-def gate_request(origin, action, method="GET"):
-    with urlopen(Request(origin + "/__send_once/" + action, method=method), timeout=5) as response:
-        return json.load(response)
-
-
-def capture(root, call, tab, name, document, details):
-    call("preview_act", **tab, action="hover", x=1, y=45)
-    evaluate(call, tab, SETTLE)
-    state = evaluate(call, tab, f"({OBSERVE})({json.dumps(COMPOSER)})")
-    assert state.pop("document") == document
-    assert state["observed"]["title"] == TITLE
-    state["observed"].update(details)
-    return snapshot(root, call, tab, name, state)
+RESUME_PENDING = "window.fixturePendingAnimations?.forEach(animation => animation.play())"
+OFFLINE_TIMER = "Working for 8s"
 
 
 def verify_persisted(database, events, expected_messages):
     assert [event["event"] for event in events] == ["send", "receipt-dropped", "restored", "send", "receipt-delivered"]
     sent, dropped, restored, retried, delivered = events
-    assert sent["connection"] != retried["connection"] and sent["commandId"] == retried["commandId"]
+    assert sent["connection"] <= restored["openedThrough"] < retried["connection"]
+    assert sent["commandId"] == retried["commandId"]
     assert sent["commandSha256"] == retried["commandSha256"] and restored["blockedAttempts"] > 0
     assert (sent["connection"], sent["requestId"]) == (dropped["connection"], dropped["requestId"])
     assert (retried["connection"], retried["requestId"]) == (delivered["connection"], delivered["requestId"])
@@ -165,14 +77,8 @@ def verify_persisted(database, events, expected_messages):
 def capture_send_once(root, source, call, prepare, command):
     seed(root, command)
     states = {}
-    with gate(root) as (origin, log):
-        tab, seed_path, identity = prepare(call, source, origin)
-        path = seed_path.rsplit("/", 1)[0] + "/" + THREAD
-        call("preview_navigate", **tab, url=origin + path)
-        call("preview_wait_for", **tab, selector=COMPOSER)
-        call("preview_wait_for", **tab, text="Showcase")
-        document = evaluate(call, tab, "({path: location.pathname, timeOrigin: performance.timeOrigin})")
-        assert document["path"] == path
+    with wire_gate(root, "send-once-gate.mjs", "send-once-wire.ndjson", "--hold") as (origin, log):
+        tab, document, identity = open_replay_thread(call, source, prepare, origin)
         call("preview_act", **tab, action="type", selector=COMPOSER, text=PROMPT)
         states["draft"] = capture(root, call, tab, "draft", document, {})
         draft = states["draft"]["observed"]
@@ -182,39 +88,34 @@ def capture_send_once(root, source, call, prepare, command):
         call("preview_wait_for", **tab, text=BANNER, timeoutMs=25000)
         deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
-            status = gate_request(origin, "status")
+            status = gate_request(origin, "/__send_once/status")
             if status["blockedAttempts"] > 0:
                 break
             time.sleep(0.05)
         assert status["held"] and status["receiptDropped"] and not status["receiptDelivered"]
         assert status["blockedAttempts"] > 0
-        assert evaluate(call, tab, PAUSE_SPINNER)
+        call("preview_wait_for", **tab, text=OFFLINE_TIMER)
+        animations = evaluate(call, tab, PAUSE_PENDING)
+        assert animations and "spin" in animations
         try:
             states["accepted-reply-lost"] = capture(root, call, tab, "accepted-reply-lost", document, {
-                "receiptDropped": True, "retryBlockedBeforeRestore": True, "spinnerAtStart": True,
+                "receiptDropped": True, "retryBlockedBeforeRestore": True, "pendingAnimationsAtStart": animations,
+                "workingLabel": OFFLINE_TIMER,
             })
         finally:
-            evaluate(call, tab, RESUME_SPINNER)
+            evaluate(call, tab, RESUME_PENDING)
         assert states["accepted-reply-lost"]["observed"]["reconnecting"]
+        assert evaluate(call, tab, f"document.body.innerText.includes({json.dumps(OFFLINE_TIMER)})")
 
-        restored = gate_request(origin, "restore", "POST")
+        restored = gate_request(origin, "/__send_once/restore", "POST")
         assert not restored["held"] and restored["receiptDropped"] and not restored["receiptDelivered"]
         call("preview_wait_for", **tab, text="This turn is a replay.", timeoutMs=45000)
         call("preview_wait_for", **tab, selector="main .chat-markdown-shiki pre code .line:first-child")
-        assert gate_request(origin, "status")["receiptDelivered"]
-        call("preview_wait_for", **tab, selector=WORK_GROUP)
-        call("preview_act", **tab, action="click", selector=WORK_GROUP + '[aria-expanded="false"]')
-        call("preview_wait_for", **tab, selector=WORK_GROUP + '[aria-expanded="true"]')
-        rendered = evaluate(call, tab, TRANSCRIPT)
-        frozen = json.loads(
-            Path("/fixture/observations/served-chromium-macos/send-once/receipt.json").read_text()
-        )
-        assert rendered == frozen["runs"][0]["browser"]["ordered"]
-        call("preview_act", **tab, action="click", selector=WORK_GROUP + '[aria-expanded="true"]')
-        assert evaluate(call, tab, SCROLL_TO_END)
+        assert gate_request(origin, "/__send_once/status")["receiptDelivered"]
+        reveal_recovered_transcript(call, tab)
         states["reconnected"] = capture(root, call, tab, "reconnected", document, {
-            "orderedMessages": rendered, "sameBrowserDocument": True, "receiptDelivered": True,
-        })
+            "sameBrowserDocument": True, "receiptDelivered": True,
+        }, full_transcript=True)
         recovered = states["reconnected"]["observed"]
         assert recovered["draft"] == "" and recovered["promptRows"] == [PROMPT] and recovered["finalReply"]
         assert not recovered["reconnecting"] and recovered["code"] == REPLAY_CODE and recovered["table"] == REPLAY_TABLE

@@ -46,7 +46,7 @@ export function startLoopbackWireProxy({ port, upstreamPort, onHttp, onSocket, a
       socket.destroy();
       return;
     }
-    if (allowUpgrade && !allowUpgrade()) {
+    if (allowUpgrade && !allowUpgrade(request)) {
       socket.end(
         "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
       );
@@ -66,10 +66,18 @@ export function startLoopbackWireProxy({ port, upstreamPort, onHttp, onSocket, a
         browser.on("error", () => upstream.terminate());
         browser.on("close", () => upstream.terminate());
         upstream.on("close", () => browser.terminate());
-        const hooks = onSocket(browser);
+        const hooks = onSocket(browser, request);
         upstream.on("message", (data, binary) => {
-          const forward = () => {
-            if (browser.readyState === WebSocket.OPEN) browser.send(data, { binary });
+          const forward = (sent) => {
+            if (browser.readyState !== WebSocket.OPEN) return;
+            browser.send(
+              data,
+              { binary },
+              sent &&
+                ((error) => {
+                  if (!error) sent();
+                }),
+            );
           };
           if (hooks.toClient) hooks.toClient(data, binary, forward);
           else forward();

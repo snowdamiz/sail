@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "captureRunId": "d23d756c-02d3-4144-9e60-0895cdc4e079",
+  "captureRunId": "3bb89062-c85b-4a91-9d19-621731c1b382",
   "sourceSha": "18fd0e5d66291fc007163512d783d7268218db16",
   "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
   "arch": "arm64",
   "osVersion": "Debian 12.15",
   "browser": "Google Chrome for Testing 158.0.8127.88",
   "pairing": "browser-session-cookie",
-  "runtimeOwnerSha256": "77c211b3c3dbbef27352fed6afdc6b61669aae7110510b4d09d4288e757c237a",
+  "runtimeOwnerSha256": "21eb46fb61510dd1f22086d2478a5da4916b1268b7aea947eb5cbdef9e783949",
   "sendOnceStates": {
     "draft": {
       "profile": {
@@ -64,9 +64,10 @@
         "table": [],
         "receiptDropped": true,
         "retryBlockedBeforeRestore": true,
-        "spinnerAtStart": true
+        "pendingAnimationsAtStart": ["live-activity-focus", "live-activity-focus-counter", "spin"],
+        "workingLabel": "Working for 8s"
       },
-      "screenshotSha256": "4b672eef1dc5e0098fba3a2ef85e933c6a55e48fa84acefdc177e9a4c045baac"
+      "screenshotSha256": "75b456d70c3d940e8253f4b05fd1e3ec6c6653bd395439291f3809ddff8de9a7"
     },
     "reconnected": {
       "profile": {
@@ -99,6 +100,8 @@
           ["Edit", "edit", "+4 lines"],
           ["Test", "execute", "12 passed"]
         ],
+        "sameBrowserDocument": true,
+        "receiptDelivered": true,
         "orderedMessages": [
           ["user", "Give me a short tour"],
           [
@@ -109,9 +112,7 @@
             "assistant",
             "Done I added clamp next to sum and the tests pass. Reads the manifest first Asks before it writes Streams a terminal result clamp(12, 0, 10); // 10 clamp(-3, 0, 10); // 0 Step Tool Result Read read 1 file Edit edit +4 lines Test execute 12 passed This turn is a replay. It costs nothing, so send it again as often as you need."
           ]
-        ],
-        "sameBrowserDocument": true,
-        "receiptDelivered": true
+        ]
       },
       "screenshotSha256": "832c53808080b390f17e87fea847f1ac355b1a512496370820c272a87cc0111b"
     }
@@ -121,8 +122,8 @@
       "event": "send",
       "connection": 3,
       "requestId": "19",
-      "commandId": "111079fe-a7ee-4afd-acff-297197ac559f",
-      "commandSha256": "d8f6d5ce0a3899b4e97ef79654bc3db640fa82df2da5d20702539a5dd20afc8d"
+      "commandId": "1d7f20ce-18a5-4156-976d-3221fcebbfd9",
+      "commandSha256": "cc5772ca45db786c3b69d77535faf84d55eab45a828108e39995cefb63dea39e"
     },
     {
       "event": "receipt-dropped",
@@ -134,26 +135,27 @@
     },
     {
       "event": "restored",
-      "blockedAttempts": 1
+      "blockedAttempts": 3,
+      "openedThrough": 3
     },
     {
       "event": "send",
       "connection": 4,
-      "requestId": "22",
-      "commandId": "111079fe-a7ee-4afd-acff-297197ac559f",
-      "commandSha256": "d8f6d5ce0a3899b4e97ef79654bc3db640fa82df2da5d20702539a5dd20afc8d"
+      "requestId": "24",
+      "commandId": "1d7f20ce-18a5-4156-976d-3221fcebbfd9",
+      "commandSha256": "cc5772ca45db786c3b69d77535faf84d55eab45a828108e39995cefb63dea39e"
     },
     {
       "event": "receipt-delivered",
       "connection": 4,
-      "requestId": "22",
+      "requestId": "24",
       "receipt": {
         "sequence": 104
       }
     }
   ],
   "server": {
-    "commandId": "111079fe-a7ee-4afd-acff-297197ac559f",
+    "commandId": "1d7f20ce-18a5-4156-976d-3221fcebbfd9",
     "receipt": {
       "sequence": 104
     },

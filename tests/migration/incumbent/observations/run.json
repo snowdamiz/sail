@@ -666,6 +666,27 @@
         "changedSteps": []
       }
     },
-    "scope": "Two isolated published v0.1.17 Linux Chromium installations captured a draft, dropped an accepted send receipt, and recovered the same reply in the original browser document. The gate verified identical command payloads on separate connections and returned the original receipt. Each database contained one accepted dispatch, one completed run and all three Replay messages. The offline capture uses the first frame of the original Send spinner. Candidate comparisons and timing remain open."
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations recovered one send after its accepted reply was dropped. Restore follows an upgrade refused from the original cookie. The gate checks the same payload on a fresh connection and records the original receipt after writing it. The original document has all ordered messages before and after the recovered capture. The offline capture samples pending animations at their first frame and the work timer at 8 s. Candidate comparisons and timing remain open."
+  },
+  "linuxChromiumReplayResume": {
+    "directory": "served-chromium-linux/replay-resume",
+    "comparisons": {
+      "streaming": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "disconnected-between-chunks": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      },
+      "cursor-replayed": {
+        "result": "pass",
+        "differentPixels": 0,
+        "changedSteps": []
+      }
+    },
+    "scope": "Two isolated published v0.1.17 Linux Chromium installations cut the browser connection after two visible Replay chunks. Both resumed cursor 127 on a fresh cookie-authenticated socket and acknowledged through 162 without requesting a snapshot. The 33 replay records reconstructed the exact completed SQLite transcript in both original tabs. The active and offline captures use fixed work timer readings. Candidate comparisons and timing remain open."
   }
 }

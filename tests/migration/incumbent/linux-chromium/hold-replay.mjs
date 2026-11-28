@@ -1,17 +1,28 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 
-const [replay, receipt] = process.argv.slice(2);
+const [replay, receipt, resumeMarker] = process.argv.slice(2);
 const child = NodeChildProcess.spawn(process.execPath, [replay], {
   stdio: ["pipe", "pipe", "inherit"],
 });
 const client = NodeReadline.createInterface({ input: process.stdin });
 const agent = NodeReadline.createInterface({ input: child.stdout });
 const chunks = [];
+const waiting = [];
 let promptId;
 let held = false;
 let cancelled = false;
+let watcher;
+
+function resumeIfRequested() {
+  if (!held || !NodeFS.existsSync(resumeMarker) || cancelled) return;
+  watcher.close();
+  held = false;
+  for (const line of waiting.splice(0)) process.stdout.write(line + "\n");
+  child.kill("SIGCONT");
+}
 
 client.on("line", (line) => {
   const message = JSON.parse(line);
@@ -29,15 +40,22 @@ client.on("line", (line) => {
 agent.on("line", (line) => {
   const message = JSON.parse(line);
   const update = message.params?.update;
-  if (held && message.method === "session/update") return;
-  if (!held && update?.sessionUpdate === "agent_message_chunk") {
+  if (held && message.method === "session/update") {
+    if (resumeMarker && !cancelled) waiting.push(line);
+    return;
+  }
+  if (chunks.length < 2 && update?.sessionUpdate === "agent_message_chunk") {
     chunks.push(update.content.text);
     if (chunks.length === 2) {
       if (!child.kill("SIGSTOP")) throw new Error("Could not hold the owned Replay process");
       held = true;
+      if (resumeMarker) {
+        watcher = NodeFS.watch(NodePath.dirname(resumeMarker), resumeIfRequested);
+        resumeIfRequested();
+      }
     }
   }
-  if (held && message.id === promptId && message.result?.stopReason !== undefined) {
+  if (chunks.length === 2 && message.id === promptId && message.result?.stopReason !== undefined) {
     NodeFS.writeFileSync(
       receipt,
       JSON.stringify({ chunks, cancelled, stopReason: message.result.stopReason }) + "\n",
@@ -47,6 +65,7 @@ agent.on("line", (line) => {
 });
 
 function stopChild() {
+  watcher?.close();
   if (held) child.kill("SIGCONT");
   child.kill();
 }

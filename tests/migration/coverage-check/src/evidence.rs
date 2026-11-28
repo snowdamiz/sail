@@ -191,7 +191,11 @@ impl ReferenceVerifier {
         match (cell.platform_id.as_str(), cell.case_id.as_str()) {
             ("electron-linux-arm64" | "electron-linux-x64", "chat-display") => Self::DesktopDisplay,
             ("served-chromium-linux", "chat-display") => Self::ChromiumDisplay,
-            ("served-chromium-linux", "chat-turn") if cell.state == "draft" => Self::ChromiumChat,
+            ("served-chromium-linux", "chat-turn")
+                if matches!(cell.state.as_str(), "draft" | "streaming") =>
+            {
+                Self::ChromiumChat
+            }
             (
                 "electron-linux-arm64" | "electron-linux-x64" | "served-chromium-linux",
                 "chat-link" | "palette-link",
@@ -200,7 +204,7 @@ impl ReferenceVerifier {
                 "served-chromium-linux",
                 "chat-view-states" | "disconnect-recover" | "browser-preview" | "approval"
                 | "version-rejection" | "stop-turn" | "session-revoked" | "read-only-chat"
-                | "send-once",
+                | "send-once" | "replay-resume",
             ) => Self::ChromiumChat,
             _ => Self::Archived,
         }

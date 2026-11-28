@@ -1,0 +1,20 @@
+{
+  "fixtureId": "replay-resume",
+  "baselineSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "candidateSha": "18fd0e5d66291fc007163512d783d7268218db16",
+  "changedSteps": [],
+  "pixels": {
+    "baseline": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/a/disconnected-between-chunks/capture.png",
+    "candidate": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/b/disconnected-between-chunks/capture.png",
+    "diff": "tests/migration/incumbent/observations/served-chromium-linux/replay-resume/disconnected-between-chunks-diff.png",
+    "baselineSize": [1280, 1200],
+    "candidateSize": [1280, 1200],
+    "differentPixels": 0,
+    "bounds": null
+  },
+  "artifactSha256": {
+    "baselineReceipt": "3530e2a320d51c6647f78ebf8c79898e27e3898d75621414fd24b0a62da7bcad",
+    "candidateReceipt": "8d7218f0e325e6655b53fefdb94809ea920206917a13d7a61ee1a2366d60c2c0",
+    "diff": "60631a484e69445f948da01c3209bfeea81c5f68ca580f9c52f5010458a9f513"
+  }
+}

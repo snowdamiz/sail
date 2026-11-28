@@ -29,10 +29,10 @@
     "entrypoint": "chat",
     "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
   },
-  "captureRunId": "c9f5468e-dc9a-401b-8f18-310691be84bb",
+  "captureRunId": "56107bf9-fca5-49ff-9f1b-673ffca394db",
   "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
-  "screenshotSha256": "4b672eef1dc5e0098fba3a2ef85e933c6a55e48fa84acefdc177e9a4c045baac",
-  "stateReceiptSha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec",
+  "screenshotSha256": "75b456d70c3d940e8253f4b05fd1e3ec6c6653bd395439291f3809ddff8de9a7",
+  "stateReceiptSha256": "d3bc03c69268f4332fcd3d1d9bdc151153efd6471953ebcf3a1e36fa4ce8caef",
   "trace": [
     {
       "action": "typeReplayPrompt",
@@ -60,7 +60,8 @@
         "table": [],
         "receiptDropped": true,
         "retryBlockedBeforeRestore": true,
-        "spinnerAtStart": true
+        "pendingAnimationsAtStart": ["live-activity-focus", "live-activity-focus-counter", "spin"],
+        "workingLabel": "Working for 8s"
       }
     }
   ]

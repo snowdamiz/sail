@@ -419,6 +419,12 @@ def capture():
         with preview_session() as call:
             capture_send_once(ROOT, source, call, prepare, command)
         return
+    if (ROOT / "replay-resume").is_file():
+        from replay_resume import capture_replay_resume
+
+        with preview_session() as call:
+            capture_replay_resume(ROOT, source, call, prepare, command)
+        return
     probe = Path("/fixture/settled-replay-browser.js").read_text().strip()
     if "captureRounds" in source:
         with preview_session() as call:

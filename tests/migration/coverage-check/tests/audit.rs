@@ -769,8 +769,29 @@ fn rejects_streaming_relabel_with_invented_ids_and_reformatted_states() {
         });
     }
     fixture.relabel_visual_case("chat-turn", "streaming");
+    fixture.rejects("missing observed capture witness");
+    fixture.relabel_visual_case("chat-scroll-position", "long-settled");
     fixture
         .rejects("passing visual reference lacks runtime verification or a pinned archived pair");
+}
+
+#[test]
+fn verifies_the_published_linux_chromium_cursor_replay() {
+    for (case, state) in [
+        ("chat-turn", "streaming"),
+        ("replay-resume", "disconnected-between-chunks"),
+        ("replay-resume", "cursor-replayed"),
+    ] {
+        let fixture = Fixture::visual(case, state, "served-chromium-linux");
+        let output = fixture.run();
+        assert!(
+            output.status.success(),
+            "{state}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["verifiedVisualReferenceObservations"], 1);
+    }
 }
 
 #[test]

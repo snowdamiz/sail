@@ -44,6 +44,11 @@
     "stateSha256": "60aec9f521cbca20ec463b3ad6d7a7a6a3ef260a2c708542440294decb507cd8",
     "caseIds": ["chat-view-states"]
   },
+  "3bb89062-c85b-4a91-9d19-621731c1b382": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "03efae726f4aecb353f414b9698a1dde399078c4e8712a11edd11b7358319322",
+    "caseIds": ["chat-turn", "send-once"]
+  },
   "49791ed6-e025-47cc-a8ac-58cf862cb5b9": {
     "platformId": "served-chromium-linux",
     "stateSha256": "f595ee31d1bfadb9fed8fe4322837af35c6243ec18da656f6ce40b07d4afd374",
@@ -54,10 +59,20 @@
     "stateSha256": "8f8d8b4921f82d68fc194080c7e4d8b52787a89395aeaf179e236b61da744d8a",
     "caseIds": ["disconnect-recover"]
   },
+  "514cbb92-653b-4ff6-bd0c-0519861f9bf4": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "5cd1db32ef8cb07bf0f8aea46a9df8b7de2c9c401bcc23afa44b33c3411af1ad",
+    "caseIds": ["chat-turn", "replay-resume"]
+  },
   "522cd6b7-2fa1-4962-b309-902a37504f99": {
     "platformId": "electron-linux-x64",
     "stateSha256": "b1282021d5442c6ca214037741c1e69ae6b7008cefe22b162e05a3483ba6dd76",
     "caseIds": ["chat-display"]
+  },
+  "56107bf9-fca5-49ff-9f1b-673ffca394db": {
+    "platformId": "served-chromium-linux",
+    "stateSha256": "d3bc03c69268f4332fcd3d1d9bdc151153efd6471953ebcf3a1e36fa4ce8caef",
+    "caseIds": ["chat-turn", "send-once"]
   },
   "7b9a4c9f-dd77-4aa7-aca3-49d5823600cc": {
     "platformId": "electron-linux-x64",
@@ -94,15 +109,10 @@
     "stateSha256": "25e94b71d0d8eb609a528e321e2d505b5990bf61d254a24cf1acdd06c88a1ae0",
     "caseIds": ["chat-link", "palette-link"]
   },
-  "c9f5468e-dc9a-401b-8f18-310691be84bb": {
+  "cedb942d-f82f-499e-a2a8-000864e996ea": {
     "platformId": "served-chromium-linux",
-    "stateSha256": "ca46b0f7bd3b3bd5669323f2e7c881348a6e8bf04993dbaf3beb63b1e692c1ec",
-    "caseIds": ["chat-turn", "send-once"]
-  },
-  "d23d756c-02d3-4144-9e60-0895cdc4e079": {
-    "platformId": "served-chromium-linux",
-    "stateSha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2",
-    "caseIds": ["chat-turn", "send-once"]
+    "stateSha256": "34d7f3bfb629781ccb90ead087088e76a26feda9f2c7f1bec983d96897b6e3f7",
+    "caseIds": ["chat-turn", "replay-resume"]
   },
   "d32a3b63-4fbc-4173-a8ae-92aec9acead0": {
     "platformId": "electron-linux-arm64",

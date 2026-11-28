@@ -12,8 +12,11 @@ let connectionCount = 0;
 let original;
 let acceptedReceipt;
 let replayed = false;
+let writingRetry = false;
 let held = false;
 let blockedAttempts = 0;
+let openedThrough;
+const upgradesAfterRestore = new WeakSet();
 function report(event) {
   process.stdout.write(`${JSON.stringify(event)}\n`);
 }
@@ -42,7 +45,8 @@ startLoopbackWireProxy({
       blockedAttempts > 0
     ) {
       held = false;
-      report({ event: "restored", blockedAttempts });
+      openedThrough = connectionCount;
+      report({ event: "restored", blockedAttempts, openedThrough });
       response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       response.end(JSON.stringify({ ...status, held }));
     } else {
@@ -50,12 +54,15 @@ startLoopbackWireProxy({
       response.end();
     }
   },
-  allowUpgrade() {
-    if (!held) return true;
-    blockedAttempts++;
+  allowUpgrade(request) {
+    if (!held) {
+      if (openedThrough !== undefined) upgradesAfterRestore.add(request);
+      return true;
+    }
+    if (request.headers.cookie === original.cookie) blockedAttempts++;
     return false;
   },
-  onSocket(browser) {
+  onSocket(browser, request) {
     const connection = ++connectionCount;
     let requestId;
     return {
@@ -77,9 +84,17 @@ startLoopbackWireProxy({
             NodeAssert.ok(acceptedReceipt, "Expected acceptance before retry");
             NodeAssert.equal(replayed, false, "Expected a single retry");
             NodeAssert.notEqual(connection, original.connection, "Expected a new connection");
+            if (mode === "--hold") {
+              NodeAssert.ok(
+                upgradesAfterRestore.has(request) && request.headers.cookie === original.cookie,
+                "Expected a fresh upgrade from the original browser cookie after restore",
+              );
+            }
             NodeAssert.deepEqual(frame.payload, original.command, "Retry changed the command");
           } else {
-            original = { connection, command: frame.payload };
+            const cookie = request.headers.cookie;
+            NodeAssert.ok(mode !== "--hold" || (typeof cookie === "string" && cookie.length > 0));
+            original = { connection, command: frame.payload, cookie };
           }
           requestId = String(frame.id);
           report({
@@ -117,10 +132,13 @@ startLoopbackWireProxy({
           return;
         }
         NodeAssert.equal(replayed, false, "Expected one replayed receipt");
+        NodeAssert.equal(writingRetry, false, "Expected one retry receipt write");
         NodeAssert.deepEqual(receipt, acceptedReceipt, "Retry returned a different receipt");
-        replayed = true;
-        report({ event: "receipt-delivered", connection, requestId, receipt });
-        forward();
+        writingRetry = true;
+        forward(() => {
+          replayed = true;
+          report({ event: "receipt-delivered", connection, requestId, receipt });
+        });
       },
     };
   },

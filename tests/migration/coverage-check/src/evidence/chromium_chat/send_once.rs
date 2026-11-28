@@ -13,7 +13,10 @@ use super::{Capture, is_hex};
 enum WireEvent {
     Send(Submission),
     ReceiptDropped(WireReceipt),
-    Restored { blocked_attempts: u64 },
+    Restored {
+        blocked_attempts: u64,
+        opened_through: u64,
+    },
     ReceiptDelivered(WireReceipt),
 }
 
@@ -73,7 +76,9 @@ pub(super) fn verify(
             json!({
                 "title": "Compatibility replay 00", "draft": "", "submitAvailable": false,
                 "promptRows": [prompt], "finalReply": false, "reconnecting": true, "code": null, "table": [],
-            "receiptDropped": true, "retryBlockedBeforeRestore": true, "spinnerAtStart": true,
+            "receiptDropped": true, "retryBlockedBeforeRestore": true,
+            "pendingAnimationsAtStart": ["live-activity-focus", "live-activity-focus-counter", "spin"],
+            "workingLabel": "Working for 8s",
             }),
         ),
         (
@@ -112,7 +117,10 @@ fn verify_wire_and_state(state: &Value) -> Result<()> {
     let [
         WireEvent::Send(initial),
         WireEvent::ReceiptDropped(dropped),
-        WireEvent::Restored { blocked_attempts },
+        WireEvent::Restored {
+            blocked_attempts,
+            opened_through,
+        },
         WireEvent::Send(retry),
         WireEvent::ReceiptDelivered(delivered),
     ] = events.as_slice()
@@ -121,7 +129,8 @@ fn verify_wire_and_state(state: &Value) -> Result<()> {
     };
     ensure!(
         initial.connection > 0
-            && initial.connection < retry.connection
+            && initial.connection <= *opened_through
+            && *opened_through < retry.connection
             && !initial.request_id.is_empty()
             && !retry.request_id.is_empty()
             && !initial.command_id.is_empty()

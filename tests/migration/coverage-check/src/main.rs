@@ -161,16 +161,16 @@ fn audit(repo: &Path, path: &Path, list_missing: bool) -> Result<Report> {
             !case.id.trim().is_empty() && !case.states.is_empty(),
             "empty case ID or states"
         );
-        let required_profile =
-            match case.id.as_str() {
-                "cli-open" | "installer-home" | "installer-formats" | "updater"
-                | "host-upgrade" => Some("process"),
-                "chat-display" | "chat-link" | "palette-link" | "chat-view-states"
-                | "disconnect-recover" | "browser-preview" | "approval" | "version-rejection"
-                | "stop-turn" | "session-revoked" | "chat-turn" | "read-only-chat"
-                | "send-once" => Some("interaction"),
-                _ => None,
-            };
+        let required_profile = match case.id.as_str() {
+            "cli-open" | "installer-home" | "installer-formats" | "updater" | "host-upgrade" => {
+                Some("process")
+            }
+            "chat-display" | "chat-link" | "palette-link" | "chat-view-states"
+            | "disconnect-recover" | "browser-preview" | "approval" | "version-rejection"
+            | "stop-turn" | "session-revoked" | "chat-turn" | "read-only-chat" | "send-once"
+            | "replay-resume" => Some("interaction"),
+            _ => None,
+        };
         if let Some(profile) = required_profile {
             ensure!(
                 case.evidence_profile == profile,

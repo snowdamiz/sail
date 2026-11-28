@@ -29,10 +29,10 @@
     "entrypoint": "chat",
     "configurationId": "chrome-158.0.8127.88-debian-arm64-en-light-640x600-2x"
   },
-  "captureRunId": "d23d756c-02d3-4144-9e60-0895cdc4e079",
+  "captureRunId": "3bb89062-c85b-4a91-9d19-621731c1b382",
   "packageSha256": "207e0ad49666c4f1f71ddbeae944bc7f6db304350055e0a49ed40f27bfdc42df",
   "screenshotSha256": "2c0931b5389c5a62b929ec3fe6b25d88264f50482610c2eeaf1dec59d995b1a7",
-  "stateReceiptSha256": "3a7d998b98d14a19e6ca812272f4a94d7f2af8d3b52a2344c5b7de4382d0f8d2",
+  "stateReceiptSha256": "03efae726f4aecb353f414b9698a1dde399078c4e8712a11edd11b7358319322",
   "trace": [
     {
       "action": "typeReplayPrompt",
