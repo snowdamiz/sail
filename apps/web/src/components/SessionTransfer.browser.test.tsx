@@ -2292,3 +2292,117 @@ it("emits a new failure toast on back-to-back same-timestamp queued -> failed re
 
   await expect.element(page.getByText("Back-to-back same-ms retry failure.")).toBeVisible();
 });
+
+it("emits a new failure toast when a resubscription snapshot observes a queued retry followed immediately by a same-timestamp live failure after Resume here dismissal", async () => {
+  const sourceThread = threadWithHistory("snapshot-retry-src", 1);
+  const destThread = threadWithHistory("snapshot-retry-dest", 1);
+  using _environment = installFakeEnvironment([sourceThread, destThread], {
+    serverConfigOverrides: { hasConfiguredBoats: true, sessionTransfer: true },
+  });
+  await using _stage = await mountDesktopStage();
+  setupSettings();
+
+  let eventQueue: Queue.Queue<SessionTransferProgressEvent> | null = null;
+  using _transfersSub = answerRpc(WS_METHODS.subscribeSessionTransfers, () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const queue = yield* Queue.unbounded<SessionTransferProgressEvent>();
+        eventQueue = queue;
+        yield* Queue.offer(queue, { _tag: "snapshot", transfers: [] });
+        return Stream.fromQueue(queue);
+      }),
+    ),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/snapshot-retry-src`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await vi.waitFor(() => expect(eventQueue).not.toBeNull());
+
+  const transferId = SessionTransferId.make("transfer-snapshot-same-ts-retry");
+  const sameTs = IsoDateTime.make("2026-03-17T19:45:00.000Z");
+
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId,
+      sourceThreadId: sourceThread.id,
+      destinationThreadId: destThread.id,
+      phase: "failed",
+      errorMessage: "Initial failure before reconnect.",
+      updatedAt: sameTs,
+    }),
+  });
+
+  await expect.element(page.getByText("Initial failure before reconnect.")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Resume here" }));
+  await vi.waitFor(() =>
+    expect(page.getByText("Initial failure before reconnect.").query()).toBeNull(),
+  );
+
+  // In the same turn (without awaiting an intermediate render), enqueue a resubscription
+  // snapshot observing the transfer as queued, followed immediately by a live failed update
+  // with the exact same transferId and timestamp.
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "snapshot",
+    transfers: [
+      makeTransferRecord({
+        transferId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "queued",
+        updatedAt: sameTs,
+      }),
+    ],
+  });
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId,
+      sourceThreadId: sourceThread.id,
+      destinationThreadId: destThread.id,
+      phase: "failed",
+      errorMessage: "Snapshot-observed same-ms retry failure.",
+      updatedAt: sameTs,
+    }),
+  });
+
+  await expect.element(page.getByText("Snapshot-observed same-ms retry failure.")).toBeVisible();
+
+  // Dismiss the retry failure toast, then verify a resubscription snapshot keeping it in `failed`
+  // at the same timestamp stays suppressed.
+  await userEvent.click(page.getByRole("button", { name: "Resume here" }));
+  await vi.waitFor(() =>
+    expect(page.getByText("Snapshot-observed same-ms retry failure.").query()).toBeNull(),
+  );
+
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "snapshot",
+    transfers: [
+      makeTransferRecord({
+        transferId,
+        sourceThreadId: sourceThread.id,
+        destinationThreadId: destThread.id,
+        phase: "failed",
+        errorMessage: "Snapshot-observed same-ms retry failure.",
+        updatedAt: sameTs,
+      }),
+    ],
+  });
+  Queue.offerUnsafe(eventQueue!, {
+    _tag: "updated",
+    transfer: makeTransferRecord({
+      transferId: SessionTransferId.make("transfer-snapshot-sentinel"),
+      sourceThreadId: destThread.id,
+      destinationThreadId: sourceThread.id,
+      destinationEnvironmentName: TrimmedNonEmptyString.make("sloop"),
+      phase: "exporting_source",
+      updatedAt: IsoDateTime.make("2026-03-17T19:46:00.000Z"),
+    }),
+  });
+
+  await expect.element(page.getByText("Moving session to sloop")).toBeVisible();
+  expect(page.getByText("Snapshot-observed same-ms retry failure.").query()).toBeNull();
+});

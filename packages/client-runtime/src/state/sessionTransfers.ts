@@ -60,6 +60,17 @@ function compareIsoTimestamps(left: string, right: string): number {
   return left.localeCompare(right);
 }
 
+function isRetryPhaseTransition(
+  previous: SessionTransferRecord | undefined,
+  next: SessionTransferRecord,
+): boolean {
+  return (
+    previous !== undefined &&
+    (previous.phase === "failed" || previous.phase === "cancelled") &&
+    !isTerminalSessionTransferPhase(next.phase)
+  );
+}
+
 function shouldIgnoreTransferUpdate(
   existing: SessionTransferRecord,
   incoming: SessionTransferRecord,
@@ -150,7 +161,12 @@ export function applySessionTransferEvent(
     const attemptById = new Map<SessionTransferId, number>();
     for (const transfer of sorted) {
       originById.set(transfer.transferId, "snapshot");
-      attemptById.set(transfer.transferId, state.attemptById.get(transfer.transferId) ?? 1);
+      const previousTransfer = state.byId.get(transfer.transferId);
+      const previousAttempt = state.attemptById.get(transfer.transferId) ?? 1;
+      const nextAttempt = isRetryPhaseTransition(previousTransfer, transfer)
+        ? previousAttempt + 1
+        : previousAttempt;
+      attemptById.set(transfer.transferId, nextAttempt);
     }
     return buildState(sorted, true, originById, attemptById);
   }
@@ -174,13 +190,13 @@ export function applySessionTransferEvent(
   originById.set(next.transferId, "live");
   const attemptById = new Map(state.attemptById);
   const previousAttempt = state.attemptById.get(next.transferId) ?? 1;
-  const isRetryTransition =
-    existing !== undefined &&
-    (existing.phase === "failed" || existing.phase === "cancelled") &&
-    !isTerminalSessionTransferPhase(next.phase);
   attemptById.set(
     next.transferId,
-    existing === undefined ? 1 : isRetryTransition ? previousAttempt + 1 : previousAttempt,
+    existing === undefined
+      ? 1
+      : isRetryPhaseTransition(existing, next)
+        ? previousAttempt + 1
+        : previousAttempt,
   );
   return buildState(transfers, state.receivedSnapshot, originById, attemptById);
 }

@@ -79,7 +79,11 @@ interface ActiveContextMenu {
 }
 
 function isWindowDestroyed(window: Electron.BrowserWindow): boolean {
-  return window.isDestroyed?.() === true || window.webContents?.isDestroyed?.() === true;
+  try {
+    return window.isDestroyed?.() === true || window.webContents?.isDestroyed?.() === true;
+  } catch {
+    return true;
+  }
 }
 
 function readWindowId(window: Electron.BrowserWindow): number | null {
@@ -342,6 +346,7 @@ export const make = Effect.gen(function* () {
         }
 
         const windowId = input.window.id;
+        const webContents = input.window.webContents;
         windowIdByWindow.set(input.window, windowId);
         const previousActive = activeContextMenusByWindowId.get(windowId);
         if (previousActive !== undefined) {
@@ -362,12 +367,16 @@ export const make = Effect.gen(function* () {
         };
         const detachWindowListeners = () => {
           try {
-            input.window.removeListener?.("closed", onWindowClosed);
+            if (!input.window.isDestroyed?.()) {
+              input.window.removeListener?.("closed", onWindowClosed);
+            }
           } catch {
             // Ignore teardown errors if the native BrowserWindow is already destroyed.
           }
           try {
-            input.window.webContents?.removeListener?.("destroyed", onWebContentsDestroyed);
+            if (!webContents?.isDestroyed?.()) {
+              webContents?.removeListener?.("destroyed", onWebContentsDestroyed);
+            }
           } catch {
             // Ignore teardown errors if the native WebContents is already destroyed.
           }
@@ -389,10 +398,7 @@ export const make = Effect.gen(function* () {
 
         try {
           const menu = Electron.Menu.buildFromTemplate(buildTemplate(normalizedItems, complete));
-          const popupPosition = normalizePosition(
-            input.position,
-            input.window.webContents.getZoomFactor(),
-          );
+          const popupPosition = normalizePosition(input.position, webContents.getZoomFactor());
           const popupOptions: Omit<Electron.PopupOptions, "callback"> = Option.match(
             popupPosition,
             {
@@ -417,7 +423,7 @@ export const make = Effect.gen(function* () {
           active = activeEntry;
           activeContextMenusByWindowId.set(windowId, activeEntry);
           input.window.once?.("closed", onWindowClosed);
-          input.window.webContents?.once?.("destroyed", onWebContentsDestroyed);
+          webContents?.once?.("destroyed", onWebContentsDestroyed);
           if (isWindowDestroyed(input.window)) {
             complete(Option.none());
             return;

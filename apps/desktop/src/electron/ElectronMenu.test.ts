@@ -110,19 +110,34 @@ function createFakeBrowserWindow(id: number, zoomFactor = 1) {
 
   const browserWindow = Object.assign(windowEmitter, {
     id,
-    webContents,
     isDestroyed: () => windowDestroyed,
+  });
+  Object.defineProperty(browserWindow, "webContents", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      if (windowDestroyed) {
+        throw new TypeError("Object has been destroyed");
+      }
+      return webContents;
+    },
   });
 
   return {
     window: browserWindow as unknown as Electron.BrowserWindow,
+    webContents,
     windowEmitter,
     webContentsEmitter,
     markDestroyed: (
-      options: { readonly emitClosed?: boolean; readonly emitWebContentsDestroyed?: boolean } = {},
+      options: {
+        readonly windowDestroyed?: boolean;
+        readonly webContentsDestroyed?: boolean;
+        readonly emitClosed?: boolean;
+        readonly emitWebContentsDestroyed?: boolean;
+      } = {},
     ) => {
-      windowDestroyed = true;
-      webContentsDestroyed = true;
+      windowDestroyed = options.windowDestroyed ?? true;
+      webContentsDestroyed = options.webContentsDestroyed ?? true;
       if (options.emitClosed) {
         windowEmitter.emit("closed");
       }
@@ -529,10 +544,19 @@ describe("ElectronMenu", () => {
 
         const electronMenu = yield* ElectronMenu.make;
 
-        // Case 1: BrowserWindow emits "closed" in the same turn without popup callback firing.
+        // Case 1: BrowserWindow emits "closed" in the same turn while window.isDestroyed() is true
+        // (causing window.webContents getter to throw) and webContents.isDestroyed() is still false.
         const fakeClosed = createFakeBrowserWindow(201);
+        const removeWebContentsListenerSpy = vi.spyOn(
+          fakeClosed.webContentsEmitter,
+          "removeListener",
+        );
         menu.onPopup = () => {
-          fakeClosed.markDestroyed({ emitClosed: true });
+          fakeClosed.markDestroyed({
+            windowDestroyed: true,
+            webContentsDestroyed: false,
+            emitClosed: true,
+          });
         };
         const selectedOnClosed = yield* electronMenu.showContextMenu({
           window: fakeClosed.window,
@@ -542,8 +566,11 @@ describe("ElectronMenu", () => {
           menuId: "menu-closed",
         });
         assert.deepEqual(selectedOnClosed, Option.none());
+        assert.equal(fakeClosed.window.isDestroyed(), true);
+        assert.equal(fakeClosed.webContents.isDestroyed(), false);
         assert.equal(fakeClosed.windowEmitter.listenerCount("closed"), 0);
         assert.equal(fakeClosed.webContentsEmitter.listenerCount("destroyed"), 0);
+        assert.equal(removeWebContentsListenerSpy.mock.calls.length, 1);
 
         // Active map entry was removed, so a later updateContextMenu is a no-op.
         const popupCountAfterClosed = menu.popups.length;
@@ -554,10 +581,15 @@ describe("ElectronMenu", () => {
         });
         assert.equal(menu.popups.length, popupCountAfterClosed);
 
-        // Case 2: webContents emits "destroyed" without "closed" or popup callback firing.
+        // Case 2: webContents emits "destroyed" while window.isDestroyed() is still false.
         const fakeWebContentsDestroyed = createFakeBrowserWindow(202);
+        const removeWindowSpy2 = vi.spyOn(fakeWebContentsDestroyed.windowEmitter, "removeListener");
         menu.onPopup = () => {
-          fakeWebContentsDestroyed.markDestroyed({ emitWebContentsDestroyed: true });
+          fakeWebContentsDestroyed.markDestroyed({
+            windowDestroyed: false,
+            webContentsDestroyed: true,
+            emitWebContentsDestroyed: true,
+          });
         };
         const selectedOnDestroyed = yield* electronMenu.showContextMenu({
           window: fakeWebContentsDestroyed.window,
@@ -567,8 +599,11 @@ describe("ElectronMenu", () => {
           menuId: "menu-wc-destroyed",
         });
         assert.deepEqual(selectedOnDestroyed, Option.none());
+        assert.equal(fakeWebContentsDestroyed.window.isDestroyed(), false);
+        assert.equal(fakeWebContentsDestroyed.webContents.isDestroyed(), true);
         assert.equal(fakeWebContentsDestroyed.windowEmitter.listenerCount("closed"), 0);
         assert.equal(fakeWebContentsDestroyed.webContentsEmitter.listenerCount("destroyed"), 0);
+        assert.equal(removeWindowSpy2.mock.calls.length, 1);
       }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
   );
 
@@ -595,9 +630,15 @@ describe("ElectronMenu", () => {
         assert.deepEqual(immediateResult, Option.none());
         assert.equal(menu.popups.length, 0);
 
-        // Window becomes destroyed without emitting events, then updateContextMenu is called ->
-        // settles active showContextMenu to Option.none() without calling popup().
+        // Window becomes destroyed while webContents is still alive (without emitting events),
+        // then updateContextMenu is called -> settles active showContextMenu to Option.none()
+        // without calling popup(), skips destroyed window removeListener, and detaches live webContents listener.
         const silentDestroy = createFakeBrowserWindow(302);
+        const silentRemoveWindowSpy = vi.spyOn(silentDestroy.windowEmitter, "removeListener");
+        const silentRemoveWebContentsSpy = vi.spyOn(
+          silentDestroy.webContentsEmitter,
+          "removeListener",
+        );
         const fiber = yield* Effect.forkChild(
           electronMenu.showContextMenu({
             window: silentDestroy.window,
@@ -610,7 +651,7 @@ describe("ElectronMenu", () => {
         yield* Effect.yieldNow;
         assert.equal(menu.popups.length, 1);
 
-        silentDestroy.markDestroyed();
+        silentDestroy.markDestroyed({ windowDestroyed: true, webContentsDestroyed: false });
         yield* electronMenu.updateContextMenu({
           window: silentDestroy.window,
           items: [{ id: "rename", label: "Rename Updated" }],
@@ -619,7 +660,8 @@ describe("ElectronMenu", () => {
 
         assert.equal(menu.popups.length, 1);
         assert.deepEqual(yield* Fiber.join(fiber), Option.none());
-        assert.equal(silentDestroy.windowEmitter.listenerCount("closed"), 0);
+        assert.equal(silentRemoveWindowSpy.mock.calls.length, 0);
+        assert.equal(silentRemoveWebContentsSpy.mock.calls.length, 1);
         assert.equal(silentDestroy.webContentsEmitter.listenerCount("destroyed"), 0);
 
         // Interrupting showContextMenu closes popup, removes listeners, and cleans up active entry.

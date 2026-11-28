@@ -448,3 +448,116 @@ it("accepts same-millisecond retries from failed or cancelled to queued, increme
   expect(sUtcRegression).toBe(sMinusOffset);
   expect(sUtcRegression.byId.get(tzId)?.phase).toBe("transferring_workspace");
 });
+
+it("increments attemptById when a snapshot observes a non-terminal retry from failed or cancelled and retains attempt on same-timestamp live failure", () => {
+  const failedId = SessionTransferId.make("tx-snapshot-failed-retry");
+  const cancelledId = SessionTransferId.make("tx-snapshot-cancelled-retry");
+  const brandNewId = SessionTransferId.make("tx-snapshot-brand-new");
+  const sameTs = IsoDateTime.make("2026-05-01T10:15:00.000Z");
+
+  // Seed state with a live `failed` and a live `cancelled` transfer at attempt 1.
+  let state = applySessionTransferEvent(EMPTY_SESSION_TRANSFERS_STATE, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: failedId,
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "first failure",
+    }),
+  });
+  state = applySessionTransferEvent(state, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelledId,
+      sourceThreadId: ThreadId.make("thread-2"),
+      destinationThreadId: ThreadId.make("thread-boat-2"),
+      phase: "cancelled",
+      updatedAt: sameTs,
+    }),
+  });
+  expect(state.attemptById.get(failedId)).toBe(1);
+  expect(state.attemptById.get(cancelledId)).toBe(1);
+
+  // Snapshot keeping both in failed/cancelled must retain attempt 1 so historical failures stay suppressed.
+  const stillTerminalSnapshot = applySessionTransferEvent(state, {
+    _tag: "snapshot",
+    transfers: [
+      makeRecord({
+        transferId: failedId,
+        phase: "failed",
+        updatedAt: sameTs,
+        errorMessage: "first failure",
+      }),
+      makeRecord({
+        transferId: cancelledId,
+        sourceThreadId: ThreadId.make("thread-2"),
+        destinationThreadId: ThreadId.make("thread-boat-2"),
+        phase: "cancelled",
+        updatedAt: sameTs,
+      }),
+    ],
+  });
+  expect(stillTerminalSnapshot.attemptById.get(failedId)).toBe(1);
+  expect(stillTerminalSnapshot.attemptById.get(cancelledId)).toBe(1);
+
+  // Resubscription snapshot showing both in non-terminal phases increments attemptById to 2,
+  // while a brand-new snapshot entry starts at attempt 1.
+  const retrySnapshot = applySessionTransferEvent(stillTerminalSnapshot, {
+    _tag: "snapshot",
+    transfers: [
+      makeRecord({
+        transferId: failedId,
+        phase: "queued",
+        updatedAt: sameTs,
+      }),
+      makeRecord({
+        transferId: cancelledId,
+        sourceThreadId: ThreadId.make("thread-2"),
+        destinationThreadId: ThreadId.make("thread-boat-2"),
+        phase: "transferring_workspace",
+        updatedAt: sameTs,
+      }),
+      makeRecord({
+        transferId: brandNewId,
+        sourceThreadId: ThreadId.make("thread-3"),
+        destinationThreadId: ThreadId.make("thread-boat-3"),
+        phase: "queued",
+        updatedAt: sameTs,
+      }),
+    ],
+  });
+  expect(retrySnapshot.originById.get(failedId)).toBe("snapshot");
+  expect(retrySnapshot.attemptById.get(failedId)).toBe(2);
+  expect(retrySnapshot.originById.get(cancelledId)).toBe("snapshot");
+  expect(retrySnapshot.attemptById.get(cancelledId)).toBe(2);
+  expect(retrySnapshot.attemptById.get(brandNewId)).toBe(1);
+
+  // Subsequent live `failed` updates at the exact same timestamp retain attempt 2.
+  const afterLiveFailed1 = applySessionTransferEvent(retrySnapshot, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: failedId,
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "retry failed in same ms",
+    }),
+  });
+  expect(afterLiveFailed1.originById.get(failedId)).toBe("live");
+  expect(afterLiveFailed1.byId.get(failedId)?.phase).toBe("failed");
+  expect(afterLiveFailed1.attemptById.get(failedId)).toBe(2);
+
+  const afterLiveFailed2 = applySessionTransferEvent(afterLiveFailed1, {
+    _tag: "updated",
+    transfer: makeRecord({
+      transferId: cancelledId,
+      sourceThreadId: ThreadId.make("thread-2"),
+      destinationThreadId: ThreadId.make("thread-boat-2"),
+      phase: "failed",
+      updatedAt: sameTs,
+      errorMessage: "cancelled retry failed in same ms",
+    }),
+  });
+  expect(afterLiveFailed2.originById.get(cancelledId)).toBe("live");
+  expect(afterLiveFailed2.byId.get(cancelledId)?.phase).toBe("failed");
+  expect(afterLiveFailed2.attemptById.get(cancelledId)).toBe(2);
+});
