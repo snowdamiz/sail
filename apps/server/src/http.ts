@@ -908,6 +908,10 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 
     const path = yield* Path.Path;
     const staticRoot = path.resolve(staticDir);
+    if (url.value.pathname === "/gpui") {
+      return HttpServerResponse.redirect(`/gpui/${url.value.search}`, { status: 302 });
+    }
+    const isGpuiRoute = url.value.pathname.startsWith("/gpui/");
     const staticRequestPath = url.value.pathname === "/" ? "/index.html" : url.value.pathname;
     const rawStaticRelativePath = staticRequestPath.replace(/^[/\\]+/, "");
     const hasRawLeadingParentSegment = rawStaticRelativePath.startsWith("..");
@@ -941,6 +945,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
 
     let opened = yield* openStaticFile(filePath);
     if (!opened) {
+      if (isGpuiRoute) {
+        return HttpServerResponse.text("Not Found", { status: 404 });
+      }
       filePath = path.resolve(staticRoot, "index.html");
       opened = yield* openStaticFile(filePath);
       if (!opened) {
@@ -948,7 +955,9 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
       }
     }
     const fileInfo = opened.info;
-    const mimeType = Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
+    const mimeType = filePath.endsWith(".wasm")
+      ? "application/wasm"
+      : Option.getOrElse(Mime.getType(filePath), () => "application/octet-stream");
     const isHtml = mimeType === "text/html";
 
     // A hash-like name is not enough: custom static files can use the same naming pattern.

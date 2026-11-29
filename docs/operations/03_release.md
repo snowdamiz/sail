@@ -1,81 +1,110 @@
-# Release Runbook
+# Sail Release Process
 
-Unified release workflow: `.github/workflows/release.yml`. Beta is a product label, not a release channel—channels remain `stable` and `nightly` (plus `preview` for maintainer test builds).
+Sail ships unsigned ad-hoc macOS desktop packages, Linux desktop packages, Linux standalone CLI archives, a multi-arch GHCR server OCI image, and the shared opt-in GPUI WASM client under `snowdamiz/sail`.
 
-## Channels and triggers
+Release builds and release promotion are intentionally split across two workflows with separate permissions:
 
-- **Stable (`channel=stable` on `main`, or pushing a `vX.Y.Z` tag):** Manual dispatch promotes the **latest published nightly commit** (not `main` HEAD) using its base version unless overridden. Pushing a `vX.Y.Z` tag ships that exact commit. Finalization commits version bumps to `main` using `RELEASE_APP_ID` / `RELEASE_APP_PRIVATE_KEY`.
-- **Nightly (scheduled every 30 min when new commits exist and >=6 h elapsed, or manual `channel=nightly` on `main`):** Publishes a GitHub prerelease, `nightly` desktop updater channel, `nightly` npm dist-tag, hosted `nightly` web alias, and marketing site. Does not bump versions on `main`.
-  - Pause/resume automatic nightlies: `gh variable set PAUSE_NIGHTLY -b true -R pingdotgg/t3code` / `gh variable delete PAUSE_NIGHTLY -R pingdotgg/t3code`.
-- **Preview (`channel=preview`, any branch—default dispatch channel):** Exercises build, signing, notarization, and smoke tests into a **draft** GitHub release and skips npm, web, AUR, and announcements. **Never publish a preview draft or push a test tag**—there is no dry-run tag path (any non-nightly `v*` tag publishes stable), and published preview tags hide nightlies from the update feed. Rebase onto `main` before dispatching `preview`.
-- **PR macOS previews:** Applying the `preview:mac` label triggers a two-workflow split (`desktop-macos-preview.yml` builds the untrusted JS bundle; `desktop-macos-preview-publish.yml` checks author trust against `main`'s `.github/VOUCHED.td`, packages/signs using `main`, and publishes to rolling `desktop-preview`). One-shot per commit; label is removed automatically.
+1. **Candidate & Draft Build** (`.github/workflows/release.yml`): builds every platform artifact from a pinned commit SHA (`source_ref`), verifies checksums and updater manifests, records an exact `release-receipt.json`, and creates an **immutable draft** GitHub release. It never publishes live releases, never replaces assets (`--clobber` is forbidden), and never advances `:latest`.
+2. **Digest-Guarded Promotion** (`.github/workflows/promote-release.yml`): verifies the draft release assets, `SHA256SUMS`, updater YAML `sha512` hashes, `source_sha`, `receipt_sha256`, and live GHCR OCI digest before publishing the draft release and its Git tag using `GITHUB_TOKEN` (which does not trigger a second `on: push: tags:` build) and advancing `ghcr.io/snowdamiz/sail-server:latest`.
 
-## Critical release invariants
+---
 
-- **Server self-update ordering:** Connected servers update to the exact client version by downloading the GitHub Release CLI archive (or `npx t3@<version>`). Keep the release graph order strictly: `release` (CLI archives + `SHA256SUMS` + desktop installers) → `publish_cli` (`t3` npm launcher) → `deploy_web` (hosted channel alias). Never publish clients before the archives and npm launcher exist.
-- **Standalone CLI archives & Node pin:** `engines.node` in root `package.json` must stay exact (Node SEA builds reject mismatches). There is no macOS x64 CLI archive (SEA is unsupported there; x64 desktop uses Electron).
-- **Smoke fixture:** `scripts/fixtures/desktop-launch` is intentionally an old SQLite snapshot to verify forward migrations on packaged builds—never regenerate it on schema changes.
-- **Hosted web & marketing:** Vercel Git auto-deployments stay disabled (`apps/{web,marketing}/vercel.ts`). Releases build with `--skip-domain` and alias `app.t3.codes` / `latest.app.t3.codes` (stable) or `nightly.app.t3.codes` + marketing (nightly) only after publication.
+## Shipped Artifacts (Hybrid R1)
 
-## Update feed
+Every Sail release bundles the incumbent Electron/React client as the default alongside the opt-in GPUI chat clients:
 
-Nightly installs check `releases.atom` (the 10 newest git tags), then the `update-feed` release's `nightly.json` pointer, then the GitHub API as fallback. **Never delete the `update-feed` release.**
+- **macOS Desktop (arm64 + x64, ad-hoc signed):**
+  - `Sail-<version>-arm64.dmg`, `Sail-<version>-arm64.zip`, `Sail-<version>-x64.dmg`, `Sail-<version>-x64.zip` (plus `.blockmap` files and merged `latest-mac.yml`).
+  - Preserves desktop app identity (`com.sail.desktop`, `Sail.app`) and bundles `sail-client` under `Contents/Resources/sail-client/sail-client` plus shared GPUI WASM assets under `apps/server/dist/client/gpui/`.
+- **Linux Desktop (x86_64 + arm64):**
+  - `Sail-x86_64.AppImage`, `Sail-arm64.AppImage`, `Sail-<version>-x64.deb`, `Sail-<version>-arm64.deb`, and updater manifests (`latest-linux.yml`, `latest-linux-arm64.yml`).
+  - Bundles `sail-client` under `resources/sail-client/sail-client` and shared GPUI WASM assets under `apps/server/dist/client/gpui/`.
+- **Linux Standalone CLI Archives (x64 + arm64):**
+  - `t3-<version>-linux-x64.tar.gz`, `t3-<version>-linux-arm64.tar.gz`, and `install.sh`.
+  - Contains `t3`, `sail-boatd`, `t3-resource-monitor`, and the server static client including `/gpui/`.
+- **Multi-Arch Server OCI Image:**
+  - `ghcr.io/snowdamiz/sail-server@sha256:<digest>` (tagged `<version>` and `<source_sha>`; lane builds publish to `ghcr.io/snowdamiz/sail-server-lane-v2`).
+  - Serves the incumbent web UI at `/` (default) and the opt-in GPUI WASM client at `/gpui/`.
+- **Installers & Provenance:**
+  - `install-desktop.sh` (verifies `SHA256SUMS` before installing), `SHA256SUMS`, and `release-receipt.json`.
 
-- If `Check the update feed` fails because stray/preview tags pushed the newest nightly out of `releases.atom`, delete the unneeded tags (`git push origin :refs/tags/<tag>`—converting a release to draft keeps its tag).
-- **To pull a bad nightly:** delete its release and tag, run `gh release delete-asset update-feed nightly.json` (so installs fall back until the next tick rewrites it), and move npm's `nightly` dist-tag back with `npm dist-tag add t3@<last-good> nightly`.
+---
 
-## T3 Connect relay deployment
+## Opt-In Hybrid Client Behavior
 
-`.github/workflows/deploy-relay.yml` deploys Alchemy stage `prod` on every push to `main`. See [infra/relay/README.md](../../infra/relay/README.md#deployment-ci) for required variables/secrets. Keep `.env.example` in sync with `production` public identifiers so preview builds work off non-`main` branches. After editing a secret/variable, manually run **Deploy T3 Connect relay** (with `force` unchecked).
+- **Desktop:** Electron launches as the default window and supervises **one** local Sail backend. Users opt into the bundled GPUI binary via **View -> Open GPUI Chat Preview** or by launching with `--gpui-chat` (or `SAIL_GPUI_CHAT=1`). If `sail-client` crashes or is killed, Electron keeps the local backend running and remains in the same thread.
+- **Web / Hosted:** `/` serves the incumbent web app by default. `/gpui` redirects to `/gpui/` and serves the shared GPUI WASM client connected to the same server and existing thread history. Missing assets under `/gpui/*` return `404` instead of falling back to the incumbent SPA HTML.
 
-Labeling a same-repo PR `relay:preview` deploys stage `pr-<number>` (cleaned up on unlabel/close).
+---
 
-### Managed tunnel cleanup rollout
+## Qualification & Promotion Steps
 
-`RELAY_TUNNEL_CLEANUP_MODE` and `RELAY_LEGACY_TUNNEL_CLEANUP_MODE` accept `off` (default), `dry-run`, or `enabled` and take effect on the next relay deploy (without `force`). Monitor `relay.managed_endpoint_reaper.sweep` spans in Axiom. To stop cleanup during an incident, set the mode to `off` and redeploy the relay.
+### 1. Lane Candidate Qualification (`-lane.<name>`)
 
-## Mobile releases
+Dispatch `.github/workflows/release.yml` with a unique lane version (for example `0.1.19-lane.r1`) and a pinned `source_ref` (full 40-char commit SHA):
 
-- **iOS TestFlight / App Store:** Merges to `main` publish compatible OTAs and build TestFlight prereleases (`testflight` profile at `3.0.0`). To cut an App Store build, dispatch **Mobile EAS Production** (`mode=build`, `profile=production`, `platform=ios`, explicit version). Before shipping `3.0.0` to the App Store, advance `build.testflight.env.T3CODE_MOBILE_VERSION` in `apps/mobile/eas.json` to the next unreleased major.
-- **Android APK mirror:** `.github/workflows/mobile-android-apk.yml` polls Google Play Alpha hourly and mirrors new Play-signed universal APKs to `android-beta-<build-number>` prereleases (`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`). Nightlies attach the latest internal-testing APK when available.
+```bash
+gh workflow run release.yml \
+  -f version="0.1.19-lane.r1" \
+  -f source_ref="$(git rev-parse HEAD)"
+```
 
-## Windows payload topology and update validation
+Verify the draft artifacts against the `release-receipt.json` attached to the draft release:
 
-Windows packages the bundled server and its unpacked native modules in `resources/server.asar` (+ `server.asar.unpacked`) and embeds the matching-architecture Linux CLI archive as `resources/wsl-runtime.tar.gz` + SHA-256 sidecar (passed via `--wsl-runtime`). Avoid whole-package smart unpacking (keeps unpacked file counts and NSIS differential blockmaps bounded). `scripts/build-desktop-artifact.ts` enforces all structural, native-load, and WSL archive checks at build time.
+- Desktop macOS arm64 & x64 (`DMG`, `ZIP`, `latest-mac.yml` SHA-512 hashes, `SHA256SUMS`).
+- Desktop Linux x86_64 & arm64 (`AppImage`, `DEB`, same desktop identity).
+- Linux CLI archives (`t3-<version>-linux-{x64,arm64}.tar.gz` version output and `SHA256SUMS`).
+- Exact OCI digest serving `/` (incumbent) and `/gpui/` (GPUI WASM).
 
-## One-time credentials setup
+### 2. Final Stable Draft (Pinned Source Ref)
 
-### Sail lane container package
+Once the lane candidate passes qualification, run `.github/workflows/release.yml` with the next unused stable version (for example `0.1.19`) pinned to the exact qualified `source_ref` commit SHA:
 
-Sail `-lane.*` releases publish images to the disposable registry package
-`ghcr.io/<owner>/sail-server-lane-v2`. The release workflow creates the package
-on its first push using `GITHUB_TOKEN`. The package may be public; private
-visibility and a personal access token are not required. If the package already
-exists and the workflow lacks write access, grant the Sail repository **Write**
-under **Manage Actions access** in the package settings.
+```bash
+gh workflow run release.yml \
+  -f version="0.1.19" \
+  -f source_ref="<40-char-qualified-sha>"
+```
 
-Regular releases still publish to `ghcr.io/<owner>/sail-server`. That package
-must be public, and the workflow verifies anonymous pulls for regular releases.
+Record the four immutable provenance pins printed in the `draft-release` job summary:
 
-[GitHub Packages visibility and access settings](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
+- `version` (e.g. `0.1.19`)
+- `source_sha` (40-char commit SHA)
+- `receipt_sha256` (64-char SHA-256 of `release-receipt.json`)
+- `oci_digest` (`sha256:...` multi-arch manifest digest)
 
-### npm OIDC trusted publishing
+### 3. Digest-Guarded Promotion
 
-Configure `t3` on npm with GitHub Actions Trusted Publishing for `.github/workflows/release.yml` (the workflow publishes only the `t3` launcher tarball via `npm publish --provenance`). Set the publisher's environment to `production`, which `publish_cli` declares.
+Rehearse first with `dry_run=true`, then promote with `dry_run=false`:
 
-### Apple signing and notarization (macOS)
+```bash
+gh workflow run promote-release.yml \
+  -f version="0.1.19" \
+  -f source_sha="<40-char-qualified-sha>" \
+  -f receipt_sha256="<64-char-receipt-sha256>" \
+  -f oci_digest="sha256:<64-char-oci-digest>" \
+  -f promote_latest=true \
+  -f dry_run=false
+```
 
-- **Secrets:** `CSC_LINK` (base64 `.p12`), `CSC_KEY_PASSWORD`, `APPLE_API_KEY` (raw `.p8`), `APPLE_API_KEY_ID`, `APPLE_API_ISSUER`, `MACOS_PROVISIONING_PROFILE` (base64 profile for `com.t3tools.t3code` with Associated Domains).
-- **Variables:** `APPLE_TEAM_ID`, optional `CLERK_PASSKEY_RP_DOMAINS`.
-- The packager only enables passkey entitlements (`keychain-access-groups`, `com.apple.developer.web-browser.public-key-credential`) present in the provisioning profile; regenerate and re-upload `MACOS_PROVISIONING_PROFILE` after Apple approves managed capabilities. Complete Clerk AASA setup per [Connect setup](./02_connect-setup.md#desktop-passkeys).
+`promote-release.yml` runs `scripts/release-promotion.ts verify-promotion` and aborts without changing any release, tag, or `:latest` alias if:
 
-### Azure Trusted Signing (Windows)
+- the tag or a published release already exists (reused lane or stable version),
+- the receipt digest, version, run ID, or draft state is stale,
+- `source_sha` does not match the receipt or draft `target_commitish`,
+- the live GHCR OCI index or platform digests differ from the receipt, or
+- any release asset, `SHA256SUMS` entry, or updater manifest `sha512` hash drifted.
 
-Set secrets `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`, `AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME`, and `AZURE_TRUSTED_SIGNING_PUBLISHER_NAME` with an Entra service principal granted Trusted Signing permissions.
+---
 
-## Ongoing stable release checklist
+## Immutability Rules
 
-1. Verify the latest nightly (desktop launch, `npm view t3@<version> version`, remote server update + DB migration smoke test).
-2. Dispatch **Release** on `main` with `channel=stable` (leave `version` blank unless overriding the nightly's base version).
-3. Confirm `Resolve release commit` matches the verified nightly, then verify `release` → `publish_cli` → `deploy_web` all succeed.
-4. Smoke-test the published artifacts.
+- **No version reuse:** Both `.github/workflows/release.yml` and `scripts/release-promotion.ts` reject any duplicate Git tag or existing draft/published release for both `-lane.*` and stable versions. Always increment the version instead of overwriting.
+- **No asset replacement:** `gh release upload --clobber` is never used. If a draft is broken, delete the unpublished draft (never a published release) and rebuild a new version.
+
+---
+
+## Rollback
+
+- **Hosted / Web Rollback:** Re-point the hosted deployment or `:latest` alias to the previous verified OCI digest (`ghcr.io/snowdamiz/sail-server@sha256:<previous-digest>`). Because both clients share the same server state database, returning to `/` or the previous OCI revision preserves all current thread history.
+- **Desktop Fallback:** Because Electron remains the default desktop window and shares the same `SAIL_HOME` / `statev2.sqlite`, closing or stopping the opt-in GPUI client returns immediately to the incumbent Electron window. To roll back the installed desktop binary itself, re-run the previous release's `install-desktop.sh` (`https://github.com/snowdamiz/sail/releases/download/v<previous>/install-desktop.sh`), which atomically replaces the app bundle while keeping all thread history intact.

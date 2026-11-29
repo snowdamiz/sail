@@ -11,7 +11,12 @@ if [[ "$("$bindgen" --version)" != "wasm-bindgen $locked_version" ]]; then
   exit 1
 fi
 
-CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --lib --target wasm32-unknown-unknown
+release_version="${APP_VERSION:-${SAIL_RELEASE_VERSION:-$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' Cargo.toml)}}"
+source_sha="${SOURCE_SHA:-}"
+
+mkdir -p "$out_dir"
+SAIL_RELEASE_VERSION="$release_version" CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --lib --target wasm32-unknown-unknown
 "$bindgen" --target web --no-typescript --out-dir "$out_dir" \
   "$target_dir/wasm32-unknown-unknown/release/sail_client.wasm"
 cp web/index.html web/boot.js "$out_dir/"
+printf '{"releaseVersion":"%s","sourceSha":"%s"}\n' "$release_version" "$source_sha" > "$out_dir/boot-meta.json"

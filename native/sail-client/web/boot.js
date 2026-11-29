@@ -32,11 +32,21 @@ function resolveAllowedOriginUrl(raw) {
   return target;
 }
 
+const isHostedGpuiRoute = location.pathname === "/gpui" || location.pathname.startsWith("/gpui/");
 const rawIncumbent = params.get("incumbent");
 const safeIncumbent = resolveAllowedOriginUrl(rawIncumbent);
-if (safeIncumbent && loopback.has(location.hostname) && safeIncumbent.origin !== location.origin) {
+const incumbentHref = safeIncumbent
+  ? safeIncumbent.href
+  : isHostedGpuiRoute
+    ? new URL("/", location.origin).href
+    : null;
+if (
+  incumbentHref &&
+  (isHostedGpuiRoute ||
+    (safeIncumbent && loopback.has(location.hostname) && safeIncumbent.origin !== location.origin))
+) {
   const link = document.querySelector("#incumbent");
-  link.href = safeIncumbent.href;
+  link.href = incumbentHref;
   link.hidden = false;
 }
 
@@ -51,7 +61,7 @@ if (rawServer !== null) {
     throw new Error("Refusing to connect to disallowed Sail server origin.");
   }
   chatServer = safeServer.href;
-} else if (params.get("mode") === "chat") {
+} else if (params.get("mode") === "chat" || (isHostedGpuiRoute && params.get("mode") !== "probe")) {
   chatServer = location.origin;
 }
 
@@ -65,7 +75,7 @@ try {
   if (chatServer) {
     const config = {
       serverUrl: chatServer,
-      incumbentUrl: safeIncumbent ? safeIncumbent.href : chatServer,
+      incumbentUrl: incumbentHref ?? chatServer,
       threadId: params.get("thread") ?? undefined,
       environmentId: params.get("environment") ?? undefined,
       credential: credential ?? undefined,

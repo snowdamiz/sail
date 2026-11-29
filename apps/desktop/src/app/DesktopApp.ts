@@ -18,6 +18,7 @@ import * as DesktopAppIdentity from "./DesktopAppIdentity.ts";
 import * as DesktopClerk from "./DesktopClerk.ts";
 import * as DesktopCliShim from "./DesktopCliShim.ts";
 import * as DesktopCliCommand from "./DesktopCliCommand.ts";
+import * as DesktopGpuiClient from "./DesktopGpuiClient.ts";
 import * as DesktopApplicationMenu from "../window/DesktopApplicationMenu.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as PreviewPasskeys from "../preview/Passkeys.ts";
@@ -359,6 +360,22 @@ const bootstrap = Effect.fn("desktop.bootstrap")(function* (backendStarted: bool
   }
   yield* startAppActivation;
   yield* Effect.forkScoped((yield* DesktopWslBackend.DesktopWslBackend).reconcile);
+  const gpuiClient = yield* Effect.serviceOption(DesktopGpuiClient.DesktopGpuiClient);
+  const gpuiFlags = DesktopGpuiClient.parseGpuiLaunchFlags(
+    process.argv,
+    yield* HostProcess.Environment,
+  );
+  if (Option.isSome(gpuiClient) && gpuiFlags.enabled) {
+    yield* Effect.forkScoped(
+      gpuiClient.value.open({ threadId: gpuiFlags.threadId }).pipe(
+        Effect.catch((error) =>
+          logBootstrapWarning("failed to launch opt-in GPUI chat preview", {
+            reason: error.message,
+          }),
+        ),
+      ),
+    );
+  }
 });
 
 const startup = Effect.gen(function* () {
@@ -456,9 +473,12 @@ const scopedProgram = Effect.scoped(
     const shutdown = yield* DesktopShutdown.DesktopShutdown;
     const rendererHistory = yield* DesktopRendererHistory.DesktopRendererHistory;
 
+    const gpuiClientForShutdown = yield* Effect.serviceOption(DesktopGpuiClient.DesktopGpuiClient);
+
     yield* Effect.addFinalizer(() =>
-      // Quit can outrun layer finalizers; stop pooled backends here so they receive SIGTERM before OS teardown.
-      stopAllPoolInstances().pipe(
+      // Quit can outrun layer finalizers; stop pooled backends and any opt-in GPUI child before OS teardown.
+      (Option.isSome(gpuiClientForShutdown) ? gpuiClientForShutdown.value.stop : Effect.void).pipe(
+        Effect.andThen(stopAllPoolInstances()),
         Effect.ensuring(rendererHistory.shutdown),
         Effect.ensuring(shutdown.markComplete),
         Effect.withSpan("desktop.app.shutdown"),

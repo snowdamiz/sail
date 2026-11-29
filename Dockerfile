@@ -10,6 +10,25 @@ RUN --mount=type=cache,id=sail-cargo-registry,target=/usr/local/cargo/registry,s
     && cargo build --release --locked --target-dir target --manifest-path native/sail-boat/Cargo.toml --bin sail-boatd \
     && install -D -m 0755 -t /out target/release/t3-resource-monitor target/release/sail-boatd
 
+# Shared opt-in GPUI WASM client served at /gpui/. Architecture-independent, so build once on $BUILDPLATFORM.
+FROM --platform=$BUILDPLATFORM rust:1.99-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS gpui-wasm
+ARG APP_VERSION=
+ARG SOURCE_SHA=
+WORKDIR /src
+COPY native/sail-client/rust-toolchain.toml native/sail-client/Cargo.lock native/sail-client/
+RUN --mount=type=cache,id=sail-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    channel="$(awk -F '"' '/^channel[[:space:]]*=/ { print $2; exit }' native/sail-client/rust-toolchain.toml)" \
+    && rustup toolchain install "$channel" --profile minimal --target wasm32-unknown-unknown \
+    && locked="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' native/sail-client/Cargo.lock)" \
+    && cargo +"$channel" install wasm-bindgen-cli --version "$locked" --locked --root /opt/wasm-tools
+COPY native/sail-client native/sail-client
+RUN --mount=type=cache,id=sail-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=sail-gpui-wasm-target,target=/src/native/sail-client/target,sharing=locked \
+    mkdir -p /out/gpui \
+    && APP_VERSION="$APP_VERSION" SOURCE_SHA="$SOURCE_SHA" WASM_BINDGEN=/opt/wasm-tools/bin/wasm-bindgen ./native/sail-client/build-web.sh /out/gpui \
+    && test -s /out/gpui/sail_client_bg.wasm \
+    && test "$(gzip -n -9 -c /out/gpui/sail_client_bg.wasm | wc -c)" -le "$((8 * 1024 * 1024))"
+
 # The bundle and web client are the same on every platform, so this stage runs natively when
 # cross-building. Only the staged runtime externals pick packages for the target.
 FROM --platform=$BUILDPLATFORM node:26.13.1-bookworm@sha256:893ea48106e988a5f91e69629d6472600daa9d0494adf7db87eb0b886ce82255 AS build
@@ -26,7 +45,7 @@ RUN curl -fsSL https://raw.githubusercontent.com/voidzero-dev/vite-plus/37426258
     && vp --version
 WORKDIR /src
 COPY --exclude=deploy --exclude=native/sail-boat --exclude=native/resource-monitor \
-    --exclude=docs --exclude=.github \
+    --exclude=native/sail-client --exclude=docs --exclude=.github \
     --exclude=scripts/smoke-docker-image.ts . .
 RUN test "v$(node -p 'require("./package.json").engines.node')" = "$(node --version)"
 RUN --mount=type=cache,id=sail-pnpm-store,target=/root/.local/share/pnpm/store,sharing=locked \
@@ -64,6 +83,10 @@ RUN apt-get update \
     && rm -f /tmp/op.zip
 
 FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS runtime
+ARG APP_VERSION=
+ARG SOURCE_SHA=
+LABEL org.opencontainers.image.version="${APP_VERSION}" \
+      org.opencontainers.image.revision="${SOURCE_SHA}"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
       bash ca-certificates curl git openssh-client procps tini \
@@ -75,6 +98,7 @@ COPY --from=rust /out/sail-boatd /opt/sail/bin/sail-boatd
 COPY --from=op-cli /out/op /usr/local/bin/op
 COPY --from=build /stage/node_modules /opt/sail/node_modules
 COPY --from=build /src/apps/server/dist /opt/sail/server
+COPY --from=gpui-wasm /out/gpui /opt/sail/server/client/gpui
 COPY --from=rust /out/t3-resource-monitor /opt/sail/server/resource-monitor/t3-resource-monitor
 COPY --chmod=0755 deploy/docker/entrypoint.sh /usr/local/bin/sail-entrypoint
 # Sail's PATH points at directories sail can write, so only sail gets it: root keeps
