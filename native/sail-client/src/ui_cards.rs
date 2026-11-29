@@ -1593,7 +1593,9 @@ fn render_file_change_row(
                 DiffLineKind::Add => (palette.diff_add_bg, palette.diff_add_fg),
                 DiffLineKind::Delete => (palette.diff_del_bg, palette.diff_del_fg),
                 DiffLineKind::Hunk => (palette.diff_hunk_bg, palette.diff_hunk_fg),
-                DiffLineKind::Context => (palette.bg_code, palette.fg_secondary),
+                DiffLineKind::Context | DiffLineKind::Metadata => {
+                    (palette.bg_code, palette.fg_secondary)
+                }
             };
             diff_body = diff_body.child(
                 div()

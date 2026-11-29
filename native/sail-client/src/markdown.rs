@@ -55,6 +55,7 @@ pub struct CodeToken {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLineKind {
     Hunk,
+    Metadata,
     Add,
     Delete,
     Context,
@@ -64,6 +65,8 @@ pub enum DiffLineKind {
 pub struct DiffLine {
     pub kind: DiffLineKind,
     pub text: String,
+    pub old_line: Option<u64>,
+    pub new_line: Option<u64>,
 }
 
 /// Parse Markdown into structured blocks suitable for rich GPUI rendering.
@@ -621,6 +624,48 @@ pub fn parse_unified_diff(diff: &str) -> Vec<DiffLine> {
     parse_diff_lines(Some(diff), None, None)
 }
 
+fn hunk_range(field: &str, prefix: char) -> Option<(u64, u64)> {
+    let range = field.strip_prefix(prefix)?;
+    let (start, count) = range.split_once(',').unwrap_or((range, "1"));
+    let start = start.parse::<u64>().ok()?;
+    let count = count.parse::<u64>().ok()?;
+    if count > 0 && (start == 0 || start.checked_add(count - 1).is_none()) {
+        return None;
+    }
+    Some((start, count))
+}
+
+#[derive(Clone, Copy)]
+struct DiffHunk {
+    old: (u64, u64),
+    new: (u64, u64),
+}
+
+impl DiffHunk {
+    fn parse(line: &str) -> Option<Self> {
+        let mut header = line.split_whitespace();
+        if header.next()? != "@@" {
+            return None;
+        }
+        let old = hunk_range(header.next()?, '-')?;
+        let new = hunk_range(header.next()?, '+')?;
+        (header.next()? == "@@").then_some(Self { old, new })
+    }
+
+    fn line(range: &mut (u64, u64)) -> Option<u64> {
+        let (number, remaining) = range;
+        if *remaining == 0 {
+            return None;
+        }
+        let current = *number;
+        *remaining -= 1;
+        if *remaining > 0 {
+            *number += 1;
+        }
+        Some(current)
+    }
+}
+
 /// Parse a unified diff string or synthesize a compact diff from `old_str` and `new_str`.
 pub fn parse_diff_lines(
     diff_str: Option<&str>,
@@ -628,21 +673,53 @@ pub fn parse_diff_lines(
     new_str: Option<&str>,
 ) -> Vec<DiffLine> {
     if let Some(diff) = diff_str.filter(|s| !s.trim().is_empty()) {
+        let mut hunk = None;
         return diff
             .lines()
             .map(|line| {
-                let kind = if line.starts_with("@@") {
-                    DiffLineKind::Hunk
-                } else if line.starts_with('+') && !line.starts_with("+++") {
-                    DiffLineKind::Add
-                } else if line.starts_with('-') && !line.starts_with("---") {
-                    DiffLineKind::Delete
+                let (kind, old_line, new_line) = if line.starts_with("@@") {
+                    hunk = DiffHunk::parse(line);
+                    (DiffLineKind::Hunk, None, None)
+                } else if line == "\\ No newline at end of file" {
+                    (DiffLineKind::Metadata, None, None)
+                } else if let Some(active) = hunk.as_mut() {
+                    let result = match line.as_bytes().first() {
+                        Some(b'+') if active.new.1 > 0 => {
+                            (DiffLineKind::Add, None, DiffHunk::line(&mut active.new))
+                        }
+                        Some(b'-') if active.old.1 > 0 => {
+                            (DiffLineKind::Delete, DiffHunk::line(&mut active.old), None)
+                        }
+                        Some(b' ') if active.old.1 > 0 && active.new.1 > 0 => (
+                            DiffLineKind::Context,
+                            DiffHunk::line(&mut active.old),
+                            DiffHunk::line(&mut active.new),
+                        ),
+                        _ => (DiffLineKind::Metadata, None, None),
+                    };
+                    if active.old.1 == 0 && active.new.1 == 0 || result.0 == DiffLineKind::Metadata
+                    {
+                        hunk = None;
+                    }
+                    result
+                } else if line.starts_with("+++ ")
+                    || line.starts_with("--- ")
+                    || line.starts_with("diff --git ")
+                    || line.starts_with("index ")
+                {
+                    (DiffLineKind::Metadata, None, None)
+                } else if line.starts_with('+') {
+                    (DiffLineKind::Add, None, None)
+                } else if line.starts_with('-') {
+                    (DiffLineKind::Delete, None, None)
                 } else {
-                    DiffLineKind::Context
+                    (DiffLineKind::Context, None, None)
                 };
                 DiffLine {
                     kind,
                     text: line.to_owned(),
+                    old_line,
+                    new_line,
                 }
             })
             .collect();
@@ -650,18 +727,22 @@ pub fn parse_diff_lines(
 
     let mut out = Vec::new();
     if let Some(old) = old_str {
-        for line in old.lines() {
+        for (index, line) in old.lines().enumerate() {
             out.push(DiffLine {
                 kind: DiffLineKind::Delete,
                 text: format!("-{line}"),
+                old_line: Some(index as u64 + 1),
+                new_line: None,
             });
         }
     }
     if let Some(new) = new_str {
-        for line in new.lines() {
+        for (index, line) in new.lines().enumerate() {
             out.push(DiffLine {
                 kind: DiffLineKind::Add,
                 text: format!("+{line}"),
+                old_line: None,
+                new_line: Some(index as u64 + 1),
             });
         }
     }
@@ -734,5 +815,61 @@ pub fn sum(a: i32, b: i32) -> i32 {
         assert_eq!(diff[1].kind, DiffLineKind::Delete);
         assert_eq!(diff[2].kind, DiffLineKind::Add);
         assert_eq!(diff[3].kind, DiffLineKind::Context);
+    }
+
+    #[test]
+    fn unified_diff_tracks_both_line_numbers_and_distinguishes_headers_from_content() {
+        let lines = parse_unified_diff(concat!(
+            "diff --git a/sample b/sample\n",
+            "--- a/sample\n+++ b/sample\n",
+            "@@ -4,2 +7,2 @@ section\n",
+            "--- old literal\n+++ new literal\n shared\n",
+            "\\ No newline at end of file\n",
+            "@@ -20,0 +24 @@\n+new line\n",
+            "@@ -40 +44,0 @@\n-old line\n",
+        ));
+        let observed = lines
+            .iter()
+            .map(|line| (line.kind, line.old_line, line.new_line))
+            .collect::<Vec<_>>();
+        use DiffLineKind::*;
+        assert_eq!(
+            observed,
+            vec![
+                (Metadata, None, None),
+                (Metadata, None, None),
+                (Metadata, None, None),
+                (Hunk, None, None),
+                (Delete, Some(4), None),
+                (Add, None, Some(7)),
+                (Context, Some(5), Some(8)),
+                (Metadata, None, None),
+                (Hunk, None, None),
+                (Add, None, Some(24)),
+                (Hunk, None, None),
+                (Delete, Some(40), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_patch_ranges_never_invent_line_numbers() {
+        let lines = parse_unified_diff("@@ -0,1 +18446744073709551615,2 @@\n-old\n+new");
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.old_line.is_none() && line.new_line.is_none())
+        );
+        let lines = parse_unified_diff("@@ -18446744073709551615 +1,0 @@\n-old");
+        assert_eq!(lines[1].old_line, Some(u64::MAX));
+    }
+
+    #[test]
+    fn old_and_new_text_fallback_has_independent_line_numbers() {
+        let lines = parse_diff_lines(None, Some("first\nsecond"), Some("replacement"));
+        assert_eq!(lines[0].old_line, Some(1));
+        assert_eq!(lines[1].old_line, Some(2));
+        assert_eq!(lines[2].new_line, Some(1));
+        assert_eq!(lines[2].old_line, None);
     }
 }
