@@ -1,0 +1,6 @@
+{
+  "name": "src/math.ts",
+  "contents": "export function sum(a: number, b: number) {\n  return a + b;\n}\n\nexport function clamp(value: number, min: number, max: number) {\n  return Math.min(Math.max(value, min), max);\n}\n",
+  "externalContents": "export function sum(a: number, b: number) {\n  return a + b + 1;\n}\n",
+  "edit": "// draft\n"
+}

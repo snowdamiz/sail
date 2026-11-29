@@ -235,6 +235,14 @@ func run() throws {
                 try sendKey(kVK_Return, to: running)
                 emit(["ok": true])
 
+            case "press_undo":
+                try sendKey(kVK_ANSI_Z, to: running, flags: .maskCommand)
+                emit(["ok": true])
+
+            case "press_redo":
+                try sendKey(kVK_ANSI_Z, to: running, flags: [.maskCommand, .maskShift])
+                emit(["ok": true])
+
             case "focus_composer":
                 let field: AXUIElement? = try? waitFor("AXTextField composer", timeoutSec: 5.0) {
                     let nodes = descendants(window)

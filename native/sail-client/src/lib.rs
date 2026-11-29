@@ -11,6 +11,7 @@ pub mod markdown;
 pub mod notifications;
 pub mod palette;
 pub mod persistence;
+pub mod source_editor;
 pub mod state;
 pub mod terminal;
 #[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]

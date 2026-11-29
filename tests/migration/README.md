@@ -88,6 +88,22 @@ This compares every viewport cell, resolved colors, text styles, wrapping, curso
 
 For an isolated macOS renderer comparison, also build `--example terminal_viewport`, compile the native chat driver above, and add `--viewport native/sail-client/target/debug/examples/terminal_viewport --driver "$scratch/native-chat-driver"` to the comparison command. The Electron fixture draws the same frames using its Canvas renderer; the GPUI fixture draws them in an actual native window. The harness requires consecutive identical captures, extracts the fixed viewport rectangle, converts the native display ICC profile to sRGB, and checks every pixel and each frame region without a tolerance. This fixture does not qualify the interactive drawer or main-window parity.
 
+### Exercise the native source editor
+
+The source-editor fixture uses an in-memory document, the native editor input handler, and the editor draft state. It checks keyboard typing, undo/redo, cancellation of an incoming conflicting revision, preservation of the exact draft, and explicit discard. No filesystem or transport operation is involved.
+
+```sh
+cargo build --locked --manifest-path native/sail-client/Cargo.toml --example source_editor_fixture
+node tests/migration/gpui/run-p07-source-editor.mjs \
+  --native native/sail-client/target/debug/examples/source_editor_fixture \
+  --driver "$scratch/native-chat-driver" --out "$scratch/source-editor"
+node tests/migration/gpui/compare-p07-source-editor.mjs \
+  --cdp "$fixture_cdp" --thread "$thread_id" --captures "$scratch/source-editor" \
+  --out "$scratch/source-editor-pixels"
+```
+
+The reference uses the real incumbent file renderer and syntax highlighter inside the isolated Electron page. The comparison covers the full source viewport and the gutter and code regions in canonical sRGB, with no tolerance. It does not qualify the main-window file drawer, live persistence, or the rendered conflict controls.
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 
