@@ -5,17 +5,18 @@ use gpui::{
 use std::{cell::Cell, rc::Rc};
 
 use crate::diff_panel::{
-    RecordedDiff, RecordedDiffBlock, RecordedDiffBody, RecordedDiffLayout, RecordedDiffTarget,
-    RecordedPatchFile, ThreadScope, diff_line_text, recorded_diff_blocks, recorded_diff_stats,
-    workspace_relative_label,
+    RecordedDiff, RecordedDiffBlock, RecordedDiffBody, RecordedDiffLayout, RecordedDiffSyntax,
+    RecordedDiffTarget, RecordedPatchFile, ThreadScope, diff_line_text, recorded_diff_blocks,
+    recorded_diff_stats, workspace_relative_label,
 };
+use crate::highlights::{HighlightSpan, SyntaxTheme};
 use crate::icons::{
     ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN,
     ICON_COLUMNS_2, ICON_FILE_DIFF, ICON_FOLDER, ICON_FOLDER_TREE, ICON_MAXIMIZE_2,
     ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT, ICON_PILCROW, ICON_ROWS_3,
     ICON_WRAP_TEXT, icon,
 };
-use crate::markdown::{DiffLine, DiffLineKind, SyntaxKind, highlight_code_line};
+use crate::markdown::{DiffLine, DiffLineKind};
 use crate::theme::ThemePalette;
 use crate::ui::{ChatApp, handle_titlebar_mouse_down, workspace_header_left};
 use crate::ui_cards::MONO_FONT;
@@ -77,6 +78,7 @@ impl ChatApp {
         let item_id = target.item_id.clone();
         self.recorded_diff_target = Some(target);
         self.recorded_diff_expanded.clear();
+        self.recorded_diff_syntax.get_mut().clear();
         self.recorded_diff_error = None;
         self.recorded_diff_scope_menu = false;
         self.recorded_diff_maximized = false;
@@ -409,6 +411,7 @@ impl ChatApp {
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.recorded_diff_target = None;
+                                            this.recorded_diff_syntax.get_mut().clear();
                                             this.recorded_diff_maximized = false;
                                             this.recorded_diff_scope_menu = false;
                                             cx.notify();
@@ -788,10 +791,14 @@ impl ChatApp {
                 .to_string()
                 .len();
             let gutter_width = (digits as f32 + 3.) * 7.82666 + 2.;
-            let lang = file
-                .path
-                .rsplit_once('.')
-                .map_or("", |(_, extension)| extension);
+            let syntax = self.recorded_diff_syntax.borrow_mut().get(
+                file,
+                if palette.is_dark {
+                    SyntaxTheme::Dark
+                } else {
+                    SyntaxTheme::Light
+                },
+            );
             let split = self.recorded_diff_layout == RecordedDiffLayout::Split;
             let wrap = self.recorded_diff_wrap;
             let long_width = (file
@@ -843,7 +850,7 @@ impl ChatApp {
                             line,
                             line.kind,
                             None,
-                            lang,
+                            &[],
                             gutter_width,
                             wrap,
                             palette,
@@ -854,7 +861,7 @@ impl ChatApp {
                             rows = rows.child(split_diff_row(
                                 Some((old, DiffLineKind::Context, old.old_line)),
                                 Some((new, DiffLineKind::Context, new.new_line)),
-                                lang,
+                                &syntax,
                                 gutter_width,
                                 wrap,
                                 palette,
@@ -865,7 +872,7 @@ impl ChatApp {
                                 new,
                                 DiffLineKind::Context,
                                 new.new_line.or(old.old_line),
-                                lang,
+                                syntax.line(new, false),
                                 gutter_width,
                                 wrap,
                                 palette,
@@ -881,7 +888,7 @@ impl ChatApp {
                                         .map(|line| (*line, DiffLineKind::Delete, line.old_line)),
                                     new.get(row)
                                         .map(|line| (*line, DiffLineKind::Add, line.new_line)),
-                                    lang,
+                                    &syntax,
                                     gutter_width,
                                     wrap,
                                     palette,
@@ -894,7 +901,7 @@ impl ChatApp {
                                     line,
                                     DiffLineKind::Delete,
                                     line.old_line,
-                                    lang,
+                                    syntax.line(line, true),
                                     gutter_width,
                                     wrap,
                                     palette,
@@ -905,7 +912,7 @@ impl ChatApp {
                                     line,
                                     DiffLineKind::Add,
                                     line.new_line,
-                                    lang,
+                                    syntax.line(line, false),
                                     gutter_width,
                                     wrap,
                                     palette,
@@ -1056,17 +1063,26 @@ type BlankPhases = (Rc<Cell<Option<f32>>>, Rc<Cell<Option<f32>>>);
 fn split_diff_row(
     old: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
     new: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
-    language: &str,
+    syntax: &RecordedDiffSyntax,
     gutter_width: f32,
     wrap: bool,
     palette: ThemePalette,
     phases: Option<&BlankPhases>,
 ) -> AnyElement {
     let cell = |value: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
+                old: bool,
                 phase: Option<&Rc<Cell<Option<f32>>>>| {
         value
             .map(|(line, kind, number)| {
-                render_line(line, kind, number, language, gutter_width, wrap, palette)
+                render_line(
+                    line,
+                    kind,
+                    number,
+                    syntax.line(line, old),
+                    gutter_width,
+                    wrap,
+                    palette,
+                )
             })
             .unwrap_or_else(|| {
                 hatched_blank(
@@ -1080,22 +1096,16 @@ fn split_diff_row(
         .w_full()
         .flex()
         .items_stretch()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(cell(old, phases.map(|p| &p.0))),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(cell(new, phases.map(|p| &p.1))),
-        )
+        .child(div().flex_1().min_w_0().flex().flex_col().child(cell(
+            old,
+            true,
+            phases.map(|p| &p.0),
+        )))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(cell(
+            new,
+            false,
+            phases.map(|p| &p.1),
+        )))
         .into_any_element()
 }
 
@@ -1176,7 +1186,7 @@ fn render_line(
     line: &DiffLine,
     display_kind: DiffLineKind,
     number: Option<u64>,
-    language: &str,
+    spans: &[HighlightSpan],
     gutter_width: f32,
     wrap: bool,
     palette: ThemePalette,
@@ -1218,52 +1228,20 @@ fn render_line(
         ),
     };
     let code = diff_line_text(line);
-    let mut highlights = Vec::new();
-    let mut offset = 0;
-    if !matches!(display_kind, DiffLineKind::Hunk | DiffLineKind::Metadata) {
-        for token in highlight_code_line(language, code) {
-            let end = offset + token.text.len();
-            let color = match token.kind {
-                SyntaxKind::Plain
-                    if matches!(language, "ts" | "tsx")
-                        && matches!(
-                            token.text.as_str(),
-                            "number" | "boolean" | "string" | "unknown" | "never"
-                        ) =>
-                {
-                    Some(palette.syntax_type)
-                }
-                SyntaxKind::Plain
-                    if palette.is_dark
-                        && token
-                            .text
-                            .chars()
-                            .all(|c| c.is_ascii_punctuation() || c.is_whitespace()) =>
-                {
-                    Some(0x636363)
-                }
-                SyntaxKind::Plain => None,
-                SyntaxKind::Keyword => Some(palette.syntax_keyword),
-                SyntaxKind::String => Some(palette.syntax_string),
-                SyntaxKind::Comment => Some(palette.syntax_comment),
-                SyntaxKind::Number => Some(palette.syntax_number),
-                SyntaxKind::Type => Some(palette.syntax_type),
-                SyntaxKind::Function => Some(palette.syntax_function),
-            };
-            if let Some(color) = color
-                && offset < end
-            {
-                highlights.push((
-                    offset..end,
-                    HighlightStyle {
-                        color: Some(rgb(color).into()),
-                        ..Default::default()
-                    },
-                ));
-            }
-            offset = end;
-        }
-    }
+    let highlights = spans
+        .iter()
+        .map(|span| {
+            (
+                span.bytes.clone(),
+                HighlightStyle {
+                    color: Some(rgb(span.style.color).into()),
+                    font_weight: span.style.bold.then_some(FontWeight::BOLD),
+                    font_style: span.style.italic.then_some(gpui::FontStyle::Italic),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect::<Vec<_>>();
     div()
         .min_w_0()
         .min_h(px(20.))

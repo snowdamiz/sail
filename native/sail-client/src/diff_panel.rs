@@ -1,6 +1,10 @@
-use std::collections::HashMap;
 use std::time::Duration;
+use std::{
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+};
 
+use crate::highlights::{HighlightSpan, SyntaxTheme, highlight_document};
 use crate::markdown::{DiffLine, DiffLineKind, parse_diff_lines, parse_unified_diff};
 use crate::wire::TurnItem;
 
@@ -46,6 +50,117 @@ pub struct RecordedPatchFile {
     pub path: String,
     pub old_path: Option<String>,
     pub lines: Vec<DiffLine>,
+}
+
+#[derive(Default)]
+pub(crate) struct RecordedDiffSyntax {
+    old: HashMap<u64, Vec<HighlightSpan>>,
+    new: HashMap<u64, Vec<HighlightSpan>>,
+}
+
+impl RecordedDiffSyntax {
+    fn from_patch(file: &RecordedPatchFile, theme: SyntaxTheme) -> Self {
+        let mut result = Self::default();
+        let old_path = file.old_path.as_deref().unwrap_or(&file.path);
+        for hunk in file.lines.split(|line| line.kind == DiffLineKind::Hunk) {
+            Self::highlight_side(hunk, old_path, theme, true, &mut result.old);
+            Self::highlight_side(hunk, &file.path, theme, false, &mut result.new);
+        }
+        result
+    }
+
+    fn highlight_side(
+        lines: &[DiffLine],
+        path: &str,
+        theme: SyntaxTheme,
+        old: bool,
+        output: &mut HashMap<u64, Vec<HighlightSpan>>,
+    ) {
+        let language = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let mut text = String::new();
+        let mut rows = Vec::new();
+        for line in lines {
+            let number = if old { line.old_line } else { line.new_line };
+            if let Some(number) = number {
+                let start = text.len();
+                let code = diff_line_text(line);
+                text.push_str(code);
+                rows.push((number, start, code.len()));
+                text.push('\n');
+            }
+        }
+        if rows.is_empty() {
+            return;
+        }
+        text.pop();
+        if let Ok(highlights) = highlight_document(language, &text, theme)
+            && highlights.len() == rows.len()
+        {
+            for ((number, offset, length), mut spans) in rows.into_iter().zip(highlights) {
+                if !spans
+                    .iter()
+                    .all(|span| span.bytes.start >= offset && span.bytes.end <= offset + length)
+                {
+                    continue;
+                }
+                for span in &mut spans {
+                    span.bytes.start -= offset;
+                    span.bytes.end -= offset;
+                }
+                output.insert(number, spans);
+            }
+        }
+    }
+
+    pub(crate) fn line(&self, line: &DiffLine, old: bool) -> &[HighlightSpan] {
+        let (number, rows) = if old {
+            (line.old_line, &self.old)
+        } else {
+            (line.new_line, &self.new)
+        };
+        number
+            .and_then(|number| rows.get(&number))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct RecordedDiffSyntaxCache {
+    entries: VecDeque<(RecordedPatchFile, SyntaxTheme, Rc<RecordedDiffSyntax>)>,
+}
+
+impl RecordedDiffSyntaxCache {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    pub(crate) fn get(
+        &mut self,
+        file: &RecordedPatchFile,
+        theme: SyntaxTheme,
+    ) -> Rc<RecordedDiffSyntax> {
+        const MAX_CACHED_FILES: usize = 4;
+        const MAX_HIGHLIGHT_BYTES: usize = 128 * 1024;
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(cached, cached_theme, _)| cached_theme == &theme && cached == file)
+        {
+            let entry = self.entries.remove(index).unwrap();
+            let syntax = entry.2.clone();
+            self.entries.push_front(entry);
+            return syntax;
+        }
+        let bytes: usize = file.lines.iter().map(|line| line.text.len() + 1).sum();
+        if bytes > MAX_HIGHLIGHT_BYTES {
+            return Rc::new(RecordedDiffSyntax::default());
+        }
+        let syntax = Rc::new(RecordedDiffSyntax::from_patch(file, theme));
+        self.entries
+            .push_front((file.clone(), theme, syntax.clone()));
+        self.entries.truncate(MAX_CACHED_FILES);
+        syntax
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -544,6 +659,43 @@ impl DiffPanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_syntax_preserves_each_side_and_resets_at_partial_hunks() {
+        let file = RecordedPatchFile {
+            path: "example.ts".into(),
+            old_path: None,
+            lines: parse_unified_diff(
+                "@@ -1,3 +1,3 @@\n-/* comment\n+const value = 0;\n sharedFunction();\n-*/\n+const other = 1;\n@@ -9 +9 @@\n const next = 2;",
+            ),
+        };
+        let mut cache = RecordedDiffSyntaxCache::default();
+        let dark = cache.get(&file, SyntaxTheme::Dark);
+        let line = file
+            .lines
+            .iter()
+            .find(|line| line.old_line == Some(2))
+            .unwrap();
+        let old = dark.line(line, true);
+        let new = dark.line(line, false);
+        assert_ne!(old, new);
+        assert_eq!(old.first().unwrap().bytes.start, 0);
+        assert_eq!(old.last().unwrap().bytes.end, diff_line_text(line).len());
+        let second_hunk = file
+            .lines
+            .iter()
+            .find(|line| line.old_line == Some(9))
+            .unwrap();
+        assert_eq!(dark.line(second_hunk, true), dark.line(second_hunk, false));
+        assert!(!dark.line(second_hunk, true).is_empty());
+        assert!(Rc::ptr_eq(&dark, &cache.get(&file, SyntaxTheme::Dark)));
+        assert_ne!(
+            dark.line(line, false),
+            cache.get(&file, SyntaxTheme::Light).line(line, false)
+        );
+        cache.clear();
+        assert!(!Rc::ptr_eq(&dark, &cache.get(&file, SyntaxTheme::Dark)));
+    }
 
     #[test]
     fn recorded_blocks_keep_context_and_group_unequal_changes_for_split_view() {
