@@ -2,10 +2,10 @@
 
 Sail ships unsigned ad-hoc macOS desktop packages, Linux desktop packages, Linux standalone CLI archives, a multi-arch GHCR server OCI image, and the shared opt-in GPUI WASM client under `snowdamiz/sail`.
 
-Release builds and release promotion are intentionally split across two workflows with separate permissions:
+Release builds and release promotion are intentionally split across two `workflow_dispatch` workflows with separate permissions (tag pushes do not auto-build releases):
 
-1. **Candidate & Draft Build** (`.github/workflows/release.yml`): builds every platform artifact from a pinned commit SHA (`source_ref`), verifies checksums and updater manifests, records an exact `release-receipt.json`, and creates an **immutable draft** GitHub release. It never publishes live releases, never replaces assets (`--clobber` is forbidden), and never advances `:latest`.
-2. **Digest-Guarded Promotion** (`.github/workflows/promote-release.yml`): verifies the draft release assets, `SHA256SUMS`, updater YAML `sha512` hashes, `source_sha`, `receipt_sha256`, and live GHCR OCI digest before publishing the draft release and its Git tag using `GITHUB_TOKEN` (which does not trigger a second `on: push: tags:` build) and advancing `ghcr.io/snowdamiz/sail-server:latest`.
+1. **Candidate & Draft Build** (`.github/workflows/release.yml`): runs a lightweight `preflight` immutability check (rejecting any duplicate Git tag, existing draft/published GitHub release, or existing GHCR OCI version tag before any build runs), builds every platform artifact from a pinned commit SHA (`source_ref`), verifies checksums, WASM `boot-meta.json` provenance, and updater manifests, records an exact `release-receipt.json`, and creates an **immutable draft** GitHub release. It never publishes live releases, never replaces assets (`--clobber` is forbidden), and never advances `:latest`.
+2. **Digest-Guarded Promotion** (`.github/workflows/promote-release.yml`): verifies the draft release assets, `SHA256SUMS`, updater YAML `sha512` hashes, `source_sha`, `receipt_sha256`, `boot-meta.json` provenance, and live GHCR OCI index + flattened platform digests before publishing the exact verified draft release and its Git tag and advancing `ghcr.io/snowdamiz/sail-server:latest`.
 
 ---
 
@@ -91,15 +91,15 @@ gh workflow run promote-release.yml \
 
 - the tag or a published release already exists (reused lane or stable version),
 - the receipt digest, version, run ID, or draft state is stale,
-- `source_sha` does not match the receipt or draft `target_commitish`,
-- the live GHCR OCI index or platform digests differ from the receipt, or
+- `source_sha` does not match the receipt, `boot-meta.json`, or draft `target_commitish`,
+- the live GHCR OCI repository, index digest, or flattened platform digests differ from the receipt, or
 - any release asset, `SHA256SUMS` entry, or updater manifest `sha512` hash drifted.
 
 ---
 
 ## Immutability Rules
 
-- **No version reuse:** Both `.github/workflows/release.yml` and `scripts/release-promotion.ts` reject any duplicate Git tag or existing draft/published release for both `-lane.*` and stable versions. Always increment the version instead of overwriting.
+- **No version reuse:** Both `.github/workflows/release.yml` (`preflight`) and `scripts/release-promotion.ts` reject any duplicate Git tag, existing draft/published release, or existing GHCR OCI version tag for both `-lane.*` and stable versions before any build or upload starts. Always increment the version instead of overwriting.
 - **No asset replacement:** `gh release upload --clobber` is never used. If a draft is broken, delete the unpublished draft (never a published release) and rebuild a new version.
 
 ---

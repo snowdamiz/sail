@@ -14,6 +14,15 @@ fi
 release_version="${APP_VERSION:-${SAIL_RELEASE_VERSION:-$(awk -F '"' '/^version[[:space:]]*=/ { print $2; exit }' Cargo.toml)}}"
 source_sha="${SOURCE_SHA:-}"
 
+if [[ ! "$release_version" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+  echo "Invalid release_version for GPUI WASM build: $release_version" >&2
+  exit 1
+fi
+if [[ -n "$source_sha" && ! "$source_sha" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Invalid SOURCE_SHA for GPUI WASM build (expected 40-char lowercase hex): $source_sha" >&2
+  exit 1
+fi
+
 mkdir -p "$out_dir"
 SAIL_RELEASE_VERSION="$release_version" CARGO_TARGET_DIR="$target_dir" cargo build --locked --release --lib --target wasm32-unknown-unknown
 "$bindgen" --target web --no-typescript --out-dir "$out_dir" \

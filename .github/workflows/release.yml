@@ -1,9 +1,6 @@
 name: Sail Release Candidate & Draft (Unsigned macOS & Linux)
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
       version:
@@ -23,12 +20,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    name: Resolve version, verify immutability, & build shared web/WASM bundles
+  preflight:
+    name: Resolve version & verify tag, draft, and OCI immutability
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     permissions:
-      contents: read
+      # contents: write is required by GitHub's releases API to list existing unpublished draft releases.
+      contents: write
+      packages: read
     outputs:
       version: ${{ steps.resolve.outputs.version }}
       tag: ${{ steps.resolve.outputs.tag }}
@@ -45,9 +44,15 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
           node-version-file: package.json
-          cache: true
+          cache: false
           run-install: false
-      - name: Resolve release version and reject duplicate tags or drafts
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Resolve release version and reject duplicate tags, drafts, or OCI tags
         id: resolve
         env:
           REQUESTED_VERSION: ${{ inputs.version }}
@@ -57,8 +62,6 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           if [[ -n "$REQUESTED_VERSION" ]]; then
             version="$REQUESTED_VERSION"
-          elif [[ "${GITHUB_REF_TYPE:-}" == "tag" && "${GITHUB_REF_NAME:-}" == v* ]]; then
-            version="${GITHUB_REF_NAME#v}"
           else
             version="$(node -p "require('./apps/desktop/package.json').version")"
           fi
@@ -76,32 +79,50 @@ jobs:
             lane=true
             package="$package-lane-v2"
           fi
-          # Reject duplicate tags and duplicate drafts for BOTH lane and stable releases before building.
-          if [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
-            node scripts/release-promotion.ts check-availability \
-              --version "$version" \
-              --repo "$GITHUB_REPOSITORY"
-          else
-            # Tag-triggered builds still refuse to overwrite an existing published or draft release.
-            gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s 'add' > "$RUNNER_TEMP/releases.json"
-            printf '[]\n' > "$RUNNER_TEMP/tags.json"
-            node scripts/release-promotion.ts check-availability \
-              --version "$version" \
-              --tags-file "$RUNNER_TEMP/tags.json" \
-              --releases-file "$RUNNER_TEMP/releases.json"
+          image="ghcr.io/$package"
+
+          # Reject duplicate tags and duplicate drafts (visible via contents: write) before any build or push.
+          node scripts/release-promotion.ts check-availability \
+            --version "$version" \
+            --repo "$GITHUB_REPOSITORY"
+
+          # Reject existing OCI version tags before any build or push can overwrite an active draft's image tag.
+          if docker buildx imagetools inspect "$image:$version" >/dev/null 2>&1; then
+            echo "::error::OCI tag $image:$version already exists; reusing a release version is forbidden."
+            exit 1
           fi
+
           {
             echo "version=$version"
             echo "tag=$tag"
             echo "lane=$lane"
             echo "prerelease=$prerelease"
-            echo "image=ghcr.io/$package"
+            echo "image=$image"
             echo "source_sha=$source_sha"
           } >> "$GITHUB_OUTPUT"
-      - name: Install workspace dependencies
-        run: vp install
+
+  prepare:
+    name: Build shared web, desktop JS, & GPUI WASM bundles
+    needs: preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: package.json
+          cache: true
+          run-install: true
       - name: Align workspace package versions
-        run: node scripts/update-release-package-versions.ts "${{ steps.resolve.outputs.version }}"
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: node scripts/update-release-package-versions.ts "$RELEASE_VERSION"
       - name: Install Linux secret helper libraries
         run: |
           sudo apt-get update
@@ -121,17 +142,23 @@ jobs:
           cargo install wasm-bindgen-cli --version "$version" --locked
       - name: Build desktop JS bundles and shared GPUI WASM route
         env:
+          APP_VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
           T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           vp run build:desktop
-          APP_VERSION="${{ needs.prepare.outputs.version }}" SOURCE_SHA="${{ needs.prepare.outputs.source_sha }}" ./native/sail-client/build-web.sh "$PWD/apps/server/dist/client/gpui"
+          ./native/sail-client/build-web.sh "$PWD/apps/server/dist/client/gpui"
           test -f apps/server/dist/client/index.html
           test -f apps/server/dist/client/gpui/index.html
           test -f apps/server/dist/client/gpui/boot.js
+          test -f apps/server/dist/client/gpui/boot-meta.json
           test -f apps/server/dist/client/gpui/sail_client.js
           test -s apps/server/dist/client/gpui/sail_client_bg.wasm
+          jq -e --arg v "$APP_VERSION" --arg s "$SOURCE_SHA" \
+            '.releaseVersion == $v and .sourceSha == $s' \
+            apps/server/dist/client/gpui/boot-meta.json >/dev/null
           wasm_gzip="$(gzip -n -9 -c apps/server/dist/client/gpui/sail_client_bg.wasm | wc -c)"
           echo "Shared GPUI WASM gzipped bytes: $wasm_gzip" >> "$GITHUB_STEP_SUMMARY"
           test "$wasm_gzip" -le "$((8 * 1024 * 1024))"
@@ -142,10 +169,12 @@ jobs:
           test -d apps/desktop/dist-electron
           tar -C apps/server/dist -czf sail-bundle-server-dist.tar.gz .
       - name: Render CLI installer script
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
         run: |
           node scripts/build-desktop-installers.ts \
-            --version "${{ steps.resolve.outputs.version }}" \
-            --repository "${{ github.repository }}" \
+            --version "$RELEASE_VERSION" \
+            --repository "$GITHUB_REPOSITORY" \
             --output-dir release-installers
       - name: Upload server dist bundle
         uses: actions/upload-artifact@v4
@@ -178,7 +207,7 @@ jobs:
 
   desktop:
     name: Build ${{ matrix.label }}
-    needs: prepare
+    needs: [preflight, prepare]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     permissions:
@@ -214,7 +243,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.source_sha }}
+          ref: ${{ needs.preflight.outputs.source_sha }}
           persist-credentials: false
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
@@ -226,9 +255,11 @@ jobs:
           targets: ${{ matrix.rust_target }}
       - name: Prepare pinned Rust toolchain for sail-client
         working-directory: native/sail-client
+        env:
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           rustup show
-          rustup target add "${{ matrix.rust_target }}"
+          rustup target add "$RUST_TARGET"
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-${{ matrix.rust_target }}
@@ -281,6 +312,7 @@ jobs:
           rm -rf .sail-bundle-server-dist
           test -f apps/server/dist/client/index.html
           test -f apps/server/dist/client/gpui/index.html
+          test -f apps/server/dist/client/gpui/boot-meta.json
           test -s apps/server/dist/client/gpui/sail_client_bg.wasm
           test -f apps/server/dist/builtin-skills/pstack/.claude-plugin/plugin.json
           test -f apps/server/dist/builtin-skills/pstack/LICENSE
@@ -288,7 +320,9 @@ jobs:
           test -x apps/server/dist/builtin-skills/pstack/skills/poteto-mode/scripts/watch-pr/watch-pr
           test -d apps/desktop/dist-electron
       - name: Align workspace package versions
-        run: node scripts/update-release-package-versions.ts "${{ needs.prepare.outputs.version }}"
+        env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+        run: node scripts/update-release-package-versions.ts "$RELEASE_VERSION"
       - name: Install Linux desktop and GPUI build dependencies
         if: matrix.platform == 'linux'
         run: |
@@ -297,13 +331,20 @@ jobs:
             build-essential libsecret-1-dev pkg-config imagemagick \
             libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
       - name: Build Rust sidecars (t3-resource-monitor, sail-boatd, & sail-client)
+        env:
+          SAIL_RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          RUST_TARGET: ${{ matrix.rust_target }}
         run: |
           set -euo pipefail
-          cargo build --manifest-path native/resource-monitor/Cargo.toml --release --target "${{ matrix.rust_target }}"
-          cargo build --manifest-path native/sail-boat/Cargo.toml --release --target "${{ matrix.rust_target }}"
-          (cd native/sail-client && SAIL_RELEASE_VERSION="${{ needs.prepare.outputs.version }}" cargo build --locked --release --bin sail-client --target "${{ matrix.rust_target }}")
+          cargo build --manifest-path native/resource-monitor/Cargo.toml --release --target "$RUST_TARGET"
+          cargo build --manifest-path native/sail-boat/Cargo.toml --release --target "$RUST_TARGET"
+          (cd native/sail-client && cargo build --locked --release --bin sail-client --target "$RUST_TARGET")
       - name: Package desktop artifact (unsigned ad-hoc on macOS)
         env:
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
           SAIL_DESKTOP_REUSE_BOATD: "true"
           SAIL_DESKTOP_REUSE_GPUI_CLIENT: "true"
@@ -313,13 +354,16 @@ jobs:
         run: |
           set -euo pipefail
           vp run dist:desktop:artifact \
-            --platform "${{ matrix.platform }}" \
-            --target "${{ matrix.target }}" \
-            --arch "${{ matrix.arch }}" \
-            --build-version "${{ needs.prepare.outputs.version }}" \
+            --platform "$PLATFORM" \
+            --target "$TARGET" \
+            --arch "$ARCH" \
+            --build-version "$RELEASE_VERSION" \
             --skip-build \
             --verbose
       - name: Collect release artifacts
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
           mkdir -p release-publish
@@ -329,9 +373,9 @@ jobs:
               cp "$file" release-publish/
             done
           done
-          if [[ "${{ matrix.platform }}" == "mac" && "${{ matrix.arch }}" != "arm64" ]]; then
+          if [[ "$PLATFORM" == "mac" && "$ARCH" != "arm64" ]]; then
             for manifest in release-publish/*-mac.yml; do
-              mv "$manifest" "${manifest%.yml}-${{ matrix.arch }}.yml"
+              mv "$manifest" "${manifest%.yml}-${ARCH}.yml"
             done
           fi
           ls -lh release-publish
@@ -345,7 +389,7 @@ jobs:
 
   cli-archive:
     name: Build Linux CLI archive (${{ matrix.arch }})
-    needs: prepare
+    needs: [preflight, prepare]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     permissions:
@@ -361,7 +405,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     env:
-      APP_VERSION: ${{ needs.prepare.outputs.version }}
+      APP_VERSION: ${{ needs.preflight.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -374,7 +418,7 @@ jobs:
             build-essential ca-certificates curl git libatomic1 libsecret-1-dev patchelf pkg-config xz-utils
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.source_sha }}
+          ref: ${{ needs.preflight.outputs.source_sha }}
           persist-credentials: false
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
@@ -402,6 +446,7 @@ jobs:
           tar -C apps/server/dist -xzf .sail-bundle-server-dist/sail-bundle-server-dist.tar.gz
           rm -rf .sail-bundle-server-dist
           test -f apps/server/dist/client/gpui/index.html
+          test -f apps/server/dist/client/gpui/boot-meta.json
           test -s apps/server/dist/client/gpui/sail_client_bg.wasm
           test -f apps/server/dist/builtin-skills/pstack/.claude-plugin/plugin.json
           test -f apps/server/dist/builtin-skills/pstack/LICENSE
@@ -439,7 +484,7 @@ jobs:
 
   server-image-build:
     name: Build the Sail server image (${{ matrix.arch }})
-    needs: prepare
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -455,7 +500,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.source_sha }}
+          ref: ${{ needs.preflight.outputs.source_sha }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@v3
@@ -469,11 +514,11 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
-          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          outputs: type=image,name=${{ needs.preflight.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           build-args: |
-            APP_VERSION=${{ needs.prepare.outputs.version }}
-            SOURCE_SHA=${{ needs.prepare.outputs.source_sha }}
+            APP_VERSION=${{ needs.preflight.outputs.version }}
+            SOURCE_SHA=${{ needs.preflight.outputs.source_sha }}
           cache-from: type=gha,scope=sail-server
       - name: Save the platform digest
         env:
@@ -493,17 +538,17 @@ jobs:
 
   server-image:
     name: Assemble the Sail server image index (immutable digest)
-    needs: [prepare, server-image-build]
+    needs: [preflight, server-image-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       packages: write
     env:
-      IMAGE: ${{ needs.prepare.outputs.image }}
-      VERSION: ${{ needs.prepare.outputs.version }}
-      SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+      IMAGE: ${{ needs.preflight.outputs.image }}
+      VERSION: ${{ needs.preflight.outputs.version }}
+      SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
     outputs:
-      image: ${{ needs.prepare.outputs.image }}
+      image: ${{ needs.preflight.outputs.image }}
       digest: ${{ steps.image.outputs.digest }}
       amd64_digest: ${{ steps.image.outputs.amd64_digest }}
       arm64_digest: ${{ steps.image.outputs.arm64_digest }}
@@ -531,13 +576,20 @@ jobs:
             --tag "$IMAGE:$VERSION" --tag "$IMAGE:$SOURCE_SHA" \
             "$IMAGE@$amd64" "$IMAGE@$arm64"
           digest="$(jq -er '."containerimage.descriptor".digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/image-index.json")"
+
+          # Inspect the assembled OCI index once so the recorded amd64/arm64 digests match the flattened index manifests.
+          docker buildx imagetools inspect "$IMAGE@$digest" --format '{{json .Manifest}}' > "$RUNNER_TEMP/assembled-manifest.json"
+          index_amd64="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/assembled-manifest.json")"
+          index_arm64="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/assembled-manifest.json")"
+          [[ "$index_amd64" != "$index_arm64" ]]
+
           {
             echo "digest=$digest"
-            echo "amd64_digest=$amd64"
-            echo "arm64_digest=$arm64"
+            echo "amd64_digest=$index_amd64"
+            echo "arm64_digest=$index_arm64"
           } >> "$GITHUB_OUTPUT"
       - name: Verify anonymous pulls for regular releases
-        if: needs.prepare.outputs.lane == 'false'
+        if: needs.preflight.outputs.lane == 'false'
         run: |
           set -euo pipefail
           anonymous="$(mktemp -d)"
@@ -550,6 +602,7 @@ jobs:
   draft-release:
     name: Create Immutable Draft Release & Receipt
     needs:
+      - preflight
       - prepare
       - desktop
       - cli-archive
@@ -561,7 +614,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.prepare.outputs.source_sha }}
+          ref: ${{ needs.preflight.outputs.source_sha }}
           persist-credentials: false
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
@@ -587,8 +640,8 @@ jobs:
       - name: Assemble release assets, verify checksums, and generate release receipt
         id: receipt
         env:
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
           IMAGE_REPO: ${{ needs.server-image.outputs.image }}
           IMAGE_DIGEST: ${{ needs.server-image.outputs.digest }}
           AMD64_DIGEST: ${{ needs.server-image.outputs.amd64_digest }}
@@ -646,29 +699,20 @@ jobs:
       - name: Create immutable draft GitHub Release (no clobber, promotion separated)
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
           RELEASE_REPOSITORY: ${{ github.repository }}
-          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
-          IS_PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          IS_PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
           RECEIPT_SHA256: ${{ steps.receipt.outputs.receipt_sha256 }}
           IMAGE_REPO: ${{ needs.server-image.outputs.image }}
           IMAGE_DIGEST: ${{ needs.server-image.outputs.digest }}
         run: |
           set -euo pipefail
           # Re-check immutability immediately before creating the draft release.
-          if [[ "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
-            node scripts/release-promotion.ts check-availability \
-              --version "$RELEASE_VERSION" \
-              --repo "$RELEASE_REPOSITORY"
-          else
-            gh api --paginate "repos/$RELEASE_REPOSITORY/releases?per_page=100" | jq -s 'add' > "$RUNNER_TEMP/releases.json"
-            printf '[]\n' > "$RUNNER_TEMP/tags.json"
-            node scripts/release-promotion.ts check-availability \
-              --version "$RELEASE_VERSION" \
-              --tags-file "$RUNNER_TEMP/tags.json" \
-              --releases-file "$RUNNER_TEMP/releases.json"
-          fi
+          node scripts/release-promotion.ts check-availability \
+            --version "$RELEASE_VERSION" \
+            --repo "$RELEASE_REPOSITORY"
 
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           node -e '
@@ -719,17 +763,9 @@ jobs:
             "${extra_args[@]}"
 
           {
-            echo "### Draft Release Created (Awaiting Digest-Guarded Promotion)"
-            echo "- Version: \`$RELEASE_VERSION\` (\`$RELEASE_TAG\`)"
-            echo "- Source SHA: \`$SOURCE_SHA\`"
-            echo "- Receipt SHA-256: \`$RECEIPT_SHA256\`"
-            echo "- OCI Digest: \`$IMAGE_DIGEST\`"
-            echo "- Run \`Promote Verified Sail Release\` (\`.github/workflows/promote-release.yml\`) with these exact digests after qualification."
+            echo "### Immutable Draft Release Created"
+            echo "- \`version\`: \`$RELEASE_VERSION\`"
+            echo "- \`source_sha\`: \`$SOURCE_SHA\`"
+            echo "- \`receipt_sha256\`: \`$RECEIPT_SHA256\`"
+            echo "- \`oci_digest\`: \`$IMAGE_DIGEST\`"
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload release receipt artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: sail-release-receipt
-          path: release-final/release-receipt.json
-          if-no-files-found: error
-          retention-days: 30

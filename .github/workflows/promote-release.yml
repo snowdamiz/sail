@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sail-promote-${{ inputs.version }}
+  group: sail-promote-${{ startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}
   cancel-in-progress: false
 
 jobs:
@@ -58,7 +58,7 @@ jobs:
       - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
         with:
           node-version-file: package.json
-          cache: true
+          cache: false
           run-install: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - uses: docker/login-action@v3
@@ -111,11 +111,11 @@ jobs:
             exit 1
           fi
 
-          # Inspect the live OCI index tag to confirm the registry digest has not drifted.
-          docker buildx imagetools inspect --raw "$image:$version" > "$RUNNER_TEMP/oci-manifest.json"
-          actual_oci_digest="$(docker buildx imagetools inspect "$image:$version" --format '{{json .Manifest}}' | jq -er '.Digest | select(test("^sha256:[0-9a-f]{64}$"))')"
-          amd64_digest="$(jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest' "$RUNNER_TEMP/oci-manifest.json" | head -n 1)"
-          arm64_digest="$(jq -r '.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest' "$RUNNER_TEMP/oci-manifest.json" | head -n 1)"
+          # Inspect the live OCI index tag once (avoiding TOCTOU) to confirm index + platform digests match the receipt.
+          docker buildx imagetools inspect "$image:$version" --format '{{json .Manifest}}' > "$RUNNER_TEMP/oci-manifest.json"
+          actual_oci_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
+          amd64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
+          arm64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
 
           {
             echo "version=$version"
@@ -130,6 +130,7 @@ jobs:
         id: verify
         env:
           VERSION: ${{ steps.inspect.outputs.version }}
+          IMAGE: ${{ steps.inspect.outputs.image }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
           WORKFLOW_RUN_ID: ${{ inputs.workflow_run_id }}
@@ -156,6 +157,7 @@ jobs:
             --receipt "$RUNNER_TEMP/draft-assets/release-receipt.json" \
             --expected-receipt-sha256 "$RECEIPT_SHA256" \
             --repository "$GITHUB_REPOSITORY" \
+            --image-repo "$IMAGE" \
             --version "$VERSION" \
             --source-sha "$SOURCE_SHA" \
             --release-dir "$RUNNER_TEMP/draft-assets" \
@@ -165,7 +167,7 @@ jobs:
             "${extra_args[@]}")"
           echo "$summary"
           echo "channel=$(printf '%s' "$summary" | jq -r '.channel')" >> "$GITHUB_OUTPUT"
-      - name: Publish verified draft release and tag (using GITHUB_TOKEN, no second tag build)
+      - name: Publish verified draft release and tag (using GITHUB_TOKEN, no rebuild)
         if: inputs.dry_run == false
         env:
           GH_TOKEN: ${{ github.token }}
@@ -179,7 +181,6 @@ jobs:
           if [[ "$CHANNEL" == "stable" && "$PROMOTE_LATEST" == "true" ]]; then
             make_latest="true"
           fi
-          # Publishing the verified draft via GITHUB_TOKEN creates the Git tag at SOURCE_SHA without triggering a second tag-push release run.
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" \
             -F draft=false \
             -f target_commitish="$SOURCE_SHA" \
@@ -193,10 +194,20 @@ jobs:
           DIGEST: ${{ steps.inspect.outputs.actual_oci_digest }}
         run: |
           set -euo pipefail
-          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
-          if [[ "$latest" == "$RELEASE_TAG" ]]; then
-            docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          matched=false
+          for attempt in 1 2 3 4 5 6; do
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' || true)"
+            if [[ "$latest" == "$RELEASE_TAG" ]]; then
+              matched=true
+              break
+            fi
+            sleep 3
+          done
+          if [[ "$matched" != "true" ]]; then
+            echo "::error::GitHub /releases/latest did not converge to $RELEASE_TAG after promotion (got '${latest:-empty}'); refusing to silently skip :latest OCI update."
+            exit 1
           fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
       - name: Record promotion result
         env:
           DRY_RUN: ${{ inputs.dry_run }}

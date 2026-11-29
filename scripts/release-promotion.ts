@@ -6,7 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
-import { RELEASE_VERSION_PATTERN } from "./build-desktop-installers.ts";
+import { RELEASE_VERSION_PATTERN, isSafeReleaseAssetName } from "./lib/release-version.ts";
 import { parseUpdateManifest } from "./lib/update-manifest.ts";
 
 export const RELEASE_RECEIPT_FILENAME = "release-receipt.json";
@@ -14,6 +14,7 @@ export const GPUI_WASM_MAX_GZIP_BYTES = 8 * 1024 * 1024;
 const REQUIRED_WASM_FILES = [
   "index.html",
   "boot.js",
+  "boot-meta.json",
   "sail_client.js",
   "sail_client_bg.wasm",
 ] as const;
@@ -22,6 +23,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 const GIT_COMMIT_SHA = /^[0-9a-f]{40}$/;
 const OCI_DIGEST = /^sha256:[0-9a-f]{64}$/;
 const SHA512_BASE64 = /^[A-Za-z0-9+/]{86}==$/;
+const GH_API_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 
 export type ReleaseChannel = "stable" | "nightly" | "preview" | "pr" | "lane";
 
@@ -58,12 +60,18 @@ export interface UpdaterManifestRecord {
   readonly files: ReadonlyArray<UpdaterManifestFileEntry>;
 }
 
+export interface WebWasmBootMeta {
+  readonly releaseVersion: string;
+  readonly sourceSha: string;
+}
+
 export interface WebWasmReceipt {
   readonly route: "/gpui/";
   readonly wasmFile: "sail_client_bg.wasm";
   readonly wasmSha256: string;
   readonly wasmBytes: number;
   readonly wasmGzipBytes: number;
+  readonly bootMeta: WebWasmBootMeta;
   readonly files: Readonly<Record<string, { readonly sha256: string; readonly size: number }>>;
 }
 
@@ -222,6 +230,9 @@ export function parseSha256Sums(content: string): ReadonlyMap<string, string> {
       throw new ReleasePromotionError("ASSET_MISMATCH", `Malformed SHA256SUMS entry: "${line}".`);
     }
     const name = match[2].trim();
+    if (!isSafeReleaseAssetName(name)) {
+      throw new ReleasePromotionError("ASSET_MISMATCH", `Unsafe SHA256SUMS asset name: "${name}".`);
+    }
     if (map.has(name)) {
       throw new ReleasePromotionError(
         "ASSET_MISMATCH",
@@ -265,7 +276,33 @@ export function parseUpdaterManifest(name: string, content: string): UpdaterMani
   };
 }
 
-export async function inspectWebWasmDir(wasmDir: string): Promise<WebWasmReceipt> {
+function parseBootMeta(raw: string): WebWasmBootMeta {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new ReleasePromotionError("WASM_MISMATCH", "GPUI boot-meta.json is not valid JSON.");
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    typeof (parsed as { releaseVersion?: unknown }).releaseVersion !== "string" ||
+    typeof (parsed as { sourceSha?: unknown }).sourceSha !== "string"
+  ) {
+    throw new ReleasePromotionError(
+      "WASM_MISMATCH",
+      "GPUI boot-meta.json must contain string releaseVersion and sourceSha fields.",
+    );
+  }
+  const releaseVersion = (parsed as { releaseVersion: string }).releaseVersion;
+  const sourceSha = (parsed as { sourceSha: string }).sourceSha;
+  return { releaseVersion, sourceSha };
+}
+
+export async function inspectWebWasmDir(
+  wasmDir: string,
+  expectedProvenance?: { readonly version: string; readonly sourceSha: string },
+): Promise<WebWasmReceipt> {
   const entries = (await NodeFSP.readdir(wasmDir)).sort();
   const files: Record<string, { readonly sha256: string; readonly size: number }> = {};
 
@@ -281,6 +318,7 @@ export async function inspectWebWasmDir(wasmDir: string): Promise<WebWasmReceipt
   let wasmBytes = 0;
   let wasmGzipBytes = 0;
   let wasmSha256 = "";
+  let bootMeta: WebWasmBootMeta | undefined;
 
   for (const entry of entries) {
     const fullPath = NodePath.join(wasmDir, entry);
@@ -293,6 +331,8 @@ export async function inspectWebWasmDir(wasmDir: string): Promise<WebWasmReceipt
       wasmBytes = bytes.byteLength;
       wasmSha256 = digest;
       wasmGzipBytes = NodeZlib.gzipSync(bytes, { level: 9 }).byteLength;
+    } else if (entry === "boot-meta.json") {
+      bootMeta = parseBootMeta(bytes.toString("utf8"));
     }
   }
 
@@ -308,6 +348,26 @@ export async function inspectWebWasmDir(wasmDir: string): Promise<WebWasmReceipt
       `GPUI WASM gzipped size (${wasmGzipBytes} bytes) exceeds ${GPUI_WASM_MAX_GZIP_BYTES} byte budget.`,
     );
   }
+  if (bootMeta === undefined) {
+    throw new ReleasePromotionError(
+      "WASM_MISMATCH",
+      `GPUI boot-meta.json in ${wasmDir} is missing.`,
+    );
+  }
+  if (expectedProvenance !== undefined) {
+    if (bootMeta.releaseVersion !== expectedProvenance.version) {
+      throw new ReleasePromotionError(
+        "WASM_MISMATCH",
+        `GPUI boot-meta.json releaseVersion "${bootMeta.releaseVersion}" does not match expected "${expectedProvenance.version}".`,
+      );
+    }
+    if (bootMeta.sourceSha !== expectedProvenance.sourceSha) {
+      throw new ReleasePromotionError(
+        "WASM_MISMATCH",
+        `GPUI boot-meta.json sourceSha "${bootMeta.sourceSha}" does not match expected "${expectedProvenance.sourceSha}".`,
+      );
+    }
+  }
 
   return {
     route: "/gpui/",
@@ -315,6 +375,7 @@ export async function inspectWebWasmDir(wasmDir: string): Promise<WebWasmReceipt
     wasmSha256,
     wasmBytes,
     wasmGzipBytes,
+    bootMeta,
     files,
   };
 }
@@ -373,7 +434,10 @@ export async function createReleaseReceipt(input: {
     );
   }
 
-  const webWasm = await inspectWebWasmDir(input.wasmDir);
+  const webWasm = await inspectWebWasmDir(input.wasmDir, {
+    version: input.version,
+    sourceSha: input.sourceSha,
+  });
   const dirEntries = (await NodeFSP.readdir(input.releaseDir))
     .filter((entry) => entry !== RELEASE_RECEIPT_FILENAME)
     .sort();
@@ -487,6 +551,7 @@ export interface VerifyReleasePromotionInput {
   readonly expectedVersion: string;
   readonly expectedSourceSha: string;
   readonly expectedWorkflowRunId?: string;
+  readonly expectedServerImageRepository?: string;
   readonly releaseDir: string;
   readonly wasmDir?: string;
   readonly actualOciDigest: string;
@@ -577,6 +642,16 @@ export async function verifyReleasePromotion(
     );
   }
 
+  if (
+    receipt.webWasm?.bootMeta?.releaseVersion !== input.expectedVersion ||
+    receipt.webWasm?.bootMeta?.sourceSha !== input.expectedSourceSha
+  ) {
+    throw new ReleasePromotionError(
+      "WASM_MISMATCH",
+      `Receipt webWasm.bootMeta (${JSON.stringify(receipt.webWasm?.bootMeta)}) does not match ${input.expectedVersion}@${input.expectedSourceSha}.`,
+    );
+  }
+
   // Verify the tag is still unused and the target release is an unpublished draft pinned to the exact commit.
   assertReleaseVersionAvailable({
     version: input.expectedVersion,
@@ -605,7 +680,16 @@ export async function verifyReleasePromotion(
     );
   }
 
-  // Verify live OCI digest matches the receipt byte-for-byte.
+  // Verify live OCI repository and digest match the receipt byte-for-byte.
+  if (
+    input.expectedServerImageRepository !== undefined &&
+    receipt.serverImage.repository !== input.expectedServerImageRepository
+  ) {
+    throw new ReleasePromotionError(
+      "CHANGED_OCI_DIGEST",
+      `OCI image repository mismatch: receipt recorded "${receipt.serverImage.repository}", expected "${input.expectedServerImageRepository}".`,
+    );
+  }
   if (
     !OCI_DIGEST.test(input.actualOciDigest) ||
     input.actualOciDigest !== receipt.serverImage.digest
@@ -645,6 +729,12 @@ export async function verifyReleasePromotion(
   const verifiedByName = new Map<string, ReleaseAssetRecord>();
   let sha256SumsRaw: string | undefined;
   for (const expectedAsset of receipt.assets) {
+    if (!isSafeReleaseAssetName(expectedAsset.name)) {
+      throw new ReleasePromotionError(
+        "ASSET_MISMATCH",
+        `Unsafe asset name in receipt: "${expectedAsset.name}".`,
+      );
+    }
     const fullPath = NodePath.join(input.releaseDir, expectedAsset.name);
     const bytes = await NodeFSP.readFile(fullPath);
     const actualSha256 = sha256Hex(bytes);
@@ -680,6 +770,12 @@ export async function verifyReleasePromotion(
   }
 
   for (const expectedManifest of receipt.updaterManifests) {
+    if (!isSafeReleaseAssetName(expectedManifest.name)) {
+      throw new ReleasePromotionError(
+        "ASSET_MISMATCH",
+        `Unsafe updater manifest name in receipt: "${expectedManifest.name}".`,
+      );
+    }
     const raw = await NodeFSP.readFile(
       NodePath.join(input.releaseDir, expectedManifest.name),
       "utf8",
@@ -704,7 +800,10 @@ export async function verifyReleasePromotion(
   }
 
   if (input.wasmDir !== undefined) {
-    const actualWasm = await inspectWebWasmDir(input.wasmDir);
+    const actualWasm = await inspectWebWasmDir(input.wasmDir, {
+      version: input.expectedVersion,
+      sourceSha: input.expectedSourceSha,
+    });
     if (
       actualWasm.wasmSha256 !== receipt.webWasm.wasmSha256 ||
       actualWasm.wasmBytes !== receipt.webWasm.wasmBytes ||
@@ -731,19 +830,18 @@ export async function verifyReleasePromotion(
 }
 
 function ghApiJson<T>(endpoint: string): T {
-  const stdout = NodeChildProcess.execFileSync("gh", ["api", "--paginate", endpoint], {
+  const stdout = NodeChildProcess.execFileSync("gh", ["api", "--paginate", "--slurp", endpoint], {
     encoding: "utf8",
+    maxBuffer: GH_API_MAX_BUFFER_BYTES,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  // --paginate on JSON arrays may emit concatenated arrays (`[...][...]`); combine safely.
   const trimmed = stdout.trim();
   if (trimmed.length === 0) return [] as unknown as T;
-  try {
-    return JSON.parse(trimmed) as T;
-  } catch {
-    const combined = JSON.parse(`[${trimmed.replace(/\]\s*\[/g, ",")}]`) as unknown[][];
-    return combined.flat() as unknown as T;
+  const pages = JSON.parse(trimmed) as unknown;
+  if (Array.isArray(pages)) {
+    return pages.flat() as unknown as T;
   }
+  return pages as T;
 }
 
 async function main() {
@@ -861,6 +959,7 @@ async function main() {
         version: { type: "string" },
         "source-sha": { type: "string" },
         "run-id": { type: "string" },
+        "image-repo": { type: "string" },
         "release-dir": { type: "string" },
         "wasm-dir": { type: "string" },
         "oci-digest": { type: "string" },
@@ -907,6 +1006,7 @@ async function main() {
       expectedVersion: values.version!,
       expectedSourceSha: values["source-sha"]!,
       ...(values["run-id"] ? { expectedWorkflowRunId: values["run-id"] } : {}),
+      ...(values["image-repo"] ? { expectedServerImageRepository: values["image-repo"] } : {}),
       releaseDir: values["release-dir"]!,
       ...(values["wasm-dir"] ? { wasmDir: values["wasm-dir"] } : {}),
       actualOciDigest: values["oci-digest"]!,

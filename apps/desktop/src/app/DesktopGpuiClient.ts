@@ -9,12 +9,14 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopBackendPool from "../backend/DesktopBackendPool.ts";
 import * as DesktopLocalEnvironmentAuth from "../backend/DesktopLocalEnvironmentAuth.ts";
+import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -112,6 +114,7 @@ interface TrackedGpuiProcess {
 /** @public */
 export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
   const assets = yield* DesktopAssets.DesktopAssets;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -122,6 +125,7 @@ export const make = Effect.gen(function* () {
   const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const env = yield* HostProcess.Environment;
   const activeRef = yield* Ref.make<Option.Option<TrackedGpuiProcess>>(Option.none());
+  const lifecycleLock = yield* Semaphore.make(1);
 
   const resolveExecutablePath = Effect.fn("desktop.gpuiClient.resolveExecutablePath")(function* () {
     const explicit = env.SAIL_GPUI_CLIENT_PATH?.trim();
@@ -158,123 +162,153 @@ export const make = Effect.gen(function* () {
   });
 
   const stopTracked = Effect.fn("desktop.gpuiClient.stopTracked")(function* () {
-    const current = yield* Ref.getAndSet(activeRef, Option.none());
-    if (Option.isNone(current)) return;
-    yield* current.value.handle.kill({ killSignal: "SIGTERM" }).pipe(Effect.ignore);
-    yield* Scope.close(current.value.scope, Exit.void).pipe(Effect.ignore);
+    yield* lifecycleLock.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.getAndSet(activeRef, Option.none());
+        if (Option.isNone(current)) return;
+        yield* current.value.handle.kill({ killSignal: "SIGTERM" }).pipe(Effect.ignore);
+        yield* Scope.close(current.value.scope, Exit.void).pipe(Effect.ignore);
+      }),
+    );
   });
 
   const open = Effect.fn("desktop.gpuiClient.open")(function* (
     options?: GpuiClientLaunchOptions,
   ): Effect.fn.Return<{ readonly pid: number }, DesktopGpuiClientError> {
-    const existing = yield* Ref.get(activeRef);
-    if (Option.isSome(existing)) {
-      if (yield* existing.value.handle.isRunning.pipe(Effect.orElseSucceed(() => false))) {
-        return { pid: existing.value.pid };
-      }
-      yield* Ref.set(activeRef, Option.none());
-    }
+    return yield* lifecycleLock.withPermits(1)(
+      Effect.gen(function* () {
+        if (yield* Ref.get(desktopState.quitting)) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "Sail is shutting down.",
+          });
+        }
 
-    const executable = yield* resolveExecutablePath();
-    if (Option.isNone(executable)) {
-      return yield* new DesktopGpuiClientUnavailableError({
-        reason: "The bundled sail-client binary was not found.",
-      });
-    }
+        const existing = yield* Ref.get(activeRef);
+        if (Option.isSome(existing)) {
+          if (yield* existing.value.handle.isRunning.pipe(Effect.orElseSucceed(() => false))) {
+            return { pid: existing.value.pid };
+          }
+          yield* Ref.set(activeRef, Option.none());
+          yield* Scope.close(existing.value.scope, Exit.void).pipe(Effect.ignore);
+        }
 
-    const primaryBackend = yield* backendPool.primary;
-    const ready = yield* primaryBackend
-      .waitForReady(BACKEND_READY_TIMEOUT)
-      .pipe(Effect.orElseSucceed(() => false));
-    if (!ready) {
-      return yield* new DesktopGpuiClientUnavailableError({
-        reason: "The local Sail backend is not ready.",
-      });
-    }
+        const settings = yield* appSettings.get;
+        if (!settings.localEnvironmentEnabled) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "The local Sail environment is disabled.",
+          });
+        }
 
-    const configOption = yield* primaryBackend.currentConfig;
-    if (Option.isNone(configOption)) {
-      return yield* new DesktopGpuiClientUnavailableError({
-        reason: "The local Sail backend is not configured.",
-      });
-    }
+        const executable = yield* resolveExecutablePath();
+        if (Option.isNone(executable)) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "The bundled sail-client binary was not found.",
+          });
+        }
 
-    const serverUrl = configOption.value.httpBaseUrl.href;
-    const bearerToken = yield* localAuth.getBearerToken.pipe(
-      Effect.mapError(
-        (error) =>
-          new DesktopGpuiClientUnavailableError({
-            reason: error.message,
-          }),
-      ),
-    );
+        const primaryBackend = yield* backendPool.primary;
+        const ready = yield* primaryBackend
+          .waitForReady(BACKEND_READY_TIMEOUT)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (!ready) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "The local Sail backend is not ready.",
+          });
+        }
 
-    const args = ["--server", serverUrl, "--incumbent", serverUrl];
-    const threadId = options?.threadId?.trim();
-    if (threadId && threadId.length > 0) {
-      args.push("--thread", threadId);
-    }
+        const configOption = yield* primaryBackend.currentConfig;
+        if (Option.isNone(configOption)) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "The local Sail backend is not configured.",
+          });
+        }
 
-    const childScope = yield* Scope.make();
-    const handle = yield* spawner
-      .spawn(
-        ChildProcess.make(executable.value, args, {
-          env: {
-            ...env,
-            SAIL_ACCESS_TOKEN: bearerToken,
-          },
-          stdout: "ignore",
-          stderr: "ignore",
-          shell: false,
-        }),
-      )
-      .pipe(
-        Scope.provide(childScope),
-        Effect.mapError(
-          (cause) =>
-            new DesktopGpuiClientLaunchError({
-              executablePath: executable.value,
-              cause,
+        const serverUrl = configOption.value.httpBaseUrl.href;
+        const bearerToken = yield* localAuth.getBearerToken.pipe(
+          Effect.mapError(
+            (error) =>
+              new DesktopGpuiClientUnavailableError({
+                reason: error.message,
+              }),
+          ),
+        );
+
+        // Re-check shutdown after awaiting backend readiness and auth bootstrap so we never spawn an orphan.
+        if (yield* Ref.get(desktopState.quitting)) {
+          return yield* new DesktopGpuiClientUnavailableError({
+            reason: "Sail is shutting down.",
+          });
+        }
+
+        const args = ["--server", serverUrl, "--incumbent", serverUrl];
+        const threadId = options?.threadId?.trim();
+        if (threadId && threadId.length > 0) {
+          args.push("--thread", threadId);
+        }
+
+        const childScope = yield* Scope.make();
+        const handle = yield* spawner
+          .spawn(
+            ChildProcess.make(executable.value, args, {
+              env: {
+                ...env,
+                SAIL_ACCESS_TOKEN: bearerToken,
+              },
+              stdout: "ignore",
+              stderr: "ignore",
+              shell: false,
             }),
-        ),
-      );
+          )
+          .pipe(
+            Scope.provide(childScope),
+            Effect.onError(() => Scope.close(childScope, Exit.void).pipe(Effect.ignore)),
+            Effect.mapError(
+              (cause) =>
+                new DesktopGpuiClientLaunchError({
+                  executablePath: executable.value,
+                  cause,
+                }),
+            ),
+          );
 
-    const pid = Number(handle.pid);
-    const tracked: TrackedGpuiProcess = { pid, handle, scope: childScope };
-    yield* Ref.set(activeRef, Option.some(tracked));
-    yield* logInfo("launched opt-in GPUI chat client", {
-      pid,
-      serverUrl,
-      ...(threadId ? { threadId } : {}),
-    });
+        const pid = Number(handle.pid);
+        const tracked: TrackedGpuiProcess = { pid, handle, scope: childScope };
+        yield* Ref.set(activeRef, Option.some(tracked));
+        yield* logInfo("launched opt-in GPUI chat client", {
+          pid,
+          serverUrl,
+          ...(threadId ? { threadId } : {}),
+        });
 
-    // Keep Electron and its single supervised backend alive if the GPUI process exits or is killed.
-    yield* Effect.forkDetach(
-      handle.exitCode.pipe(
-        Effect.tap((exitCode) =>
-          Effect.gen(function* () {
-            yield* Ref.update(activeRef, (current) =>
-              Option.isSome(current) && current.value.pid === pid ? Option.none() : current,
-            );
-            yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore);
-            const code = Number(exitCode);
-            const quitting = yield* Ref.get(desktopState.quitting);
-            if (code === 0 || quitting) {
-              yield* logInfo("opt-in GPUI chat client exited", { pid, exitCode: code });
-              return;
-            }
-            yield* logWarning(
-              "opt-in GPUI chat client stopped unexpectedly; keeping Electron supervisor active",
-              { pid, exitCode: code },
-            );
-            yield* desktopWindow.activate.pipe(Effect.ignore);
-          }),
-        ),
-        Effect.ignore,
-      ),
+        // Keep Electron and its single supervised backend alive if the GPUI process exits or is killed.
+        yield* Effect.forkDetach(
+          handle.exitCode.pipe(
+            Effect.tap((exitCode) =>
+              Effect.gen(function* () {
+                yield* Ref.update(activeRef, (current) =>
+                  Option.isSome(current) && current.value.pid === pid ? Option.none() : current,
+                );
+                yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore);
+                const code = Number(exitCode);
+                const quitting = yield* Ref.get(desktopState.quitting);
+                if (code === 0 || quitting) {
+                  yield* logInfo("opt-in GPUI chat client exited", { pid, exitCode: code });
+                  return;
+                }
+                yield* logWarning(
+                  "opt-in GPUI chat client stopped unexpectedly; keeping Electron supervisor active",
+                  { pid, exitCode: code },
+                );
+                yield* desktopWindow.activate.pipe(Effect.ignore);
+              }),
+            ),
+            Effect.ignore,
+          ),
+        );
+
+        return { pid };
+      }),
     );
-
-    return { pid };
   });
 
   const isRunning = Effect.gen(function* () {

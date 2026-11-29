@@ -14,6 +14,7 @@ import {
   assertNoAssetReplacement,
   assertReleaseVersionAvailable,
   createReleaseReceipt,
+  parseSha256Sums,
   sha512Base64,
   verifyReleasePromotion,
 } from "./release-promotion.ts";
@@ -83,6 +84,11 @@ async function createReleaseFixture(version = "0.1.19") {
   await NodeFSP.writeFile(NodePath.join(wasmDir, "index.html"), "<!doctype html><html></html>");
   await NodeFSP.writeFile(NodePath.join(wasmDir, "boot.js"), "console.log('boot');");
   await NodeFSP.writeFile(
+    NodePath.join(wasmDir, "boot-meta.json"),
+    `${JSON.stringify({ releaseVersion: version, sourceSha: SOURCE_SHA })}\n`,
+    "utf8",
+  );
+  await NodeFSP.writeFile(
     NodePath.join(wasmDir, "sail_client.js"),
     "export default async () => {};",
   );
@@ -132,6 +138,43 @@ async function createReleaseFixture(version = "0.1.19") {
 }
 
 describe("release-promotion immutability and provenance guards", () => {
+  it("runs completely standalone with zero external workspace or npm package imports", async () => {
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "sail-promo-standalone-"));
+    try {
+      await NodeFSP.mkdir(NodePath.join(tmpDir, "lib"), { recursive: true });
+      await NodeFSP.copyFile(
+        NodePath.join(import.meta.dirname, "release-promotion.ts"),
+        NodePath.join(tmpDir, "release-promotion.ts"),
+      );
+      await NodeFSP.copyFile(
+        NodePath.join(import.meta.dirname, "lib/release-version.ts"),
+        NodePath.join(tmpDir, "lib/release-version.ts"),
+      );
+      await NodeFSP.copyFile(
+        NodePath.join(import.meta.dirname, "lib/update-manifest.ts"),
+        NodePath.join(tmpDir, "lib/update-manifest.ts"),
+      );
+      const tagsFile = NodePath.join(tmpDir, "tags.json");
+      const releasesFile = NodePath.join(tmpDir, "releases.json");
+      await NodeFSP.writeFile(tagsFile, "[]", "utf8");
+      await NodeFSP.writeFile(releasesFile, "[]", "utf8");
+
+      const { stdout } = await execute(process.execPath, [
+        NodePath.join(tmpDir, "release-promotion.ts"),
+        "check-availability",
+        "--version",
+        "0.2.0",
+        "--tags-file",
+        tagsFile,
+        "--releases-file",
+        releasesFile,
+      ]);
+      expect(stdout).toContain("Release version 0.2.0 (v0.2.0) is available.");
+    } finally {
+      await NodeFSP.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects duplicate Git tags and duplicate draft releases for both stable and lane versions", () => {
     for (const version of ["0.1.19", "0.1.19-lane.p04"]) {
       const tag = `v${version}`;
@@ -176,7 +219,7 @@ describe("release-promotion immutability and provenance guards", () => {
     }
   });
 
-  it("rejects asset replacement on any existing release", () => {
+  it("rejects asset replacement and unsafe checksum asset paths", async () => {
     expect(() =>
       assertNoAssetReplacement({
         tag: "v0.1.19",
@@ -189,9 +232,28 @@ describe("release-promotion immutability and provenance guards", () => {
         code: "ASSET_REPLACEMENT",
       }),
     );
+
+    expect(() => parseSha256Sums(`${"a".repeat(64)}  ../escape.txt\n`)).toThrowError(
+      expect.objectContaining({
+        name: "ReleasePromotionError",
+        code: "ASSET_MISMATCH",
+      }),
+    );
+
+    const tmpDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "sail-checksum-unsafe-"));
+    try {
+      await NodeFSP.writeFile(
+        NodePath.join(tmpDir, "SHA256SUMS"),
+        `${"a".repeat(64)}  ../escape.txt\n`,
+        "utf8",
+      );
+      await expect(verifyReleaseChecksums(tmpDir)).rejects.toThrow("Unsafe SHA256SUMS asset name");
+    } finally {
+      await NodeFSP.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 
-  it("verifies a valid receipt, checksums, updater manifests, WASM bytes, and OCI digest", async () => {
+  it("verifies a valid receipt, checksums, updater manifests, WASM provenance, and OCI digest", async () => {
     await using f = await createReleaseFixture("0.1.19");
     const verifiedChecksums = await verifyReleaseChecksums(f.releaseDir);
     expect(verifiedChecksums).toContain("Sail-0.1.19-arm64.zip");
@@ -204,6 +266,7 @@ describe("release-promotion immutability and provenance guards", () => {
       expectedVersion: f.version,
       expectedSourceSha: SOURCE_SHA,
       expectedWorkflowRunId: "123456789",
+      expectedServerImageRepository: "ghcr.io/snowdamiz/sail-server",
       releaseDir: f.releaseDir,
       wasmDir: f.wasmDir,
       actualOciDigest: INDEX_DIGEST,
@@ -219,6 +282,31 @@ describe("release-promotion immutability and provenance guards", () => {
       sourceSha: SOURCE_SHA,
       ociDigest: INDEX_DIGEST,
     });
+  });
+
+  it("rejects mismatched WASM boot-meta.json provenance during receipt creation", async () => {
+    await using f = await createReleaseFixture("0.1.19");
+    await NodeFSP.writeFile(
+      NodePath.join(f.wasmDir, "boot-meta.json"),
+      JSON.stringify({ releaseVersion: "0.1.0", sourceSha: "" }),
+      "utf8",
+    );
+    await expect(
+      createReleaseReceipt({
+        repository: "snowdamiz/sail",
+        version: "0.1.19",
+        sourceSha: SOURCE_SHA,
+        workflowRunId: "123456789",
+        releaseDir: f.releaseDir,
+        wasmDir: f.wasmDir,
+        serverImage: {
+          repository: "ghcr.io/snowdamiz/sail-server",
+          digest: INDEX_DIGEST,
+          amd64Digest: AMD64_DIGEST,
+          arm64Digest: ARM64_DIGEST,
+        },
+      }),
+    ).rejects.toMatchObject({ code: "WASM_MISMATCH" });
   });
 
   it("rejects a stale receipt (wrong digest, wrong run id, or already published draft)", async () => {
@@ -300,8 +388,23 @@ describe("release-promotion immutability and provenance guards", () => {
     ).rejects.toMatchObject({ code: "WRONG_SOURCE_SHA" });
   });
 
-  it("rejects a changed OCI index or platform digest", async () => {
+  it("rejects a changed OCI repository, index digest, or platform digest", async () => {
     await using f = await createReleaseFixture("0.1.19");
+
+    await expect(
+      verifyReleasePromotion({
+        receiptRaw: f.created.receiptJson,
+        expectedReceiptSha256: f.created.receiptSha256,
+        expectedRepository: "snowdamiz/sail",
+        expectedVersion: f.version,
+        expectedSourceSha: SOURCE_SHA,
+        expectedServerImageRepository: "ghcr.io/snowdamiz/sail-server-lane-v2",
+        releaseDir: f.releaseDir,
+        actualOciDigest: INDEX_DIGEST,
+        existingTags: [],
+        existingReleases: [f.draftRelease],
+      }),
+    ).rejects.toMatchObject({ code: "CHANGED_OCI_DIGEST" });
 
     await expect(
       verifyReleasePromotion({
@@ -413,6 +516,8 @@ describe("release-promotion immutability and provenance guards", () => {
       f.created.receiptSha256,
       "--repository",
       "snowdamiz/sail",
+      "--image-repo",
+      "ghcr.io/snowdamiz/sail-server",
       "--version",
       f.version,
       "--source-sha",

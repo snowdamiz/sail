@@ -5,9 +5,9 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import desktopPackage from "../apps/desktop/package.json" with { type: "json" };
+import { RELEASE_VERSION_PATTERN, isSafeReleaseAssetName } from "./lib/release-version.ts";
 
-export const RELEASE_VERSION_PATTERN =
-  /^\d+\.\d+\.\d+(?:-(?:(?:nightly|preview)\.\d{8}\.\d+|pr\.\d+\.\d+|lane\.[a-zA-Z0-9]+(?:[.-][a-zA-Z0-9]+)*))?$/;
+export { RELEASE_VERSION_PATTERN };
 
 const CHECKSUM_EXTENSIONS = [".zip", ".dmg", ".AppImage", ".deb", ".tar.gz"];
 
@@ -76,7 +76,11 @@ export async function verifyReleaseChecksums(outputDir: string): Promise<Readonl
     if (!match?.[1] || !match[2]) {
       throw new Error(`Invalid SHA256SUMS line: ${line}`);
     }
-    const [, expectedDigest, fileName] = match;
+    const [, expectedDigest, rawFileName] = match;
+    const fileName = rawFileName.trim();
+    if (!isSafeReleaseAssetName(fileName)) {
+      throw new Error(`Unsafe SHA256SUMS asset name: ${fileName}`);
+    }
     const content = await NodeFSP.readFile(NodePath.join(outputDir, fileName));
     const actualDigest = NodeCrypto.createHash("sha256").update(content).digest("hex");
     if (actualDigest !== expectedDigest) {

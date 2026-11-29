@@ -97,9 +97,9 @@ const buildCmd = Command.make(
         yield* fs.copy(webDist, clientTarget);
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");
-        const configuredGpuiWasmDir = yield* Config.String("SAIL_GPUI_WASM_DIR").pipe(
+        const configuredGpuiWasmDir = (yield* Config.String("SAIL_GPUI_WASM_DIR").pipe(
           Config.withDefault(""),
-        );
+        )).trim();
         const gpuiWasmSource =
           configuredGpuiWasmDir.length > 0
             ? configuredGpuiWasmDir
@@ -110,6 +110,8 @@ const buildCmd = Command.make(
           yield* fs.remove(gpuiTarget, { recursive: true, force: true });
           yield* fs.copy(gpuiWasmSource, gpuiTarget);
           yield* Effect.log("[cli] Bundled GPUI WASM client into dist/client/gpui");
+        } else if (configuredGpuiWasmDir.length > 0) {
+          return yield* new ServerCliBuildAssetMissingError({ assetPath: gpuiWasmEntry });
         }
       } else {
         yield* Effect.logWarning("[cli] Web dist not found. Skipping client bundle.");
