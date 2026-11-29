@@ -37,10 +37,14 @@ async function createReleaseFixture(version = "0.1.19") {
 
   const macArm64ZipName = `Sail-${version}-arm64.zip`;
   const macX64ZipName = `Sail-${version}-x64.zip`;
+  const linuxX64DebName = `Sail-${version}-x64.deb`;
+  const linuxArm64DebName = `Sail-${version}-arm64.deb`;
   const macArm64ZipBytes = Buffer.from(`mac-arm64-zip-${version}`);
   const macX64ZipBytes = Buffer.from(`mac-x64-zip-${version}`);
   const linuxX64AppImageBytes = Buffer.from(`linux-x64-appimage-${version}`);
   const linuxArm64AppImageBytes = Buffer.from(`linux-arm64-appimage-${version}`);
+  const linuxX64DebBytes = Buffer.from(`linux-x64-deb-${version}`);
+  const linuxArm64DebBytes = Buffer.from(`linux-arm64-deb-${version}`);
   const cliX64Bytes = Buffer.from(`cli-x64-${version}`);
   const cliArm64Bytes = Buffer.from(`cli-arm64-${version}`);
 
@@ -51,6 +55,8 @@ async function createReleaseFixture(version = "0.1.19") {
     NodePath.join(releaseDir, "Sail-arm64.AppImage"),
     linuxArm64AppImageBytes,
   );
+  await NodeFSP.writeFile(NodePath.join(releaseDir, linuxX64DebName), linuxX64DebBytes);
+  await NodeFSP.writeFile(NodePath.join(releaseDir, linuxArm64DebName), linuxArm64DebBytes);
   await NodeFSP.writeFile(NodePath.join(releaseDir, `t3-${version}-linux-x64.tar.gz`), cliX64Bytes);
   await NodeFSP.writeFile(
     NodePath.join(releaseDir, `t3-${version}-linux-arm64.tar.gz`),
@@ -73,6 +79,48 @@ async function createReleaseFixture(version = "0.1.19") {
     "",
   ].join("\n");
   await NodeFSP.writeFile(NodePath.join(releaseDir, "latest-mac.yml"), macUpdaterYaml, "utf8");
+
+  const linuxX64UpdaterYaml = [
+    `version: ${version}`,
+    "files:",
+    "  - url: Sail-x86_64.AppImage",
+    `    sha512: ${sha512Base64(linuxX64AppImageBytes)}`,
+    `    size: ${linuxX64AppImageBytes.byteLength}`,
+    "    blockMapSize: 269596",
+    `  - url: ${linuxX64DebName}`,
+    `    sha512: ${sha512Base64(linuxX64DebBytes)}`,
+    `    size: ${linuxX64DebBytes.byteLength}`,
+    "path: Sail-x86_64.AppImage",
+    `sha512: ${sha512Base64(linuxX64AppImageBytes)}`,
+    "releaseDate: '2026-11-28T00:00:00.000Z'",
+    "",
+  ].join("\n");
+  await NodeFSP.writeFile(
+    NodePath.join(releaseDir, "latest-linux.yml"),
+    linuxX64UpdaterYaml,
+    "utf8",
+  );
+
+  const linuxArm64UpdaterYaml = [
+    `version: ${version}`,
+    "files:",
+    "  - url: Sail-arm64.AppImage",
+    `    sha512: ${sha512Base64(linuxArm64AppImageBytes)}`,
+    `    size: ${linuxArm64AppImageBytes.byteLength}`,
+    "    blockMapSize: 275463",
+    `  - url: ${linuxArm64DebName}`,
+    `    sha512: ${sha512Base64(linuxArm64DebBytes)}`,
+    `    size: ${linuxArm64DebBytes.byteLength}`,
+    "path: Sail-arm64.AppImage",
+    `sha512: ${sha512Base64(linuxArm64AppImageBytes)}`,
+    "releaseDate: '2026-11-28T00:00:00.000Z'",
+    "",
+  ].join("\n");
+  await NodeFSP.writeFile(
+    NodePath.join(releaseDir, "latest-linux-arm64.yml"),
+    linuxArm64UpdaterYaml,
+    "utf8",
+  );
 
   await buildDesktopInstallers({
     version,

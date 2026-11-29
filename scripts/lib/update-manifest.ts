@@ -2,6 +2,7 @@ export interface UpdateManifestFile {
   readonly url: string;
   readonly sha512: string;
   readonly size: number;
+  readonly extras?: Readonly<Record<string, UpdateManifestScalar>>;
 }
 
 export type UpdateManifestScalar = string | number | boolean;
@@ -17,6 +18,7 @@ interface MutableUpdateManifestFile {
   url?: string;
   sha512?: string;
   size?: number;
+  extras: Record<string, UpdateManifestScalar>;
 }
 
 function stripSingleQuotes(value: string): string {
@@ -44,11 +46,30 @@ function parseFileRecord(
       `Invalid ${platformLabel} update manifest at ${sourcePath}:${lineNumber}: incomplete file entry.`,
     );
   }
+  const hasExtras = Object.keys(currentFile.extras).length > 0;
   return {
     url: currentFile.url,
     sha512: currentFile.sha512,
     size: currentFile.size,
+    ...(hasExtras ? { extras: { ...currentFile.extras } } : {}),
   };
+}
+
+function fileExtrasEqual(
+  a: Readonly<Record<string, UpdateManifestScalar>> | undefined,
+  b: Readonly<Record<string, UpdateManifestScalar>> | undefined,
+): boolean {
+  const aEntries = Object.entries(a ?? {});
+  const bEntries = Object.entries(b ?? {});
+  if (aEntries.length !== bEntries.length) {
+    return false;
+  }
+  for (const [key, value] of aEntries) {
+    if (b?.[key] !== value) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function parseScalarValue(rawValue: string): UpdateManifestScalar {
@@ -86,7 +107,7 @@ export function parseUpdateManifest(
     if (fileUrlMatch?.[1]) {
       const finalized = parseFileRecord(currentFile, sourcePath, lineNumber, platformLabel);
       if (finalized) files.push(finalized);
-      currentFile = { url: stripSingleQuotes(fileUrlMatch[1].trim()) };
+      currentFile = { url: stripSingleQuotes(fileUrlMatch[1].trim()), extras: {} };
       inFiles = true;
       continue;
     }
@@ -110,6 +131,23 @@ export function parseUpdateManifest(
         );
       }
       currentFile.size = Number(fileSizeMatch[1]);
+      continue;
+    }
+
+    const fileExtraMatch = line.match(/^    ([A-Za-z][A-Za-z0-9]*):\s*(.+)$/);
+    if (fileExtraMatch?.[1] && fileExtraMatch[2] !== undefined) {
+      const [, fileKey, fileRawValue] = fileExtraMatch;
+      if (currentFile === null) {
+        throw new Error(
+          `Invalid ${platformLabel} update manifest at ${sourcePath}:${lineNumber}: ${fileKey} without a file entry.`,
+        );
+      }
+      if (fileKey === "size") {
+        throw new Error(
+          `Invalid ${platformLabel} update manifest at ${sourcePath}:${lineNumber}: size must be an integer.`,
+        );
+      }
+      currentFile.extras[fileKey] = parseScalarValue(fileRawValue);
       continue;
     }
 
@@ -219,7 +257,12 @@ export function mergeUpdateManifests(
   const filesByUrl = new Map<string, UpdateManifestFile>();
   for (const file of [...primary.files, ...secondary.files]) {
     const existing = filesByUrl.get(file.url);
-    if (existing && (existing.sha512 !== file.sha512 || existing.size !== file.size)) {
+    if (
+      existing &&
+      (existing.sha512 !== file.sha512 ||
+        existing.size !== file.size ||
+        !fileExtrasEqual(existing.extras, file.extras))
+    ) {
       throw new Error(
         `Cannot merge ${platformLabel} update manifests: conflicting file entry for ${file.url}.`,
       );
@@ -259,6 +302,15 @@ export function serializeUpdateManifest(
     lines.push(`  - url: ${file.url}`);
     lines.push(`    sha512: ${file.sha512}`);
     lines.push(`    size: ${file.size}`);
+    if (file.extras) {
+      for (const key of Object.keys(file.extras).toSorted()) {
+        const value = file.extras[key];
+        if (value === undefined) {
+          continue;
+        }
+        lines.push(`    ${key}: ${serializeScalarValue(value)}`);
+      }
+    }
   }
 
   for (const key of Object.keys(manifest.extras).toSorted()) {

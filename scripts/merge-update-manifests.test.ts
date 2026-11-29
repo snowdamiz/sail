@@ -122,6 +122,37 @@ releaseDate: '2026-03-07T10:36:07.540Z'
     assert.equal(manifest.extras.stagingPercentage, 50);
   });
 
+  it("round-trips file-level extras such as blockMapSize and isAdminRightsRequired", () => {
+    const manifest = parsePlatformUpdateManifest(
+      "mac",
+      `version: 0.1.21
+files:
+  - url: Sail-arm64.AppImage
+    sha512: appimagesha
+    size: 248999886
+    blockMapSize: 275463
+  - url: Sail-0.1.21-arm64.deb
+    sha512: debsha
+    size: 198299616
+    isAdminRightsRequired: true
+path: Sail-arm64.AppImage
+sha512: appimagesha
+releaseDate: '2026-11-28T04:39:01.034Z'
+`,
+      "latest-linux-arm64.yml",
+    );
+
+    assert.deepStrictEqual(manifest.files[0]?.extras, { blockMapSize: 275463 });
+    assert.deepStrictEqual(manifest.files[1]?.extras, { isAdminRightsRequired: true });
+
+    const serialized = serializePlatformUpdateManifest("mac", manifest);
+    assert.ok(serialized.includes("    blockMapSize: 275463\n"));
+    assert.ok(serialized.includes("    isAdminRightsRequired: true\n"));
+
+    const reparsed = parsePlatformUpdateManifest("mac", serialized, "latest-linux-arm64.yml");
+    assert.deepStrictEqual(reparsed.files, manifest.files);
+  });
+
   it("round-trips numeric-looking versions as strings", () => {
     const original = parsePlatformUpdateManifest(
       "win",
