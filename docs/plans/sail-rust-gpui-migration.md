@@ -1,6 +1,6 @@
 # Sail Rust and GPUI migration plan
 
-Move Sail's desktop and web clients to Rust and GPUI, then move the workspace server and its launcher to Rust. Ship the first native desktop and browser WASM builds as opt-in clients of the existing Node server. Preserve the app install, paired environments, and active workspace data through the hybrid releases. Every shipped workflow and every UI surface being worked on must be a **pixel-perfect 1:1 exact match to the Electron Sail app everywhere** — identical component hierarchy, layout geometry, chrome placement, icons, typography, spacing, colors, borders, and shadows, with zero invented, extra, missing, or rearranged controls.
+Move Sail's desktop and web clients to Rust and GPUI, then move the workspace server and its launcher to Rust. Ship the first native desktop and browser WASM builds as opt-in clients of the existing Node server. Preserve the app install, paired environments, and active workspace data through the hybrid releases. Every shipped workflow and every UI surface being worked on must look and work **1:1 identically to the Electron Sail app everywhere — like the exact same app written in another language** — with identical component hierarchy, route/modal geometry, chrome placement, icons, typography, spacing, colors, borders, shadows, keyboard/focus behavior, and interactions, and zero invented, extra, missing, or rearranged controls.
 Start from the published [Sail v0.1.17](https://github.com/snowdamiz/sail/releases/tag/v0.1.17), built at `18fd0e5d66291fc007163512d783d7268218db16`. Recheck the release baseline at execution time.
 Run P01 through P17 in dependency order. Publish R1 through R7 at the checkpoints below. R1 through R6 are working releases that users can install and upgrade.
 
@@ -371,7 +371,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P06. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched side-by-side incumbent-vs-GPUI screenshots, per-region Electron visual & interaction parity audit for every surface changed in P06, zero-pixel repeatability diff, and a 30 to 60 second video for P06. Every rendered surface must look and work identically to Electron Sail (like the same app in another language) before the operator checks the evidence and approves the exact head before merge.
 
 **Merge.**
 
@@ -420,7 +420,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P07. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched side-by-side incumbent-vs-GPUI screenshots, per-region Electron visual & interaction parity audit for every surface changed in P07, zero-pixel repeatability diff, and a 30 to 60 second video for P07. Every rendered surface must look and work identically to Electron Sail (like the same app in another language) before the operator checks the evidence and approves the exact head before merge.
 
 **Merge.**
 
@@ -469,7 +469,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P08. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched side-by-side incumbent-vs-GPUI screenshots, per-region Electron visual & interaction parity audit for every surface changed in P08, zero-pixel repeatability diff, and a 30 to 60 second video for P08. Every rendered surface must look and work identically to Electron Sail (like the same app in another language) before the operator checks the evidence and approves the exact head before merge.
 
 **Merge.**
 
@@ -517,7 +517,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P09. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched side-by-side incumbent-vs-GPUI screenshots, per-region Electron visual & interaction parity audit for every surface changed in P09, zero-pixel repeatability diff, and a 30 to 60 second video for P09. Every rendered surface must look and work identically to Electron Sail (like the same app in another language) before the operator checks the evidence and approves the exact head before merge.
 
 **Merge.**
 
@@ -566,7 +566,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P10. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched side-by-side incumbent-vs-GPUI screenshots, per-region Electron visual & interaction parity audit for every surface changed in P10, zero-pixel repeatability diff, and a 30 to 60 second video for P10. Every rendered surface must look and work identically to Electron Sail (like the same app in another language) before the operator checks the evidence and approves the exact head before merge.
 
 **Merge.**
 

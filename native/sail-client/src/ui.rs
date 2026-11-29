@@ -32,7 +32,7 @@ use crate::icons::{
 use crate::notifications::NotificationMode;
 use crate::state::{
     ActiveModal, ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase,
-    PendingAttachment, PendingMessageDispatch, SettingsSection, TranscriptSelection,
+    PendingAttachment, PendingMessageDispatch, SettingsSection, TranscriptSelection, WorkspaceView,
 };
 use crate::theme::{ThemeMode, ThemePalette};
 use crate::transport::{
@@ -1401,11 +1401,10 @@ impl ChatApp {
             TransportEvent::Live => {
                 self.state.mark_live();
                 self.state.route_verification_error = None;
-                if self.state.active_modal == ActiveModal::Boats {
+                if self.state.workspace_view == WorkspaceView::Boats {
                     self.ensure_boats_subscribed();
-                } else if self.state.active_modal
-                    == ActiveModal::Settings(SettingsSection::Automations)
-                {
+                }
+                if self.state.active_modal == ActiveModal::Settings(SettingsSection::Automations) {
                     self.ensure_scheduled_tasks_subscribed();
                 }
             }
@@ -2863,9 +2862,8 @@ impl ChatApp {
             ActiveModal::None => "none",
             ActiveModal::CommandPalette => "command-palette",
             ActiveModal::Settings(_) => "settings",
-            ActiveModal::Boats => "boats",
-            ActiveModal::Projects => "projects",
         };
+        let workspace_view_slug = self.state.workspace_view.slug();
         let settings_section_slug = match self.state.active_modal {
             ActiveModal::Settings(sec) => sec.slug(),
             _ => "",
@@ -3096,6 +3094,7 @@ impl ChatApp {
                 fallback_url.as_ref().map(Url::as_str).unwrap_or(""),
             );
             crate::web::attribute("modal", modal_slug);
+            crate::web::attribute("workspace-view", workspace_view_slug);
             crate::web::attribute("settings-section", settings_section_slug);
             crate::web::attribute("palette-query", &self.state.palette_query);
             crate::web::attribute(
@@ -3190,6 +3189,7 @@ impl ChatApp {
             let mut record = record;
             if let Some(obj) = record.as_object_mut() {
                 obj.insert("modal".to_owned(), json!(modal_slug));
+                obj.insert("workspaceView".to_owned(), json!(workspace_view_slug));
                 obj.insert("settingsSection".to_owned(), json!(settings_section_slug));
                 obj.insert("projects".to_owned(), json!(projects_count));
                 obj.insert("worktreeCount".to_owned(), json!(worktree_count));
@@ -3685,7 +3685,8 @@ impl ChatApp {
                             }))
                             .child(icon(ICON_SETTINGS, 16., palette.fg_sidebar_icon)),
                     )
-                    .child(
+                    .child({
+                        let boats_active = self.state.workspace_view == WorkspaceView::Boats;
                         div()
                             .id("sidebar-boats-btn")
                             .role(Role::Button)
@@ -3696,13 +3697,22 @@ impl ChatApp {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .when(boats_active, |el| el.bg(rgb(palette.bg_row_hover)))
                             .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_boats_modal(cx);
+                                this.toggle_boats_workspace(cx);
                             }))
-                            .child(icon(ICON_SAILBOAT, 16., palette.fg_sidebar_icon)),
-                    )
+                            .child(icon(
+                                ICON_SAILBOAT,
+                                16.,
+                                if boats_active {
+                                    palette.fg_primary
+                                } else {
+                                    palette.fg_sidebar_icon
+                                },
+                            ))
+                    })
                     .child(self.sidebar_footer_icon_btn(
                         "sidebar-prs-btn",
                         "Pull requests",
@@ -6231,6 +6241,9 @@ impl ChatApp {
         }
     }
 
+    /// Matches Electron Sail's `StandalonePage` + `StandalonePageHeader` + `PairingRouteSurface`
+    /// (`apps/web/src/components/ui/standalone-page.tsx` and
+    /// `apps/web/src/components/auth/PairingRouteSurface.tsx`) 1:1.
     fn render_relink_screen(
         &self,
         reason: String,
@@ -6239,7 +6252,27 @@ impl ChatApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let s = self.state.locale.strings();
+        let host_context = if !self.state.server_label.is_empty() {
+            Some(self.state.server_label.clone())
+        } else if !self.state.active_server_url.is_empty() {
+            Some(self.state.active_server_url.clone())
+        } else {
+            None
+        };
+        let card_shadow = BoxShadow {
+            color: rgba(if palette.is_dark {
+                0x00000059
+            } else {
+                0x00000018
+            })
+            .into(),
+            offset: point(px(0.0), px(12.0)),
+            blur_radius: px(32.0),
+            spread_radius: px(-8.0),
+            inset: false,
+        };
         div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -6249,9 +6282,11 @@ impl ChatApp {
             .bg(rgb(palette.bg_canvas))
             .child(
                 div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
-                    .w_full()
-                    .flex_shrink_0()
                     .px_4()
                     .flex()
                     .items_center()
@@ -6269,86 +6304,172 @@ impl ChatApp {
                 div()
                     .flex_1()
                     .w_full()
+                    .px_6()
+                    .py_10()
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(
+                        // Exact `StandalonePage` card: `w-full max-w-xl (576px) rounded-2xl border p-6`
                         div()
-                            .w(px(440.))
+                            .w(px(576.))
+                            .max_w_full()
                             .p_6()
-                            .rounded_2xl()
+                            .rounded(px(16.))
                             .border_1()
-                            .border_color(rgb(palette.border_subtle))
-                            .bg(rgb(palette.bg_card))
+                            .border_color(rgb(palette.border_card))
+                            .bg(rgb(if palette.is_dark { 0x090909 } else { palette.bg_popover }))
+                            .shadow(vec![card_shadow])
                             .flex()
                             .flex_col()
-                            .gap_4()
+                            // Exact `StandalonePageHeader`: Sail wordmark row + 20px title + 14px muted description
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(sail_brand_mark(16.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(18.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.fg_primary))
+                                                    .child("Sail"),
+                                            ),
+                                    )
+                                    .when_some(host_context, |row, ctx| {
+                                        row.child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child(ctx),
+                                        )
+                                    }),
+                            )
                             .child(
                                 div()
                                     .id("pair-heading")
                                     .role(Role::Heading)
-                                    .aria_label("Sign in again")
-                                    .text_size(px(18.))
+                                    .aria_label("Pair with this environment")
+                                    .mt_6()
+                                    .text_size(px(20.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Sign in again"),
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child("Pair with this environment"),
                             )
-                            .child(div().text_color(rgb(palette.fg_muted)).child(reason))
-                            .when_some(self.state.error_banner.clone(), |el, err| {
-                                el.child(
-                                    div()
-                                        .px_3()
-                                        .py_2()
-                                        .rounded_md()
-                                        .border_1()
-                                        .border_color(rgb(palette.error_border))
-                                        .bg(rgb(palette.error_bg))
-                                        .text_size(px(13.))
-                                        .text_color(rgb(palette.error_fg))
-                                        .child(err),
-                                )
-                            })
-                            .child(self.credential_input.clone())
                             .child(
                                 div()
+                                    .mt_2()
+                                    .text_size(px(14.))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(reason),
+                            )
+                            // Form (`mt-6 space-y-4`)
+                            .child(
+                                div()
+                                    .mt_6()
                                     .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
+                                    .flex_col()
+                                    .gap_4()
                                     .child(
                                         div()
-                                            .id("submit-pair")
-                                            .role(Role::Button)
-                                            .aria_label("Sign in")
-                                            .px_4()
-                                            .py_2()
-                                            .rounded_lg()
-                                            .bg(rgb(palette.primary))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(palette.primary_fg))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let cred = this
-                                                    .credential_input
-                                                    .read(cx)
-                                                    .text()
-                                                    .to_owned();
-                                                this.submit_credential(cred, window, cx);
-                                            }))
-                                            .child("Sign in"),
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.fg_primary))
+                                                    .child("Pairing token"),
+                                            )
+                                            .child(self.credential_input.clone()),
                                     )
-                                    .child(self.fallback_chip(
-                                        "relink-fallback",
-                                        s.open_in_sail,
-                                        None,
-                                        palette,
-                                        cx,
-                                    )),
+                                    .when_some(self.state.error_banner.clone(), |el, err| {
+                                        el.child(
+                                            div()
+                                                .px_3()
+                                                .py_2()
+                                                .rounded(px(8.))
+                                                .border_1()
+                                                .border_color(rgb(palette.error_border))
+                                                .bg(rgb(palette.error_bg))
+                                                .text_size(px(13.))
+                                                .text_color(rgb(palette.error_fg))
+                                                .child(err),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .id("submit-pair")
+                                                    .role(Role::Button)
+                                                    .aria_label("Continue")
+                                                    .h(px(32.))
+                                                    .px_3()
+                                                    .rounded(px(8.))
+                                                    .bg(rgb(palette.primary))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.primary_fg))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        let cred = this
+                                                            .credential_input
+                                                            .read(cx)
+                                                            .text()
+                                                            .to_owned();
+                                                        this.submit_credential(cred, window, cx);
+                                                    }))
+                                                    .child("Continue"),
+                                            )
+                                            .child(self.fallback_chip(
+                                                "relink-fallback",
+                                                s.open_in_sail,
+                                                None,
+                                                palette,
+                                                cx,
+                                            )),
+                                    ),
+                            )
+                            // Helper footer matching `PairingRouteSurface` (`mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-3 text-xs text-muted-foreground`)
+                            .child(
+                                div()
+                                    .mt_6()
+                                    .px_3()
+                                    .py_3()
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_subtle))
+                                    .bg(rgb(palette.bg_canvas))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(
+                                        "Paste a one-time pairing token or bearer secret issued by this host to restore your session.",
+                                    ),
                             ),
                     ),
             )
     }
 
-    fn render_window_controls(&self, window: &Window, palette: ThemePalette) -> Option<AnyElement> {
+    pub(crate) fn render_window_controls(
+        &self,
+        window: &Window,
+        palette: ThemePalette,
+    ) -> Option<AnyElement> {
         if cfg!(target_os = "macos")
             || cfg!(target_arch = "wasm32")
             || !matches!(window.window_decorations(), Decorations::Client { .. })
@@ -6566,7 +6687,9 @@ impl Render for ChatApp {
             .when(!self.state.sidebar_collapsed, |root| {
                 root.child(self.render_sidebar(window, palette, cx))
             })
-            .child(
+            .child(if self.state.workspace_view == WorkspaceView::Boats {
+                self.render_boats_workspace(window, palette, cx)
+            } else {
                 div()
                     .min_w_0()
                     .flex_1()
@@ -6880,8 +7003,9 @@ impl Render for ChatApp {
                     .when_some(self.render_interactive_deck(palette, cx), |el, deck| {
                         el.child(deck)
                     })
-                    .child(self.render_composer_dock(palette, cx)),
-            )
+                    .child(self.render_composer_dock(palette, cx))
+                    .into_any_element()
+            })
             .when_some(
                 self.render_notification_toasts(palette, cx),
                 |root, toasts| root.child(toasts),

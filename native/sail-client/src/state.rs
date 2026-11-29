@@ -870,17 +870,54 @@ pub enum ActivePopover {
     ThreadDetailsMenu,
 }
 
+/// Primary workspace route displayed in the right pane (`SidebarInset`) beside the app sidebar.
+/// Matches Electron Sail's `_chat` layout where Boats renders in-pane while keeping the sidebar open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WorkspaceView {
+    #[default]
+    Chat,
+    Boats,
+}
+
+impl WorkspaceView {
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Boats => "boats",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
     #[default]
     General,
     Appearance,
     Chat,
+    Diffs,
     Keybindings,
+    Voice,
+    SnapShots,
     Providers,
+    Threads,
+    Browser,
+    Devices,
     Automations,
     Projects,
+    SourceControl,
+    Worktrees,
     Environments,
+    Access,
+    Maintenance,
+    Labs,
+    About,
+    Archive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsNavGroup {
+    pub heading: Option<&'static str>,
+    pub sections: &'static [SettingsSection],
 }
 
 impl SettingsSection {
@@ -888,11 +925,71 @@ impl SettingsSection {
         SettingsSection::General,
         SettingsSection::Appearance,
         SettingsSection::Chat,
+        SettingsSection::Diffs,
         SettingsSection::Keybindings,
+        SettingsSection::Voice,
+        SettingsSection::SnapShots,
         SettingsSection::Providers,
+        SettingsSection::Threads,
+        SettingsSection::Browser,
+        SettingsSection::Devices,
         SettingsSection::Automations,
         SettingsSection::Projects,
+        SettingsSection::SourceControl,
+        SettingsSection::Worktrees,
         SettingsSection::Environments,
+        SettingsSection::Access,
+        SettingsSection::Maintenance,
+        SettingsSection::Labs,
+        SettingsSection::About,
+        SettingsSection::Archive,
+    ];
+
+    /// Exact Electron Sail `ALL_SETTINGS_NAV_GROUPS` order and group headings.
+    pub const NAV_GROUPS: &'static [SettingsNavGroup] = &[
+        SettingsNavGroup {
+            heading: None,
+            sections: &[
+                SettingsSection::General,
+                SettingsSection::Appearance,
+                SettingsSection::Chat,
+                SettingsSection::Diffs,
+                SettingsSection::Keybindings,
+                SettingsSection::Voice,
+                SettingsSection::SnapShots,
+            ],
+        },
+        SettingsNavGroup {
+            heading: Some("Agents"),
+            sections: &[
+                SettingsSection::Providers,
+                SettingsSection::Threads,
+                SettingsSection::Browser,
+                SettingsSection::Devices,
+                SettingsSection::Automations,
+            ],
+        },
+        SettingsNavGroup {
+            heading: Some("Code"),
+            sections: &[
+                SettingsSection::Projects,
+                SettingsSection::SourceControl,
+                SettingsSection::Worktrees,
+            ],
+        },
+        SettingsNavGroup {
+            heading: Some("Connections"),
+            sections: &[SettingsSection::Environments, SettingsSection::Access],
+        },
+        SettingsNavGroup {
+            heading: None,
+            sections: &[
+                SettingsSection::Maintenance,
+                SettingsSection::Labs,
+                SettingsSection::About,
+                SettingsSection::Archive,
+            ],
+        },
     ];
 
     pub fn slug(self) -> &'static str {
@@ -900,11 +997,24 @@ impl SettingsSection {
             Self::General => "general",
             Self::Appearance => "appearance",
             Self::Chat => "chat",
+            Self::Diffs => "diffs",
             Self::Keybindings => "keybindings",
+            Self::Voice => "voice",
+            Self::SnapShots => "snap-shot",
             Self::Providers => "providers",
+            Self::Threads => "threads",
+            Self::Browser => "browser",
+            Self::Devices => "devices",
             Self::Automations => "automations",
             Self::Projects => "projects",
+            Self::SourceControl => "source-control",
+            Self::Worktrees => "worktrees",
             Self::Environments => "environments",
+            Self::Access => "access",
+            Self::Maintenance => "maintenance",
+            Self::Labs => "labs",
+            Self::About => "about",
+            Self::Archive => "archived",
         }
     }
 
@@ -912,11 +1022,24 @@ impl SettingsSection {
         match raw.trim().to_ascii_lowercase().as_str() {
             "appearance" | "theme" => Self::Appearance,
             "chat" | "composer" => Self::Chat,
+            "diffs" | "pull-requests" => Self::Diffs,
             "keybindings" | "shortcuts" => Self::Keybindings,
+            "voice" => Self::Voice,
+            "snap-shot" | "snapshots" | "snapshot" => Self::SnapShots,
             "providers" | "integrations" => Self::Providers,
+            "threads" => Self::Threads,
+            "browser" => Self::Browser,
+            "devices" => Self::Devices,
             "automations" | "scheduled" | "scheduled-tasks" => Self::Automations,
-            "projects" | "worktrees" => Self::Projects,
+            "projects" => Self::Projects,
+            "source-control" | "git" | "vcs" => Self::SourceControl,
+            "worktrees" => Self::Worktrees,
             "environments" | "connections" | "hosts" => Self::Environments,
+            "access" | "sharing" => Self::Access,
+            "maintenance" | "diagnostics" => Self::Maintenance,
+            "labs" => Self::Labs,
+            "about" => Self::About,
+            "archived" | "archive" => Self::Archive,
             _ => Self::General,
         }
     }
@@ -927,11 +1050,24 @@ impl SettingsSection {
             Self::General => p.general,
             Self::Appearance => p.appearance,
             Self::Chat => p.chat,
+            Self::Diffs => "Diffs & pull requests",
             Self::Keybindings => p.keybindings,
+            Self::Voice => "Voice",
+            Self::SnapShots => "SnapShots",
             Self::Providers => p.providers,
-            Self::Automations => p.automations,
+            Self::Threads => "Threads",
+            Self::Browser => "Browser",
+            Self::Devices => "Devices",
+            Self::Automations => p.scheduled_tasks,
             Self::Projects => p.projects,
+            Self::SourceControl => "Source control & issues",
+            Self::Worktrees => p.worktrees,
             Self::Environments => p.environments,
+            Self::Access => "Sharing & access",
+            Self::Maintenance => "Maintenance",
+            Self::Labs => "Labs",
+            Self::About => "About",
+            Self::Archive => "Archive",
         }
     }
 }
@@ -942,8 +1078,6 @@ pub enum ActiveModal {
     None,
     CommandPalette,
     Settings(SettingsSection),
-    Boats,
-    Projects,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1101,6 +1235,7 @@ pub struct ChatState {
     pub pending_fork_target_id: Option<String>,
     pub scroll_anchored_to_bottom: bool,
     // P06 modals, navigation, palette, keymap, synced prefs, environments, worktrees, boats, automations, notifications
+    pub workspace_view: WorkspaceView,
     pub active_modal: ActiveModal,
     pub settings_search_query: String,
     pub nav_back_stack: Vec<String>,
@@ -1213,6 +1348,7 @@ impl ChatState {
             active_popover: ActivePopover::None,
             pending_fork_target_id: None,
             scroll_anchored_to_bottom: true,
+            workspace_view: WorkspaceView::Chat,
             active_modal: ActiveModal::None,
             settings_search_query: String::new(),
             nav_back_stack: Vec::new(),
@@ -1470,6 +1606,7 @@ impl ChatState {
         {
             self.thread_cache.insert(prev.thread_id.clone(), prev);
         }
+        self.workspace_view = WorkspaceView::Chat;
         self.notifications.mark_thread_read(&thread_id);
         self.selected_thread_id = Some(thread_id.clone());
         let next = self
@@ -1766,7 +1903,11 @@ impl ChatState {
             self.palette_query.clear();
             self.palette_selected_index = 0;
             self.refresh_palette_results();
-        } else if modal == ActiveModal::Projects && self.selected_project_id.is_none() {
+        } else if matches!(
+            modal,
+            ActiveModal::Settings(SettingsSection::Projects | SettingsSection::Worktrees)
+        ) && self.selected_project_id.is_none()
+        {
             self.selected_project_id = self.shell.projects.first().map(|p| p.id.clone());
         }
     }

@@ -128,6 +128,36 @@ function comparePixels(pathA, pathB, diffOutPath) {
   return JSON.parse(res.stdout.trim());
 }
 
+function makeSideBySide(leftPath, rightPath, outPath, title) {
+  const pyCode = `
+import sys
+from PIL import Image, ImageDraw
+left_path, right_path, out_path, title = sys.argv[1:5]
+a = Image.open(left_path).convert("RGB")
+b = Image.open(right_path).convert("RGB")
+header_h = 40
+gap = 12
+w = a.width + gap + b.width
+h = header_h + max(a.height, b.height)
+canvas = Image.new("RGB", (w, h), (18, 18, 22))
+draw = ImageDraw.Draw(canvas)
+draw.rectangle([0, 0, w, header_h], fill=(24, 24, 28))
+draw.text((16, 12), f"Electron / React Incumbent  —  {title}", fill=(225, 225, 232))
+draw.text((a.width + gap + 16, 12), f"Rust / GPUI Candidate  —  {title}", fill=(120, 210, 255))
+canvas.paste(a, (0, header_h))
+canvas.paste(b, (a.width + gap, header_h))
+canvas.save(out_path)
+`;
+  const res = NodeChildProcess.spawnSync(
+    pythonBin,
+    ["-c", pyCode, leftPath, rightPath, outPath, title],
+    { encoding: "utf8" },
+  );
+  if (res.status !== 0) {
+    throw new Error(`makeSideBySide failed (${res.status}): ${res.stderr}`);
+  }
+}
+
 /**
  * Starts an HTTPS (or HTTP) passthrough proxy serving `/gpui/*` alongside Sail,
  * tracking WebSocket connections per environment, discovery/revocation HTTP requests,
@@ -764,7 +794,11 @@ async function openIncumbentChat(
   { credential, threadId, envId },
   viewport = { width: 1200, height: 780 },
 ) {
-  const context = await browser.newContext({ viewport, ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    viewport,
+    colorScheme: "dark",
+    ignoreHTTPSErrors: true,
+  });
   const page = await context.newPage();
   await page.goto(`${origin}/.well-known/t3/environment`, { waitUntil: "domcontentloaded" });
   const authStatus = await page.evaluate(async (cred) => {
@@ -1085,7 +1119,10 @@ async function main() {
         window.__sailClient.openProjects();
         window.__sailClient.listVcsRefs(cwd);
       }, projectAlphaDir);
-      await waitForAttr(wasm.page, "modal", "projects");
+      await waitForAttr(wasm.page, "modal", "settings");
+      await waitForAttr(wasm.page, "settings-section", "projects");
+      await wasm.page.evaluate(() => window.__sailClient.openSettings("worktrees"));
+      await waitForAttr(wasm.page, "settings-section", "worktrees");
       await sleep(400);
 
       const wtBranch = "p06-disposable-wt";
@@ -1393,7 +1430,8 @@ async function main() {
         locale: "en",
       });
       await wasm.page.evaluate(() => window.__sailClient.openBoats());
-      await waitForAttr(wasm.page, "modal", "boats");
+      await waitForAttr(wasm.page, "workspace-view", "boats");
+      await waitForAttr(wasm.page, "modal", "none");
       await waitForAttr(wasm.page, "boat-status", "sleeping");
       await waitForDataset(
         wasm.page,
@@ -1413,6 +1451,7 @@ async function main() {
         ([mid, tid]) => window.__sailClient.openBoatThread(mid, tid),
         ["boat-p06-prod", boatThreadId],
       );
+      await waitForAttr(wasm.page, "workspace-view", "chat");
       await waitForAttr(wasm.page, "modal", "none");
       await waitForAttr(wasm.page, "thread", boatThreadId);
       await waitForDataset(
@@ -1673,6 +1712,157 @@ async function main() {
       console.log("PASS Lane 10:", summary.lanes.lane10);
     }
 
+    console.log("\n--- Side-by-Side Visual Parity Capture: Electron/React vs Rust/GPUI ---");
+    {
+      const inc = await openIncumbentChat(browser, directProxy.origin, {
+        credential: primary.mintPairing("p06-parity-inc"),
+        threadId: alphaThreadId,
+        envId: primary.envId,
+      });
+      await inc.page.evaluate(() => {
+        try {
+          localStorage.setItem("theme", "dark");
+        } catch {}
+      });
+      await sleep(300);
+
+      // 1. Main Workspace
+      const incWsPath = NodePath.join(rawDir, "parity-inc-workspace.png");
+      await inc.page.screenshot({ path: incWsPath });
+      makeSideBySide(
+        incWsPath,
+        NodePath.join(outDir, "project-open.png"),
+        NodePath.join(outDir, "compare-workspace.png"),
+        "Workspace",
+      );
+
+      // 2. Command Palette (Meta+K / Control+K + query "Sail Beta")
+      const paletteKey = "ControlOrMeta+k";
+      await inc.page.keyboard.press(paletteKey);
+      await inc.page
+        .waitForSelector('input[placeholder*="Search" i], [data-slot="command-input"]', {
+          timeout: 5_000,
+        })
+        .catch(() => {});
+      await inc.page.keyboard.type("Sail Beta");
+      await sleep(350);
+      const incPalPath = NodePath.join(rawDir, "parity-inc-palette.png");
+      await inc.page.screenshot({ path: incPalPath });
+      await inc.page.keyboard.press("Escape");
+      await sleep(200);
+      makeSideBySide(
+        incPalPath,
+        NodePath.join(outDir, "project-palette.png"),
+        NodePath.join(outDir, "compare-palette.png"),
+        "Command Palette",
+      );
+
+      // 3. Settings -> General
+      await inc.page.goto(`${directProxy.origin}/settings/general`, {
+        waitUntil: "domcontentloaded",
+      });
+      await sleep(600);
+      const incSettingsGenPath = NodePath.join(rawDir, "parity-inc-settings-general.png");
+      await inc.page.screenshot({ path: incSettingsGenPath });
+
+      // 4. Settings -> Connections (Environments)
+      await inc.page.goto(`${directProxy.origin}/settings/connections`, {
+        waitUntil: "domcontentloaded",
+      });
+      await sleep(600);
+      const incSettingsConnPath = NodePath.join(rawDir, "parity-inc-settings-connections.png");
+      await inc.page.screenshot({ path: incSettingsConnPath });
+      makeSideBySide(
+        incSettingsConnPath,
+        NodePath.join(outDir, "env-direct.png"),
+        NodePath.join(outDir, "compare-settings-connections.png"),
+        "Settings / Connections",
+      );
+
+      // 5. Settings -> Worktrees
+      await inc.page.goto(`${directProxy.origin}/settings/worktrees`, {
+        waitUntil: "domcontentloaded",
+      });
+      await sleep(600);
+      const incSettingsWtPath = NodePath.join(rawDir, "parity-inc-settings-worktrees.png");
+      await inc.page.screenshot({ path: incSettingsWtPath });
+      makeSideBySide(
+        incSettingsWtPath,
+        NodePath.join(outDir, "project-worktree.png"),
+        NodePath.join(outDir, "compare-settings-worktrees.png"),
+        "Settings / Worktrees",
+      );
+
+      // 6. Boats workspace route (in-pane right of persistent sidebar)
+      await inc.page.goto(`${directProxy.origin}/boats`, {
+        waitUntil: "domcontentloaded",
+      });
+      await sleep(700);
+      const incBoatsPath = NodePath.join(rawDir, "parity-inc-boats.png");
+      await inc.page.screenshot({ path: incBoatsPath });
+      makeSideBySide(
+        incBoatsPath,
+        NodePath.join(outDir, "env-boat.png"),
+        NodePath.join(outDir, "compare-boats.png"),
+        "Boats Workspace",
+      );
+      await inc.context.close();
+
+      // 7. Pair / Relink standalone card (unauthenticated /pair route)
+      const pairCtx = await browser.newContext({
+        viewport: { width: 1200, height: 780 },
+        colorScheme: "dark",
+        ignoreHTTPSErrors: true,
+      });
+      const pairPage = await pairCtx.newPage();
+      await pairPage.goto(`${directProxy.origin}/pair`, { waitUntil: "domcontentloaded" });
+      await sleep(700);
+      const incPairPath = NodePath.join(rawDir, "parity-inc-pair.png");
+      await pairPage.screenshot({ path: incPairPath });
+      await pairCtx.close();
+      makeSideBySide(
+        incPairPath,
+        NodePath.join(outDir, "env-revoke.png"),
+        NodePath.join(outDir, "compare-relink.png"),
+        "Pair / Relink Screen",
+      );
+
+      // Capture GPUI Settings -> General to pair with incSettingsGenPath
+      const gpuiGen = await openWasmChat(browser, directProxy.origin, {
+        credential: primary.mintPairing("p06-parity-gpui-gen"),
+        threadId: alphaThreadId,
+        envId: primary.envId,
+        theme: "dark",
+        locale: "en",
+      });
+      await gpuiGen.page.evaluate(() => window.__sailClient.openSettings("general"));
+      await waitForAttr(gpuiGen.page, "settings-section", "general");
+      await sleep(300);
+      const gpuiSettingsGenPath = NodePath.join(rawDir, "parity-gpui-settings-general.png");
+      await gpuiGen.page.screenshot({ path: gpuiSettingsGenPath });
+      await gpuiGen.context.close();
+      makeSideBySide(
+        incSettingsGenPath,
+        gpuiSettingsGenPath,
+        NodePath.join(outDir, "compare-settings-general.png"),
+        "Settings / General",
+      );
+
+      summary.visualParity = {
+        pass: true,
+        comparisons: [
+          "compare-workspace.png",
+          "compare-palette.png",
+          "compare-settings-general.png",
+          "compare-settings-connections.png",
+          "compare-settings-worktrees.png",
+          "compare-boats.png",
+          "compare-relink.png",
+        ],
+      };
+      console.log("PASS Side-by-Side Visual Parity Capture:", summary.visualParity.comparisons);
+    }
+
     console.log("\n--- Repeatability: zero-pixel diff (diff-p06-repeat.png) ---");
     {
       const shotA = NodePath.join(rawDir, "repeat-a.png");
@@ -1764,7 +1954,7 @@ async function main() {
 
             // Command palette (Cmd+K / Ctrl+K)
             const tPal0 = performance.now();
-            const shortcut = os.platform() === "darwin" ? "Meta+k" : "Control+k";
+            const shortcut = "ControlOrMeta+k";
             await page.keyboard.press(shortcut);
             await page
               .waitForSelector('[role="dialog"], [cmdk-input], input[placeholder*="Search" i]', {

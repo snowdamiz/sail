@@ -1,6 +1,6 @@
-//! Settings modal (`AppRouteModal` + `SettingsSidebarNav`) matching Sail's incumbent settings
-//! layout, synced vs device-local preferences, keybindings editor, providers, automations,
-//! projects/worktrees, and multi-environment direct/cloud-relay connection manager.
+//! Settings modal (`AppRouteModal` + `SettingsSidebarNav` + `SettingsBreadcrumb` + `SettingsGroup`)
+//! matching Electron Sail's exact 2-column layout, 5-group sidebar navigation, right-pane-only
+//! 48px breadcrumb header, and divided `SettingsGroup` cards.
 
 use gpui::{
     AnyElement, BoxShadow, Context, FontWeight, Role, div, point, prelude::*, px, rgb, rgba,
@@ -10,25 +10,41 @@ use serde_json::json;
 use crate::connection::RouteKind;
 use crate::i18n::Locale;
 use crate::icons::{
-    ICON_ALERT_CIRCLE, ICON_CHECK, ICON_FOLDER, ICON_GLOBE, ICON_KEYBOARD, ICON_LAPTOP,
-    ICON_LIST_CHECKS, ICON_MESSAGE_SQUARE, ICON_MOON, ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD,
-    ICON_SPARKLES, ICON_SUN, ICON_X, icon,
+    ICON_ALERT_CIRCLE, ICON_ARCHIVE, ICON_BOT, ICON_CALENDAR_CLOCK, ICON_CHECK, ICON_FILE_DIFF,
+    ICON_FLASK, ICON_FOLDER_TREE, ICON_GIT_BRANCH, ICON_GLOBE, ICON_INFO, ICON_KEYBOARD,
+    ICON_MESSAGE_SQUARE, ICON_MESSAGES_SQUARE, ICON_MIC, ICON_MOON, ICON_PALETTE,
+    ICON_PANELS_TOP_LEFT, ICON_ROTATE_CCW, ICON_SEARCH, ICON_SERVER, ICON_SETTINGS_2, ICON_SHIELD,
+    ICON_SMARTPHONE, ICON_SNAPSHOT, ICON_SUN, ICON_WRENCH, ICON_X, icon,
 };
 use crate::notifications::NotificationMode;
 use crate::state::SettingsSection;
 use crate::theme::{ThemeMode, ThemePalette};
 use crate::ui::ChatApp;
 
+/// Exact Electron `SETTINGS_SECTION_ICONS` mapping (`SettingsSidebarNav.tsx`).
 fn section_icon(section: SettingsSection) -> &'static str {
     match section {
-        SettingsSection::General => ICON_SETTINGS,
-        SettingsSection::Appearance => ICON_SUN,
+        SettingsSection::General => ICON_SETTINGS_2,
+        SettingsSection::Appearance => ICON_PALETTE,
         SettingsSection::Chat => ICON_MESSAGE_SQUARE,
+        SettingsSection::Diffs => ICON_FILE_DIFF,
         SettingsSection::Keybindings => ICON_KEYBOARD,
-        SettingsSection::Providers => ICON_SPARKLES,
-        SettingsSection::Automations => ICON_LIST_CHECKS,
-        SettingsSection::Projects => ICON_FOLDER,
-        SettingsSection::Environments => ICON_GLOBE,
+        SettingsSection::Voice => ICON_MIC,
+        SettingsSection::SnapShots => ICON_SNAPSHOT,
+        SettingsSection::Providers => ICON_BOT,
+        SettingsSection::Threads => ICON_MESSAGES_SQUARE,
+        SettingsSection::Browser => ICON_GLOBE,
+        SettingsSection::Devices => ICON_SMARTPHONE,
+        SettingsSection::Automations => ICON_CALENDAR_CLOCK,
+        SettingsSection::Projects => ICON_PANELS_TOP_LEFT,
+        SettingsSection::SourceControl => ICON_GIT_BRANCH,
+        SettingsSection::Worktrees => ICON_FOLDER_TREE,
+        SettingsSection::Environments => ICON_SERVER,
+        SettingsSection::Access => ICON_SHIELD,
+        SettingsSection::Maintenance => ICON_WRENCH,
+        SettingsSection::Labs => ICON_FLASK,
+        SettingsSection::About => ICON_INFO,
+        SettingsSection::Archive => ICON_ARCHIVE,
     }
 }
 
@@ -52,14 +68,69 @@ fn badge_pill(label: &str, bg: u32, border: u32, fg: u32) -> AnyElement {
         .border_1()
         .border_color(rgb(border))
         .bg(rgb(bg))
-        .text_size(px(10.0))
+        .text_size(px(10.5))
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(fg))
         .child(label.to_owned())
         .into_any_element()
 }
 
-fn setting_card(
+/// Exact Electron `SettingsGroup` container (`rounded-xl border border-border/60 bg-card/40`
+/// with internal `border-t border-border/50` dividers between rows).
+fn settings_group(
+    heading: Option<&str>,
+    rows: Vec<AnyElement>,
+    palette: ThemePalette,
+) -> AnyElement {
+    let card_bg = if palette.is_dark {
+        0x090909
+    } else {
+        palette.bg_card
+    };
+    let mut group_card = div()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(rgb(palette.border_card))
+        .bg(rgb(card_bg))
+        .flex()
+        .flex_col()
+        .overflow_hidden();
+
+    for (idx, row) in rows.into_iter().enumerate() {
+        if idx > 0 {
+            group_card = group_card.child(
+                div()
+                    .border_t_1()
+                    .border_color(rgb(palette.border_subtle))
+                    .child(row),
+            );
+        } else {
+            group_card = group_card.child(row);
+        }
+    }
+
+    if let Some(title) = heading {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .px_1()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.fg_muted))
+                    .child(title.to_owned()),
+            )
+            .child(group_card)
+            .into_any_element()
+    } else {
+        group_card.into_any_element()
+    }
+}
+
+/// Single row inside an Electron `SettingsGroup` (`px-4 py-3 flex items-center justify-between gap-4`).
+fn settings_row(
     title: impl Into<String>,
     subtitle: Option<String>,
     badge: Option<AnyElement>,
@@ -67,11 +138,8 @@ fn setting_card(
     palette: ThemePalette,
 ) -> AnyElement {
     div()
-        .p_3p5()
-        .rounded(px(10.0))
-        .border_1()
-        .border_color(rgb(palette.border_card))
-        .bg(rgb(palette.bg_card))
+        .px_4()
+        .py_3()
         .flex()
         .items_center()
         .justify_between()
@@ -82,7 +150,7 @@ fn setting_card(
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(3.0))
+                .gap(px(2.0))
                 .child(
                     div()
                         .flex()
@@ -90,8 +158,8 @@ fn setting_card(
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(13.0))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(palette.fg_primary))
                                 .child(title.into()),
                         )
@@ -100,7 +168,7 @@ fn setting_card(
                 .when_some(subtitle, |d, sub| {
                     d.child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(rgb(palette.fg_muted))
                             .child(sub),
                     )
@@ -108,6 +176,29 @@ fn setting_card(
         )
         .child(control)
         .into_any_element()
+}
+
+fn info_placeholder_section(
+    title: &str,
+    description: &str,
+    detail: &str,
+    palette: ThemePalette,
+) -> AnyElement {
+    settings_group(
+        Some(title),
+        vec![settings_row(
+            title,
+            Some(description.to_owned()),
+            None,
+            div()
+                .text_size(px(12.0))
+                .text_color(rgb(palette.fg_muted))
+                .child(detail.to_owned())
+                .into_any_element(),
+            palette,
+        )],
+        palette,
+    )
 }
 
 impl ChatApp {
@@ -120,113 +211,271 @@ impl ChatApp {
         let locale = self.state.locale;
         let p06 = locale.p06();
         let search_query = self.state.settings_search_query.to_ascii_lowercase();
+        let is_searching = !search_query.trim().is_empty();
 
-        // Left SettingsSidebarNav
-        let mut nav_list = div()
-            .id("settings-nav-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px_2p5()
-            .py_2()
-            .flex()
-            .flex_col()
-            .gap(px(2.0));
+        // Exact Electron `DIALOG_BACKDROP_CLASS` (`bg-background/64` dark, `bg-background/60` light)
+        let backdrop_bg = if palette.is_dark {
+            rgba(0x000000a3)
+        } else {
+            rgba(0xfcfcfc99)
+        };
+        let kbd_bg = if palette.is_dark {
+            rgba(0xffffff12)
+        } else {
+            rgba(0x18181b12)
+        };
 
-        for section in SettingsSection::ALL {
-            let label = section.label(locale);
-            if !search_query.is_empty()
-                && !label.to_ascii_lowercase().contains(&search_query)
-                && !section.slug().contains(&search_query)
-            {
+        // Left SettingsSidebarNav (w-60 = 240px, full modal height, bg-sidebar, border-e)
+        let mut nav_groups_col = div().flex().flex_col().gap_4();
+
+        for group in SettingsSection::NAV_GROUPS {
+            let matching: Vec<SettingsSection> = group
+                .sections
+                .iter()
+                .copied()
+                .filter(|sec| {
+                    if !is_searching {
+                        return true;
+                    }
+                    sec.label(locale)
+                        .to_ascii_lowercase()
+                        .contains(&search_query)
+                        || sec.slug().contains(&search_query)
+                })
+                .collect();
+            if matching.is_empty() {
                 continue;
             }
-            let is_active = *section == active_section;
-            let target = *section;
-            nav_list = nav_list.child(
+
+            let mut group_el = div().flex().flex_col().gap(px(2.0));
+            if let Some(heading) = group.heading {
+                group_el = group_el.child(
+                    div()
+                        .px_2()
+                        .pb(px(3.0))
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.fg_muted))
+                        .child(heading),
+                );
+            }
+
+            for sec in matching {
+                let label = sec.label(locale);
+                let is_active = sec == active_section;
+                group_el = group_el.child(
+                    div()
+                        .id(format!("settings-nav-{}", sec.slug()))
+                        .role(Role::Button)
+                        .aria_label(label)
+                        .w_full()
+                        .h(px(32.0))
+                        .px_2()
+                        .rounded(px(6.0))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .cursor_pointer()
+                        .when(is_active, |d| d.bg(rgb(palette.bg_row_selected)))
+                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                        .on_click(cx.listener(move |this, _ev, _w, cx| {
+                            this.open_settings_section(sec, cx);
+                        }))
+                        .child(icon(
+                            section_icon(sec),
+                            16.0,
+                            if is_active {
+                                palette.fg_primary
+                            } else {
+                                palette.fg_sidebar_icon
+                            },
+                        ))
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(px(13.5))
+                                .font_weight(if is_active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(rgb(if is_active {
+                                    palette.fg_primary
+                                } else {
+                                    palette.fg_secondary
+                                }))
+                                .child(label),
+                        ),
+                );
+            }
+            nav_groups_col = nav_groups_col.child(group_el);
+        }
+
+        // Bottom `SidebarFooter` matching Electron's T3 Connect sign-in / avatar footer
+        let cloud = &self.state.catalog.cloud_account;
+        let sidebar_footer = div()
+            .p_2()
+            .border_t_1()
+            .border_color(rgb(palette.border_sidebar))
+            .child(
                 div()
-                    .id(format!("settings-nav-{}", section.slug()))
+                    .id("settings-sidebar-cloud-btn")
                     .role(Role::Button)
-                    .aria_label(label)
+                    .aria_label(p06.t3_connect)
                     .w_full()
-                    .px_2p5()
-                    .py(px(7.0))
-                    .rounded(px(8.0))
+                    .h(px(34.0))
+                    .px_2()
+                    .rounded(px(6.0))
                     .flex()
                     .items_center()
                     .gap_2()
                     .cursor_pointer()
-                    .bg(rgb(if is_active {
-                        palette.bg_row_selected
-                    } else {
-                        palette.bg_card
-                    }))
                     .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                    .on_click(cx.listener(move |this, _ev, _w, cx| {
-                        this.open_settings_section(target, cx);
+                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                        this.open_settings_section(SettingsSection::Environments, cx);
                     }))
                     .child(icon(
-                        section_icon(*section),
-                        14.0,
-                        if is_active {
-                            palette.fg_primary
+                        ICON_SHIELD,
+                        15.0,
+                        if cloud.is_signed_in() {
+                            palette.info_fg
                         } else {
-                            palette.fg_muted
+                            palette.fg_sidebar_icon
                         },
                     ))
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
-                            .font_weight(if is_active {
-                                FontWeight::SEMIBOLD
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(palette.fg_secondary))
+                            .child(if cloud.is_signed_in() {
+                                cloud
+                                    .email
+                                    .clone()
+                                    .or_else(|| cloud.display_name.clone())
+                                    .unwrap_or_else(|| p06.t3_connect.to_owned())
                             } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if is_active {
-                                palette.fg_primary
-                            } else {
-                                palette.fg_secondary
-                            }))
-                            .child(label),
+                                "Sign in to T3 Connect".to_owned()
+                            }),
                     ),
             );
-        }
 
         let content = match active_section {
             SettingsSection::General => self.render_settings_general(palette, cx),
             SettingsSection::Appearance => self.render_settings_appearance(palette, cx),
             SettingsSection::Chat => self.render_settings_chat(palette, cx),
+            SettingsSection::Diffs => info_placeholder_section(
+                "Diffs & pull requests",
+                "Diff layout and pull request review defaults sync with your host.",
+                "Unified · Word wrap on",
+                palette,
+            ),
             SettingsSection::Keybindings => self.render_settings_keybindings(palette, cx),
+            SettingsSection::Voice => info_placeholder_section(
+                "Voice",
+                "Push-to-talk dictation and microphone input preferences.",
+                "System default",
+                palette,
+            ),
+            SettingsSection::SnapShots => info_placeholder_section(
+                "SnapShots",
+                "Capture annotated workspace screenshots directly into a thread.",
+                "Ready",
+                palette,
+            ),
             SettingsSection::Providers => self.render_settings_providers(palette, cx),
+            SettingsSection::Threads => info_placeholder_section(
+                "Threads",
+                "Auto-settlement and sidebar thread grouping preferences.",
+                "Managed by host",
+                palette,
+            ),
+            SettingsSection::Browser => info_placeholder_section(
+                "Browser",
+                "Collaborative browser preview profiles and automation defaults.",
+                "Default profile",
+                palette,
+            ),
+            SettingsSection::Devices => info_placeholder_section(
+                "Devices",
+                "Mobile simulators and paired hardware devices.",
+                "Managed by host",
+                palette,
+            ),
             SettingsSection::Automations => self.render_settings_automations(palette, cx),
-            SettingsSection::Projects => self.render_projects_worktrees_body(palette, cx),
+            SettingsSection::Projects => self.render_settings_projects(palette, cx),
+            SettingsSection::SourceControl => info_placeholder_section(
+                "Source control & issues",
+                "Git integration and connected issue trackers.",
+                "Git · GitHub",
+                palette,
+            ),
+            SettingsSection::Worktrees => self.render_settings_worktrees(palette, cx),
             SettingsSection::Environments => self.render_settings_environments(palette, cx),
+            SettingsSection::Access => info_placeholder_section(
+                "Sharing & access",
+                "Guest share links and active pairing sessions for this host.",
+                "Owner session",
+                palette,
+            ),
+            SettingsSection::Maintenance => info_placeholder_section(
+                "Maintenance",
+                "Diagnostics, state caches, and local storage health.",
+                "Healthy",
+                palette,
+            ),
+            SettingsSection::Labs => info_placeholder_section(
+                "Labs",
+                "Experimental Sail features and GPUI native shell toggles.",
+                "GPUI native active",
+                palette,
+            ),
+            SettingsSection::About => info_placeholder_section(
+                "About",
+                "Sail native GPUI client connected to Orchestration v2.",
+                env!("CARGO_PKG_VERSION"),
+                palette,
+            ),
+            SettingsSection::Archive => info_placeholder_section(
+                "Archive",
+                "Settled and archived threads across connected projects.",
+                &format!("{} settled", self.state.shell.settled_thread_count()),
+                palette,
+            ),
         };
 
+        let settings_sidebar_bg = if palette.is_dark {
+            0x111111
+        } else {
+            palette.bg_sidebar
+        };
+
+        // Exact Electron `AppRouteModal`: `lg:p-10` (40px) viewport inset
         div()
             .id("settings-modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(0x0000008c))
+            .bg(backdrop_bg)
             .flex()
             .items_center()
             .justify_center()
-            .p_6()
+            .p(px(40.0))
             .on_click(cx.listener(|this, _ev, window, cx| {
                 this.close_modal_and_restore_focus(window, cx);
             }))
             .child(
+                // Exact Electron `AppRouteModal`: size-full max-w-[80rem] (1280px) max-h-[60rem] (960px)
+                // rounded-2xl border bg-background, 2-column flex row (SettingsSidebarNav | Right Pane)
                 div()
                     .id("settings-modal")
-                    .w(px(860.0))
-                    .h(px(620.0))
-                    .max_w_full()
-                    .max_h_full()
+                    .size_full()
+                    .max_w(px(1280.0))
+                    .max_h(px(960.0))
                     .rounded(px(16.0))
                     .border_1()
                     .border_color(rgb(palette.border_card))
-                    .bg(rgb(palette.bg_popover))
+                    .bg(rgb(palette.bg_canvas))
                     .shadow(vec![BoxShadow {
                         color: rgba(0x00000066).into(),
                         offset: point(px(0.0), px(16.0)),
@@ -235,119 +484,233 @@ impl ChatApp {
                         inset: false,
                     }])
                     .flex()
-                    .flex_col()
                     .overflow_hidden()
                     .on_click(|_, _, cx| {
                         cx.stop_propagation();
                     })
                     .child(
-                        // AppRouteModal 48px header
+                        // Left Column: full-height `SettingsSidebarNav` (w-60 = 240px, bg-sidebar, border-e)
                         div()
-                            .h(px(48.0))
-                            .px_5()
-                            .border_b_1()
-                            .border_color(rgb(palette.border_subtle))
+                            .w(px(240.0))
+                            .flex_shrink_0()
+                            .h_full()
+                            .border_r_1()
+                            .border_color(rgb(palette.border_sidebar))
+                            .bg(rgb(settings_sidebar_bg))
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
                             .child(
                                 div()
+                                    .id("settings-nav-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .p_2()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        // Top Search row: h-8 px-2 rounded-md gap-2 SearchIcon + "Search" + <Kbd>/</Kbd>
+                                        div()
+                                            .h(px(32.0))
+                                            .px_2()
+                                            .rounded(px(6.0))
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                            .child(icon(ICON_SEARCH, 16.0, palette.fg_sidebar_icon))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(13.5))
+                                                    .text_color(rgb(if is_searching {
+                                                        palette.fg_primary
+                                                    } else {
+                                                        palette.fg_muted
+                                                    }))
+                                                    .child(if is_searching {
+                                                        self.state.settings_search_query.clone()
+                                                    } else {
+                                                        "Search".to_owned()
+                                                    }),
+                                            )
+                                            .child(if is_searching {
+                                                div()
+                                                    .id("settings-search-clear")
+                                                    .role(Role::Button)
+                                                    .aria_label("Clear settings search")
+                                                    .size(px(20.0))
+                                                    .rounded(px(4.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                                                        this.state.settings_search_query.clear();
+                                                        this.publish_dom_state();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(icon(ICON_X, 12.0, palette.fg_muted))
+                                                    .into_any_element()
+                                            } else {
+                                                div()
+                                                    .h(px(20.0))
+                                                    .min_w(px(20.0))
+                                                    .px(px(5.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(kbd_bg)
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.fg_muted))
+                                                    .child("/")
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .child(nav_groups_col),
+                            )
+                            .child(sidebar_footer),
+                    )
+                    .child(
+                        // Right Column: 48px right-pane-only header + scrollable SettingsPageContainer
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .bg(rgb(palette.bg_canvas))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                // Exact Electron right-pane `<header class="flex h-12 shrink-0 items-center gap-3 border-b ps-5 pe-2">`
+                                div()
+                                    .h(px(48.0))
+                                    .flex_shrink_0()
+                                    .pl_5()
+                                    .pr_2()
+                                    .border_b_1()
+                                    .border_color(rgb(palette.border_subtle))
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(icon(ICON_SETTINGS, 16.0, palette.fg_secondary))
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        // Exact `SettingsBreadcrumb`: Settings / <Current Section>
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_size(px(14.0))
+                                            .child(
+                                                div()
+                                                    .text_color(rgb(palette.fg_muted))
+                                                    .child(p06.settings),
+                                            )
+                                            .child(
+                                                div().text_color(rgb(palette.fg_muted)).child("/"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.fg_primary))
+                                                    .child(active_section.label(locale)),
+                                            ),
+                                    )
                                     .child(
                                         div()
-                                            .text_size(px(14.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(palette.fg_primary))
-                                            .child(format!(
-                                                "{} · {}",
-                                                p06.settings,
-                                                active_section.label(locale)
-                                            )),
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .when(active_section == SettingsSection::General, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id("settings-restore-defaults")
+                                                        .role(Role::Button)
+                                                        .aria_label("Restore device defaults")
+                                                        .h(px(28.0))
+                                                        .px_2()
+                                                        .rounded(px(6.0))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_1p5()
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(palette.fg_muted))
+                                                        .cursor_pointer()
+                                                        .hover(move |s| {
+                                                            s.bg(rgb(palette.bg_row_hover))
+                                                        })
+                                                        .on_click(cx.listener(
+                                                            |this, _ev, _w, cx| {
+                                                                this.set_theme(ThemeMode::Dark, cx);
+                                                                this.state.set_notification_mode(
+                                                                    NotificationMode::Unfocused,
+                                                                );
+                                                                this.state
+                                                                    .set_in_app_notifications(true);
+                                                                this.state.status_toast = Some(
+                                                                    "Restored device defaults"
+                                                                        .to_owned(),
+                                                                );
+                                                                this.publish_dom_state();
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(icon(
+                                                            ICON_ROTATE_CCW,
+                                                            13.5,
+                                                            palette.fg_muted,
+                                                        ))
+                                                        .child("Restore device defaults"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .id("settings-modal-close")
+                                                    .role(Role::Button)
+                                                    .aria_label(p06.close)
+                                                    .size(px(28.0))
+                                                    .rounded(px(7.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                                    .on_click(cx.listener(
+                                                        |this, _ev, window, cx| {
+                                                            this.close_modal_and_restore_focus(
+                                                                window, cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child(icon(ICON_X, 15.0, palette.fg_muted)),
+                                            ),
                                     ),
                             )
                             .child(
-                                div()
-                                    .id("settings-modal-close")
-                                    .role(Role::Button)
-                                    .aria_label(p06.close)
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                                    .on_click(cx.listener(|this, _ev, window, cx| {
-                                        this.close_modal_and_restore_focus(window, cx);
-                                    }))
-                                    .child(icon(ICON_X, 15.0, palette.fg_muted)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .flex()
-                            .child(
-                                // Left SettingsSidebarNav (210px)
-                                div()
-                                    .w(px(210.0))
-                                    .flex_shrink_0()
-                                    .border_r_1()
-                                    .border_color(rgb(palette.border_subtle))
-                                    .bg(rgb(palette.bg_card))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div().px_2p5().pt_2p5().pb_1().child(
-                                            div()
-                                                .h(px(30.0))
-                                                .px_2p5()
-                                                .rounded(px(7.0))
-                                                .border_1()
-                                                .border_color(rgb(palette.border_input))
-                                                .bg(rgb(palette.bg_popover))
-                                                .flex()
-                                                .items_center()
-                                                .gap_1p5()
-                                                .child(icon(ICON_SEARCH, 12.0, palette.fg_muted))
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(px(11.5))
-                                                        .text_color(rgb(palette.fg_muted))
-                                                        .child(
-                                                            if self
-                                                                .state
-                                                                .settings_search_query
-                                                                .is_empty()
-                                                            {
-                                                                p06.search_settings.to_owned()
-                                                            } else {
-                                                                self.state
-                                                                    .settings_search_query
-                                                                    .clone()
-                                                            },
-                                                        ),
-                                                ),
-                                        ),
-                                    )
-                                    .child(nav_list),
-                            )
-                            .child(
-                                // Right content body
+                                // Scrollable `SettingsPageContainer` (`max-w-3xl mx-auto px-6 py-6`)
                                 div()
                                     .id("settings-content-scroll")
                                     .flex_1()
                                     .min_w_0()
                                     .min_h_0()
                                     .overflow_y_scroll()
-                                    .px_6()
-                                    .py_5()
-                                    .child(content),
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .max_w(px(768.0))
+                                            .mx_auto()
+                                            .px_6()
+                                            .py_6()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_6()
+                                            .child(content),
+                                    ),
                             ),
                     ),
             )
@@ -379,7 +742,7 @@ impl ChatApp {
             )
         };
 
-        // Language selector row (all 7 locales)
+        // Language selector pills (all 7 locales)
         let mut lang_pills = div().flex().flex_wrap().gap_1p5().justify_end();
         for loc in Locale::ALL {
             let active = *loc == locale;
@@ -401,11 +764,11 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .font_weight(if active {
-                        FontWeight::SEMIBOLD
+                        FontWeight::MEDIUM
                     } else {
                         FontWeight::NORMAL
                     })
@@ -422,7 +785,7 @@ impl ChatApp {
             );
         }
 
-        // Timestamp format selector
+        // Timestamp format segmented pills
         let mut ts_pills = div().flex().items_center().gap_1p5();
         for (val, label) in [("locale", "Auto"), ("12-hour", "12h"), ("24-hour", "24h")] {
             let active = ts_fmt == val;
@@ -444,9 +807,9 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if active {
                         palette.primary_fg
                     } else {
@@ -477,9 +840,9 @@ impl ChatApp {
             .bg(rgb(if sync_enabled {
                 palette.success_bg
             } else {
-                palette.bg_button_muted
+                palette.bg_canvas
             }))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(rgb(if sync_enabled {
                 palette.success_fg
@@ -524,9 +887,9 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if active {
                         palette.primary_fg
                     } else {
@@ -558,9 +921,9 @@ impl ChatApp {
             .bg(rgb(if in_app_notif {
                 palette.success_bg
             } else {
-                palette.bg_button_muted
+                palette.bg_canvas
             }))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(rgb(if in_app_notif {
                 palette.success_fg
             } else {
@@ -582,44 +945,56 @@ impl ChatApp {
         div()
             .flex()
             .flex_col()
-            .gap_3()
-            .child(setting_card(
-                p06.language,
-                Some(format!(
-                    "Active: {} ({})",
-                    locale.native_name(),
-                    locale.code()
-                )),
-                Some(synced_badge()),
-                lang_pills.into_any_element(),
+            .gap_5()
+            .child(settings_group(
+                Some("Region & display"),
+                vec![
+                    settings_row(
+                        p06.language,
+                        Some(format!(
+                            "Active: {} ({})",
+                            locale.native_name(),
+                            locale.code()
+                        )),
+                        Some(synced_badge()),
+                        lang_pills.into_any_element(),
+                        palette,
+                    ),
+                    settings_row(
+                        p06.timestamp_format,
+                        None,
+                        Some(synced_badge()),
+                        ts_pills.into_any_element(),
+                        palette,
+                    ),
+                ],
                 palette,
             ))
-            .child(setting_card(
-                p06.timestamp_format,
-                None,
-                Some(synced_badge()),
-                ts_pills.into_any_element(),
-                palette,
-            ))
-            .child(setting_card(
-                p06.sync_preferences,
-                Some(p06.sync_preferences_hint.to_owned()),
-                Some(local_badge()),
-                sync_btn,
-                palette,
-            ))
-            .child(setting_card(
-                p06.notifications,
-                Some("Alert on background thread completion".to_owned()),
-                Some(local_badge()),
-                notif_pills.into_any_element(),
-                palette,
-            ))
-            .child(setting_card(
-                p06.in_app_toasts,
-                None,
-                Some(local_badge()),
-                in_app_btn,
+            .child(settings_group(
+                Some("Sync & notifications"),
+                vec![
+                    settings_row(
+                        p06.sync_preferences,
+                        Some(p06.sync_preferences_hint.to_owned()),
+                        Some(local_badge()),
+                        sync_btn,
+                        palette,
+                    ),
+                    settings_row(
+                        p06.notifications,
+                        Some("Alert on background thread completion".to_owned()),
+                        Some(local_badge()),
+                        notif_pills.into_any_element(),
+                        palette,
+                    ),
+                    settings_row(
+                        p06.in_app_toasts,
+                        None,
+                        Some(local_badge()),
+                        in_app_btn,
+                        palette,
+                    ),
+                ],
                 palette,
             ))
             .into_any_element()
@@ -673,9 +1048,9 @@ impl ChatApp {
                     .bg(rgb(if theme.is_dark() {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if theme.is_dark() {
                         palette.primary_fg
                     } else {
@@ -716,9 +1091,9 @@ impl ChatApp {
                     .bg(rgb(if !theme.is_dark() {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if !theme.is_dark() {
                         palette.primary_fg
                     } else {
@@ -769,9 +1144,9 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if active {
                         palette.primary_fg
                     } else {
@@ -806,9 +1181,9 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if active {
                         palette.primary_fg
                     } else {
@@ -838,9 +1213,9 @@ impl ChatApp {
             .bg(rgb(if word_wrap {
                 palette.success_bg
             } else {
-                palette.bg_button_muted
+                palette.bg_canvas
             }))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(rgb(if word_wrap {
                 palette.success_fg
             } else {
@@ -853,39 +1228,34 @@ impl ChatApp {
             .child(if word_wrap { p06.enabled } else { p06.disabled })
             .into_any_element();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(setting_card(
-                p06.theme,
-                Some("Stays local to this device".to_owned()),
-                Some(local_badge),
-                theme_ctrl,
-                palette,
-            ))
-            .child(setting_card(
-                p06.chat_width,
-                Some("Shared across desktop and web sessions".to_owned()),
-                Some(synced_badge()),
-                width_ctrl.into_any_element(),
-                palette,
-            ))
-            .child(setting_card(
-                p06.contrast,
-                None,
-                Some(synced_badge()),
-                contrast_ctrl.into_any_element(),
-                palette,
-            ))
-            .child(setting_card(
-                p06.word_wrap,
-                None,
-                Some(synced_badge()),
-                wrap_btn,
-                palette,
-            ))
-            .into_any_element()
+        settings_group(
+            Some("Theme & layout"),
+            vec![
+                settings_row(
+                    p06.theme,
+                    Some("Stays local to this device".to_owned()),
+                    Some(local_badge),
+                    theme_ctrl,
+                    palette,
+                ),
+                settings_row(
+                    p06.chat_width,
+                    Some("Shared across desktop and web sessions".to_owned()),
+                    Some(synced_badge()),
+                    width_ctrl.into_any_element(),
+                    palette,
+                ),
+                settings_row(
+                    p06.contrast,
+                    None,
+                    Some(synced_badge()),
+                    contrast_ctrl.into_any_element(),
+                    palette,
+                ),
+                settings_row(p06.word_wrap, None, Some(synced_badge()), wrap_btn, palette),
+            ],
+            palette,
+        )
     }
 
     fn render_settings_chat(&self, palette: ThemePalette, cx: &mut Context<Self>) -> AnyElement {
@@ -923,9 +1293,9 @@ impl ChatApp {
                     .bg(rgb(if active {
                         palette.primary
                     } else {
-                        palette.bg_button_muted
+                        palette.bg_canvas
                     }))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(rgb(if active {
                         palette.primary_fg
                     } else {
@@ -955,9 +1325,9 @@ impl ChatApp {
             .bg(rgb(if confirm_delete {
                 palette.success_bg
             } else {
-                palette.bg_button_muted
+                palette.bg_canvas
             }))
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(rgb(if confirm_delete {
                 palette.success_fg
             } else {
@@ -974,25 +1344,26 @@ impl ChatApp {
             })
             .into_any_element();
 
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(setting_card(
-                p06.send_shortcut,
-                None,
-                Some(synced_badge()),
-                send_ctrl.into_any_element(),
-                palette,
-            ))
-            .child(setting_card(
-                p06.confirm_delete,
-                None,
-                Some(synced_badge()),
-                confirm_btn,
-                palette,
-            ))
-            .into_any_element()
+        settings_group(
+            Some("Composer & threads"),
+            vec![
+                settings_row(
+                    p06.send_shortcut,
+                    None,
+                    Some(synced_badge()),
+                    send_ctrl.into_any_element(),
+                    palette,
+                ),
+                settings_row(
+                    p06.confirm_delete,
+                    None,
+                    Some(synced_badge()),
+                    confirm_btn,
+                    palette,
+                ),
+            ],
+            palette,
+        )
     }
 
     fn render_settings_keybindings(
@@ -1002,23 +1373,24 @@ impl ChatApp {
     ) -> AnyElement {
         let p06 = self.state.locale.p06();
         let is_mac = cfg!(target_os = "macos");
-        let mut container = div().flex().flex_col().gap_2();
+        let mut root = div().flex().flex_col().gap_4();
 
         if let Some(conflict) = &self.state.rebind_conflict {
-            container = container.child(
+            root = root.child(
                 div()
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(rgb(palette.warning_border))
                     .bg(rgb(palette.warning_bg))
-                    .text_size(px(12.0))
+                    .text_size(px(12.5))
                     .text_color(rgb(palette.warning_fg))
                     .child(conflict.clone()),
             );
         }
 
+        let mut rows = Vec::new();
         for (idx, desc) in self.state.keymap.descriptors.iter().enumerate() {
             let command = desc.command.clone();
             let command_reset = desc.command.clone();
@@ -1026,119 +1398,101 @@ impl ChatApp {
             let is_custom = self.state.keymap.is_customized(&command);
             let display_key = self.state.keymap.display_shortcut(&command, is_mac);
 
-            container = container.child(
-                div()
-                    .id(format!("keybinding-row-{idx}"))
-                    .px_3p5()
-                    .py_2p5()
-                    .rounded(px(9.0))
-                    .border_1()
-                    .border_color(rgb(if is_capturing {
-                        palette.accent_ring
-                    } else {
-                        palette.border_card
-                    }))
-                    .bg(rgb(palette.bg_card))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
+            let control = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .h(px(26.0))
+                        .px_2p5()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(if is_capturing {
+                            palette.primary
+                        } else {
+                            palette.border_input
+                        }))
+                        .bg(rgb(palette.bg_chip))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(if is_capturing {
+                            palette.info_fg
+                        } else {
+                            palette.fg_primary
+                        }))
+                        .child(if is_capturing {
+                            p06.press_shortcut.to_owned()
+                        } else {
+                            display_key
+                        }),
+                )
+                .child(
+                    div()
+                        .id(format!("keybinding-rebind-{idx}"))
+                        .role(Role::Button)
+                        .aria_label(p06.rebind)
+                        .h(px(26.0))
+                        .px_2p5()
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(palette.border_input))
+                        .bg(rgb(palette.bg_canvas))
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.5))
+                        .text_color(rgb(palette.fg_primary))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                        .on_click(cx.listener(move |this, _ev, _w, cx| {
+                            this.state.rebinding_command = Some(command.clone());
+                            this.state.rebind_conflict = None;
+                            this.publish_dom_state();
+                            cx.notify();
+                        }))
+                        .child(p06.rebind),
+                )
+                .when(is_custom, |d| {
+                    d.child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.fg_primary))
-                                    .child(desc.label.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(palette.fg_muted))
-                                    .child(desc.command.clone()),
-                            ),
-                    )
-                    .child(
-                        div()
+                            .id(format!("keybinding-reset-{idx}"))
+                            .role(Role::Button)
+                            .aria_label(p06.reset)
+                            .h(px(26.0))
+                            .px_2()
+                            .rounded(px(6.0))
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .px_2p5()
-                                    .py(px(3.5))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(rgb(if is_capturing {
-                                        palette.primary
-                                    } else {
-                                        palette.border_input
-                                    }))
-                                    .bg(rgb(palette.bg_chip))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(if is_capturing {
-                                        palette.info_fg
-                                    } else {
-                                        palette.fg_primary
-                                    }))
-                                    .child(if is_capturing {
-                                        p06.press_shortcut.to_owned()
-                                    } else {
-                                        display_key
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id(format!("keybinding-rebind-{idx}"))
-                                    .role(Role::Button)
-                                    .aria_label(p06.rebind)
-                                    .px_2p5()
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(rgb(palette.border_input))
-                                    .bg(rgb(palette.bg_button_muted))
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(palette.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                        this.state.rebinding_command = Some(command.clone());
-                                        this.state.rebind_conflict = None;
-                                        this.publish_dom_state();
-                                        cx.notify();
-                                    }))
-                                    .child(p06.rebind),
-                            )
-                            .when(is_custom, |d| {
-                                d.child(
-                                    div()
-                                        .id(format!("keybinding-reset-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(p06.reset)
-                                        .px_2()
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(palette.fg_muted))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                            this.reset_keybinding_command(&command_reset, cx);
-                                        }))
-                                        .child(p06.reset),
-                                )
-                            }),
-                    ),
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.fg_muted))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                            .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                this.reset_keybinding_command(&command_reset, cx);
+                            }))
+                            .child(p06.reset),
+                    )
+                })
+                .into_any_element();
+
+            rows.push(
+                div()
+                    .id(format!("keybinding-row-{idx}"))
+                    .child(settings_row(
+                        desc.label.clone(),
+                        Some(desc.command.clone()),
+                        None,
+                        control,
+                        palette,
+                    ))
+                    .into_any_element(),
             );
         }
 
-        container.into_any_element()
+        root.child(settings_group(Some("Keyboard shortcuts"), rows, palette))
+            .into_any_element()
     }
 
     fn render_settings_providers(
@@ -1149,158 +1503,140 @@ impl ChatApp {
         let p06 = self.state.locale.p06();
         let providers = self.state.environment.providers.clone();
 
-        let mut list = div().flex().flex_col().gap_2p5().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.fg_secondary))
-                        .child(format!("{} ({})", p06.providers, providers.len())),
-                )
-                .child(
-                    div()
-                        .id("providers-refresh-btn")
+        let header = div()
+            .px_1()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.fg_muted))
+                    .child(format!("{} ({})", p06.providers, providers.len())),
+            )
+            .child(
+                div()
+                    .id("providers-refresh-btn")
+                    .role(Role::Button)
+                    .aria_label(p06.refresh_providers)
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_canvas))
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.fg_primary))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                        this.refresh_providers(cx);
+                    }))
+                    .child(p06.refresh_providers),
+            );
+
+        let rows = if providers.is_empty() {
+            vec![
+                div()
+                    .px_4()
+                    .py_5()
+                    .text_size(px(13.0))
+                    .text_color(rgb(palette.fg_muted))
+                    .child("No providers reported by this Sail host.")
+                    .into_any_element(),
+            ]
+        } else {
+            providers
+                .iter()
+                .enumerate()
+                .map(|(idx, prov)| {
+                    let iid_in = prov.instance_id.clone();
+                    let iid_out = prov.instance_id.clone();
+                    let is_connected = prov.enabled;
+                    let badge = badge_pill(
+                        if is_connected {
+                            p06.connected
+                        } else {
+                            p06.disconnected
+                        },
+                        if is_connected {
+                            palette.success_bg
+                        } else {
+                            palette.bg_chip
+                        },
+                        if is_connected {
+                            palette.success_border
+                        } else {
+                            palette.border_input
+                        },
+                        if is_connected {
+                            palette.success_fg
+                        } else {
+                            palette.fg_muted
+                        },
+                    );
+                    let action_btn = div()
+                        .id(format!("provider-auth-btn-{idx}"))
                         .role(Role::Button)
-                        .aria_label(p06.refresh_providers)
+                        .aria_label(if is_connected {
+                            p06.sign_out
+                        } else {
+                            p06.sign_in
+                        })
+                        .h(px(28.0))
                         .px_2p5()
-                        .py(px(5.0))
                         .rounded(px(7.0))
                         .border_1()
                         .border_color(rgb(palette.border_input))
-                        .bg(rgb(palette.bg_button_muted))
-                        .text_size(px(11.5))
-                        .text_color(rgb(palette.fg_primary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _ev, _w, cx| {
-                            this.refresh_providers(cx);
-                        }))
-                        .child(p06.refresh_providers),
-                ),
-        );
-
-        if providers.is_empty() {
-            list = list.child(
-                div()
-                    .p_4()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgb(palette.border_card))
-                    .bg(rgb(palette.bg_card))
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.fg_muted))
-                    .child("No providers reported by this Sail host."),
-            );
-        } else {
-            for (idx, prov) in providers.iter().enumerate() {
-                let iid_in = prov.instance_id.clone();
-                let iid_out = prov.instance_id.clone();
-                let is_connected = prov.enabled;
-                list = list.child(
-                    div()
-                        .id(format!("provider-row-{idx}"))
-                        .p_3()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(rgb(palette.border_card))
-                        .bg(rgb(palette.bg_card))
+                        .bg(rgb(palette.bg_canvas))
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(palette.fg_primary))
-                                                .child(prov.display_name.clone()),
-                                        )
-                                        .child(badge_pill(
-                                            if is_connected {
-                                                p06.connected
-                                            } else {
-                                                p06.disconnected
-                                            },
-                                            if is_connected {
-                                                palette.success_bg
-                                            } else {
-                                                palette.bg_chip
-                                            },
-                                            if is_connected {
-                                                palette.success_border
-                                            } else {
-                                                palette.border_input
-                                            },
-                                            if is_connected {
-                                                palette.success_fg
-                                            } else {
-                                                palette.fg_muted
-                                            },
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(palette.fg_muted))
-                                        .child(format!(
-                                            "{} · {} models",
-                                            prov.instance_id,
-                                            prov.models.len()
-                                        )),
-                                ),
-                        )
-                        .child(
-                            div().flex().items_center().gap_2().child(
-                                div()
-                                    .id(format!("provider-auth-btn-{idx}"))
-                                    .role(Role::Button)
-                                    .aria_label(if is_connected {
-                                        p06.sign_out
-                                    } else {
-                                        p06.sign_in
-                                    })
-                                    .px_2p5()
-                                    .py(px(5.0))
-                                    .rounded(px(7.0))
-                                    .border_1()
-                                    .border_color(rgb(palette.border_input))
-                                    .bg(rgb(palette.bg_button_muted))
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(palette.fg_primary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                        if is_connected {
-                                            this.provider_auth_logout(iid_out.clone(), cx);
-                                        } else {
-                                            this.provider_auth_start(iid_in.clone(), cx);
-                                        }
-                                    }))
-                                    .child(if is_connected {
-                                        p06.sign_out
-                                    } else {
-                                        p06.sign_in
-                                    }),
-                            ),
-                        ),
-                );
-            }
-        }
+                        .text_size(px(12.0))
+                        .text_color(rgb(palette.fg_primary))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                        .on_click(cx.listener(move |this, _ev, _w, cx| {
+                            if is_connected {
+                                this.provider_auth_logout(iid_out.clone(), cx);
+                            } else {
+                                this.provider_auth_start(iid_in.clone(), cx);
+                            }
+                        }))
+                        .child(if is_connected {
+                            p06.sign_out
+                        } else {
+                            p06.sign_in
+                        })
+                        .into_any_element();
 
-        list.into_any_element()
+                    div()
+                        .id(format!("provider-row-{idx}"))
+                        .child(settings_row(
+                            prov.display_name.clone(),
+                            Some(format!(
+                                "{} · {} models",
+                                prov.instance_id,
+                                prov.models.len()
+                            )),
+                            Some(badge),
+                            action_btn,
+                            palette,
+                        ))
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(header)
+            .child(settings_group(None, rows, palette))
+            .into_any_element()
     }
 
     fn render_settings_automations(
@@ -1311,157 +1647,133 @@ impl ChatApp {
         let p06 = self.state.locale.p06();
         let tasks = self.state.scheduled_tasks.clone();
 
-        let mut list = div().flex().flex_col().gap_2p5().child(
-            div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.fg_secondary))
-                .child(format!("{} ({})", p06.scheduled_tasks, tasks.len())),
-        );
-
-        if tasks.is_empty() {
-            list = list.child(
+        let rows = if tasks.is_empty() {
+            vec![
                 div()
-                    .p_4()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgb(palette.border_card))
-                    .bg(rgb(palette.bg_card))
-                    .text_size(px(12.0))
+                    .px_4()
+                    .py_5()
+                    .text_size(px(13.0))
                     .text_color(rgb(palette.fg_muted))
-                    .child(p06.no_automations),
-            );
+                    .child(p06.no_automations)
+                    .into_any_element(),
+            ]
         } else {
-            for (idx, task) in tasks.iter().enumerate() {
-                let tid_toggle = task.id.clone();
-                let tid_run = task.id.clone();
-                let tid_del = task.id.clone();
-                let enabled = task.enabled;
+            tasks
+                .iter()
+                .enumerate()
+                .map(|(idx, task)| {
+                    let tid_toggle = task.id.clone();
+                    let tid_run = task.id.clone();
+                    let tid_del = task.id.clone();
+                    let enabled = task.enabled;
 
-                list = list.child(
-                    div()
-                        .id(format!("scheduled-task-row-{idx}"))
-                        .p_3()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(rgb(palette.border_card))
-                        .bg(rgb(palette.bg_card))
+                    let controls = div()
                         .flex()
                         .items_center()
-                        .justify_between()
-                        .gap_3()
+                        .gap_1p5()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
+                                .id(format!("task-toggle-{idx}"))
+                                .role(Role::Button)
+                                .aria_label(if enabled { p06.enabled } else { p06.disabled })
+                                .h(px(26.0))
+                                .px_2p5()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(if enabled {
+                                    palette.success_border
+                                } else {
+                                    palette.border_input
+                                }))
+                                .bg(rgb(if enabled {
+                                    palette.success_bg
+                                } else {
+                                    palette.bg_canvas
+                                }))
                                 .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(palette.fg_primary))
-                                        .child(task.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(palette.fg_muted))
-                                        .child(format!(
-                                            "{} · {}",
-                                            task.schedule_label,
-                                            task.prompt.chars().take(60).collect::<String>()
-                                        )),
-                                ),
+                                .items_center()
+                                .text_size(px(11.5))
+                                .text_color(rgb(if enabled {
+                                    palette.success_fg
+                                } else {
+                                    palette.fg_muted
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                    this.set_scheduled_task_enabled(
+                                        tid_toggle.clone(),
+                                        !enabled,
+                                        cx,
+                                    );
+                                }))
+                                .child(if enabled { p06.enabled } else { p06.disabled }),
                         )
                         .child(
                             div()
+                                .id(format!("task-run-{idx}"))
+                                .role(Role::Button)
+                                .aria_label(p06.run_now)
+                                .h(px(26.0))
+                                .px_2p5()
+                                .rounded(px(6.0))
+                                .bg(rgb(palette.primary))
                                 .flex()
                                 .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .id(format!("task-toggle-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(if enabled {
-                                            p06.enabled
-                                        } else {
-                                            p06.disabled
-                                        })
-                                        .px_2p5()
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(rgb(if enabled {
-                                            palette.success_border
-                                        } else {
-                                            palette.border_input
-                                        }))
-                                        .bg(rgb(if enabled {
-                                            palette.success_bg
-                                        } else {
-                                            palette.bg_button_muted
-                                        }))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(if enabled {
-                                            palette.success_fg
-                                        } else {
-                                            palette.fg_muted
-                                        }))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                            this.set_scheduled_task_enabled(
-                                                tid_toggle.clone(),
-                                                !enabled,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(if enabled { p06.enabled } else { p06.disabled }),
-                                )
-                                .child(
-                                    div()
-                                        .id(format!("task-run-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(p06.run_now)
-                                        .px_2p5()
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(rgb(palette.primary))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(palette.primary_fg))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                            this.run_scheduled_task_now(tid_run.clone(), cx);
-                                        }))
-                                        .child(p06.run_now),
-                                )
-                                .child(
-                                    div()
-                                        .id(format!("task-delete-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(self.state.locale.strings().remove)
-                                        .px_2()
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .border_1()
-                                        .border_color(rgb(palette.error_border))
-                                        .bg(rgb(palette.error_bg))
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(palette.error_fg))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                            this.delete_scheduled_task(tid_del.clone(), cx);
-                                        }))
-                                        .child(self.state.locale.strings().remove),
-                                ),
-                        ),
-                );
-            }
-        }
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.primary_fg))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                    this.run_scheduled_task_now(tid_run.clone(), cx);
+                                }))
+                                .child(p06.run_now),
+                        )
+                        .child(
+                            div()
+                                .id(format!("task-delete-{idx}"))
+                                .role(Role::Button)
+                                .aria_label(self.state.locale.strings().remove)
+                                .h(px(26.0))
+                                .px_2()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgb(palette.error_border))
+                                .bg(rgb(palette.error_bg))
+                                .flex()
+                                .items_center()
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.error_fg))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                    this.delete_scheduled_task(tid_del.clone(), cx);
+                                }))
+                                .child(self.state.locale.strings().remove),
+                        )
+                        .into_any_element();
 
-        list.into_any_element()
+                    div()
+                        .id(format!("scheduled-task-row-{idx}"))
+                        .child(settings_row(
+                            task.title.clone(),
+                            Some(format!(
+                                "{} · {}",
+                                task.schedule_label,
+                                task.prompt.chars().take(60).collect::<String>()
+                            )),
+                            None,
+                            controls,
+                            palette,
+                        ))
+                        .into_any_element()
+                })
+                .collect()
+        };
+
+        settings_group(
+            Some(&format!("{} ({})", p06.scheduled_tasks, tasks.len())),
+            rows,
+            palette,
+        )
     }
 
     fn render_settings_environments(
@@ -1475,13 +1787,14 @@ impl ChatApp {
         let entries = self.state.catalog.entries.clone();
         let cloud = self.state.catalog.cloud_account.clone();
 
-        let mut root = div().flex().flex_col().gap_4();
+        let mut root = div().flex().flex_col().gap_5();
 
         if let Some(err) = &self.state.route_verification_error {
             root = root.child(
                 div()
-                    .p_3()
-                    .rounded(px(9.0))
+                    .px_3p5()
+                    .py_2p5()
+                    .rounded(px(8.0))
                     .border_1()
                     .border_color(rgb(palette.error_border))
                     .bg(rgb(palette.error_bg))
@@ -1491,94 +1804,56 @@ impl ChatApp {
                     .child(icon(ICON_ALERT_CIRCLE, 15.0, palette.error_fg))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(px(12.5))
                             .text_color(rgb(palette.error_fg))
                             .child(err.clone()),
                     ),
             );
         }
 
-        // Direct & Paired Hosts section
-        let mut hosts_box = div().flex().flex_col().gap_2().child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .child(icon(ICON_LAPTOP, 14.0, palette.fg_secondary))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.fg_secondary))
-                                .child(format!("{} ({})", p06.direct_hosts, entries.len())),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(rgb(palette.fg_muted))
-                        .child("Local · LAN · Tailscale · SSH · Relay"),
-                ),
-        );
+        let host_rows: Vec<AnyElement> = entries
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| {
+                let is_active = active_env_id.as_deref() == Some(entry.environment_id.as_str());
+                let env_id_switch = entry.environment_id.clone();
+                let env_id_revoke = entry.environment_id.clone();
+                let env_id_repair = entry.environment_id.clone();
 
-        for (idx, entry) in entries.iter().enumerate() {
-            let is_active = active_env_id.as_deref() == Some(entry.environment_id.as_str());
-            let env_id_switch = entry.environment_id.clone();
-            let env_id_revoke = entry.environment_id.clone();
-            let env_id_repair = entry.environment_id.clone();
+                let mut route_badges = div().flex().flex_wrap().items_center().gap_1();
+                for route in &entry.routes {
+                    let kind = route.kind();
+                    route_badges = route_badges.child(badge_pill(
+                        route_kind_label(kind, locale),
+                        if kind.is_direct() {
+                            palette.bg_chip
+                        } else {
+                            palette.info_bg
+                        },
+                        if kind.is_direct() {
+                            palette.border_input
+                        } else {
+                            palette.info_border
+                        },
+                        if kind.is_direct() {
+                            palette.fg_secondary
+                        } else {
+                            palette.info_fg
+                        },
+                    ));
+                }
 
-            let mut route_badges = div().flex().flex_wrap().items_center().gap_1();
-            for route in &entry.routes {
-                let kind = route.kind();
-                route_badges = route_badges.child(badge_pill(
-                    route_kind_label(kind, locale),
-                    if kind.is_direct() {
-                        palette.bg_chip
-                    } else {
-                        palette.info_bg
-                    },
-                    if kind.is_direct() {
-                        palette.border_input
-                    } else {
-                        palette.info_border
-                    },
-                    if kind.is_direct() {
-                        palette.fg_secondary
-                    } else {
-                        palette.info_fg
-                    },
-                ));
-            }
+                let primary_url = entry
+                    .primary_route()
+                    .and_then(|r| r.http_base_url())
+                    .unwrap_or("ssh/relay")
+                    .to_owned();
 
-            let primary_url = entry
-                .primary_route()
-                .and_then(|r| r.http_base_url())
-                .unwrap_or("ssh/relay")
-                .to_owned();
-
-            hosts_box = hosts_box.child(
                 div()
                     .id(format!("env-row-{idx}"))
-                    .p_3()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgb(if entry.revoked {
-                        palette.error_border
-                    } else if is_active {
-                        palette.accent_ring
-                    } else {
-                        palette.border_card
-                    }))
-                    .bg(rgb(if is_active {
-                        palette.bg_row_selected
-                    } else {
-                        palette.bg_card
-                    }))
+                    .px_4()
+                    .py_3()
+                    .when(is_active, |d| d.bg(rgb(palette.bg_row_selected)))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1598,8 +1873,8 @@ impl ChatApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(13.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(rgb(palette.fg_primary))
                                             .child(entry.label.clone()),
                                     )
@@ -1611,7 +1886,7 @@ impl ChatApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.0))
                                     .text_color(rgb(if entry.revoked {
                                         palette.error_fg
                                     } else {
@@ -1638,11 +1913,13 @@ impl ChatApp {
                                         .id(format!("env-repair-{idx}"))
                                         .role(Role::Button)
                                         .aria_label(p06.re_pair)
+                                        .h(px(28.0))
                                         .px_2p5()
-                                        .py(px(5.0))
                                         .rounded(px(7.0))
                                         .bg(rgb(palette.primary))
-                                        .text_size(px(11.5))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(palette.primary_fg))
                                         .cursor_pointer()
@@ -1658,15 +1935,18 @@ impl ChatApp {
                                         .id(format!("env-switch-{idx}"))
                                         .role(Role::Button)
                                         .aria_label("Switch")
+                                        .h(px(28.0))
                                         .px_2p5()
-                                        .py(px(5.0))
                                         .rounded(px(7.0))
                                         .border_1()
                                         .border_color(rgb(palette.border_input))
-                                        .bg(rgb(palette.bg_button_muted))
-                                        .text_size(px(11.5))
+                                        .bg(rgb(palette.bg_canvas))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
                                         .text_color(rgb(palette.fg_primary))
                                         .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
                                             this.switch_to_environment(&env_id_switch, cx);
                                         }))
@@ -1679,13 +1959,15 @@ impl ChatApp {
                                         .id(format!("env-revoke-{idx}"))
                                         .role(Role::Button)
                                         .aria_label(p06.revoke_session)
+                                        .h(px(28.0))
                                         .px_2p5()
-                                        .py(px(5.0))
                                         .rounded(px(7.0))
                                         .border_1()
                                         .border_color(rgb(palette.error_border))
                                         .bg(rgb(palette.error_bg))
-                                        .text_size(px(11.5))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
                                         .text_color(rgb(palette.error_fg))
                                         .cursor_pointer()
                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
@@ -1694,91 +1976,77 @@ impl ChatApp {
                                         .child(p06.revoke_session),
                                 )
                             }),
-                    ),
-            );
-        }
+                    )
+                    .into_any_element()
+            })
+            .collect();
 
-        // T3 Connect Cloud Relay card
-        let cloud_card = div()
-            .p_3p5()
-            .rounded(px(10.0))
-            .border_1()
-            .border_color(rgb(palette.border_card))
-            .bg(rgb(palette.bg_card))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
+        let cloud_row = settings_row(
+            format!("{} · {}", p06.t3_connect, p06.cloud_relay),
+            Some(if let Some(acct) = &cloud.account_id {
+                format!(
+                    "Signed in: {} ({acct}) · {}",
+                    cloud
+                        .email
+                        .as_deref()
+                        .or(cloud.display_name.as_deref())
+                        .unwrap_or("T3 Connect"),
+                    p06.direct_intact_hint
+                )
+            } else {
+                format!(
+                    "Not signed in to T3 Connect cloud relay. {}",
+                    p06.direct_intact_hint
+                )
+            }),
+            None,
+            if cloud.is_signed_in() {
                 div()
+                    .id("cloud-sign-out-btn")
+                    .role(Role::Button)
+                    .aria_label(p06.sign_out_cloud)
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_canvas))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(icon(ICON_SHIELD, 14.0, palette.info_fg))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.fg_primary))
-                                    .child(format!("{} · {}", p06.t3_connect, p06.cloud_relay)),
-                            ),
-                    )
-                    .child(if cloud.is_signed_in() {
-                        div()
-                            .id("cloud-sign-out-btn")
-                            .role(Role::Button)
-                            .aria_label(p06.sign_out_cloud)
-                            .px_2p5()
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(rgb(palette.border_input))
-                            .bg(rgb(palette.bg_button_muted))
-                            .text_size(px(11.5))
-                            .text_color(rgb(palette.fg_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _ev, _w, cx| {
-                                this.sign_out_cloud_account(cx);
-                            }))
-                            .child(p06.sign_out_cloud)
-                            .into_any_element()
-                    } else {
-                        badge_pill(
-                            p06.disconnected,
-                            palette.bg_chip,
-                            palette.border_input,
-                            palette.fg_muted,
-                        )
-                    }),
-            )
-            .child(
-                div()
                     .text_size(px(12.0))
-                    .text_color(rgb(palette.fg_secondary))
-                    .child(if let Some(acct) = &cloud.account_id {
-                        format!(
-                            "Signed in: {} ({acct})",
-                            cloud
-                                .email
-                                .as_deref()
-                                .or(cloud.display_name.as_deref())
-                                .unwrap_or("T3 Connect")
-                        )
-                    } else {
-                        "Not signed in to T3 Connect cloud relay.".to_owned()
-                    }),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(palette.fg_muted))
-                    .child(p06.direct_intact_hint),
-            );
+                    .text_color(rgb(palette.fg_primary))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                        this.sign_out_cloud_account(cx);
+                    }))
+                    .child(p06.sign_out_cloud)
+                    .into_any_element()
+            } else {
+                badge_pill(
+                    p06.disconnected,
+                    palette.bg_chip,
+                    palette.border_input,
+                    palette.fg_muted,
+                )
+            },
+            palette,
+        );
 
-        root.child(hosts_box).child(cloud_card).into_any_element()
+        root.child(settings_group(
+            Some(&format!(
+                "{} ({}) · Local · LAN · Tailscale · SSH · Relay",
+                p06.direct_hosts,
+                entries.len()
+            )),
+            host_rows,
+            palette,
+        ))
+        .child(settings_group(
+            Some(p06.t3_connect),
+            vec![cloud_row],
+            palette,
+        ))
+        .into_any_element()
     }
 }

@@ -1,10 +1,14 @@
-//! Boats panel modal and forwarded Boat sleeping-machine Wake banner.
+//! Boats workspace route (`BoatsFrame` + `ReadyBoatsView`) rendered inside the main right
+//! workspace pane (`SidebarInset`) beside the persistent app sidebar, plus the forwarded
+//! Boat sleeping-machine Wake banner.
 
-use gpui::{
-    AnyElement, BoxShadow, Context, FontWeight, Role, div, point, prelude::*, px, rgb, rgba,
+use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
+
+use crate::icons::{
+    ICON_PANEL_LEFT_CLOSE, ICON_PLUS, ICON_SAILBOAT, ICON_SERVER, ICON_SETTINGS_2, icon,
+    sail_brand_mark,
 };
-
-use crate::icons::{ICON_SAILBOAT, ICON_X, icon};
+use crate::state::SettingsSection;
 use crate::theme::ThemePalette;
 use crate::ui::ChatApp;
 
@@ -24,7 +28,6 @@ impl ChatApp {
         let p06 = self.state.locale.p06();
 
         if !is_sleeping && !is_waking {
-            // Machine is running/ready: render subtle connected Boat pill banner so parity checks can observe ready state.
             return Some(
                 div()
                     .id("boat-ready-banner")
@@ -117,33 +120,113 @@ impl ChatApp {
         )
     }
 
-    pub(crate) fn render_boats_modal(
+    /// Exact Electron Sail `BoatsFrame` + `ReadyBoatsView` rendered inside the main right pane
+    /// (`SidebarInset`) while keeping the left app sidebar visible.
+    pub(crate) fn render_boats_workspace(
         &self,
+        window: &Window,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p06 = self.state.locale.p06();
         let machines = self.state.boats_machines.clone();
+        let awake_count = machines
+            .iter()
+            .filter(|m| {
+                matches!(
+                    m.status.to_ascii_lowercase().as_str(),
+                    "running" | "working" | "idle"
+                )
+            })
+            .count();
 
-        let mut list = div().flex().flex_col().gap_2p5();
-        if machines.is_empty() {
-            list = list.child(
-                div()
-                    .p_5()
-                    .rounded(px(10.0))
-                    .border_1()
-                    .border_color(rgb(palette.border_card))
-                    .bg(rgb(palette.bg_card))
-                    .text_size(px(12.5))
-                    .text_color(rgb(palette.fg_muted))
-                    .child(self.state.boats_error.clone().unwrap_or_else(|| {
-                        format!("{} (phase: {})", p06.no_boats, self.state.boats_phase)
-                    })),
-            );
+        let body_content: AnyElement = if machines.is_empty() {
+            // Exact Electron `Empty` inside `SettingsGroup`
+            div()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(rgb(palette.border_card))
+                .bg(rgb(if palette.is_dark { 0x090909 } else { palette.bg_card }))
+                .px_6()
+                .py_10()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap_3()
+                .child(
+                    div()
+                        .size(px(40.0))
+                        .rounded(px(10.0))
+                        .border_1()
+                        .border_color(rgb(palette.border_subtle))
+                        .bg(rgb(palette.bg_elevated))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(ICON_SERVER, 18.0, palette.fg_muted)),
+                )
+                .child(
+                    div()
+                        .text_size(px(15.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.fg_primary))
+                        .child("No machines yet"),
+                )
+                .child(
+                    div()
+                        .max_w(px(420.0))
+                        .text_center()
+                        .text_size(px(13.0))
+                        .text_color(rgb(palette.fg_muted))
+                        .child(self.state.boats_error.clone().unwrap_or_else(|| {
+                            "A machine is a cloud computer your Sail agents work on. It sleeps when nobody's working, and sleeping is free.".to_owned()
+                        })),
+                )
+                .child(
+                    div()
+                        .id("boats-empty-new-machine")
+                        .role(Role::Button)
+                        .aria_label("New machine")
+                        .mt_2()
+                        .h(px(32.0))
+                        .px_3()
+                        .rounded(px(8.0))
+                        .bg(rgb(palette.primary))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.primary_fg))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _ev, _w, cx| {
+                            this.state.status_toast =
+                                Some("Connect a Boat host to create cloud machines.".to_owned());
+                            this.publish_dom_state();
+                            cx.notify();
+                        }))
+                        .child(icon(ICON_PLUS, 14.0, palette.primary_fg))
+                        .child("New machine"),
+                )
+                .into_any_element()
         } else {
+            let mut rows = div()
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(rgb(palette.border_card))
+                .bg(rgb(if palette.is_dark {
+                    0x090909
+                } else {
+                    palette.bg_card
+                }))
+                .flex()
+                .flex_col()
+                .overflow_hidden();
+
             for (idx, machine) in machines.iter().enumerate() {
                 let status_lower = machine.status.to_ascii_lowercase();
-                let is_running = status_lower == "running";
+                let is_running = matches!(status_lower.as_str(), "running" | "working" | "idle");
                 let is_waking = status_lower == "waking"
                     || self.state.boats_waking_machine_id.as_deref() == Some(machine.id.as_str());
                 let dot_color = if is_running {
@@ -158,230 +241,351 @@ impl ChatApp {
                 let latest_thread = machine.latest_thread_id.clone();
                 let mid_open = machine.id.clone();
 
-                list = list.child(
-                    div()
-                        .id(format!("boat-machine-row-{idx}"))
-                        .p_3()
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(rgb(palette.border_card))
-                        .bg(rgb(palette.bg_card))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_center()
-                                .gap_2p5()
-                                .child(
-                                    div()
-                                        .size(px(8.0))
-                                        .rounded_full()
-                                        .flex_shrink_0()
-                                        .bg(rgb(dot_color)),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(13.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(palette.fg_primary))
-                                                .child(machine.name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(palette.fg_muted))
-                                                .child(format!(
-                                                    "{} · {}{}",
-                                                    machine.status,
-                                                    machine.provider.as_deref().unwrap_or("boat"),
-                                                    machine
-                                                        .region
-                                                        .as_deref()
-                                                        .map(|r| format!(" ({r})"))
-                                                        .unwrap_or_default()
-                                                )),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(!is_running, |d| {
-                                    d.child(
-                                        div()
-                                            .id(format!("boat-wake-btn-{idx}"))
-                                            .role(Role::Button)
-                                            .aria_label(p06.wake_machine)
-                                            .px_2p5()
-                                            .py(px(5.0))
-                                            .rounded(px(7.0))
-                                            .bg(rgb(palette.primary))
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.primary_fg))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                                this.wake_boat_machine(mid_wake.clone(), cx);
-                                            }))
-                                            .child(if is_waking {
-                                                p06.boat_waking
-                                            } else {
-                                                p06.wake_machine
-                                            }),
-                                    )
-                                })
-                                .when(is_running, |d| {
-                                    d.child(
-                                        div()
-                                            .id(format!("boat-sleep-btn-{idx}"))
-                                            .role(Role::Button)
-                                            .aria_label(p06.sleep_machine)
-                                            .px_2p5()
-                                            .py(px(5.0))
-                                            .rounded(px(7.0))
-                                            .border_1()
-                                            .border_color(rgb(palette.border_input))
-                                            .bg(rgb(palette.bg_button_muted))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(palette.fg_secondary))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                                this.sleep_boat_machine(mid_sleep.clone(), cx);
-                                            }))
-                                            .child(p06.sleep_machine),
-                                    )
-                                })
-                                .when_some(latest_thread, |d, tid| {
-                                    d.child(
-                                        div()
-                                            .id(format!("boat-open-btn-{idx}"))
-                                            .role(Role::Button)
-                                            .aria_label(p06.open_machine)
-                                            .px_2p5()
-                                            .py(px(5.0))
-                                            .rounded(px(7.0))
-                                            .border_1()
-                                            .border_color(rgb(palette.border_input))
-                                            .bg(rgb(palette.bg_button_muted))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(palette.fg_primary))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _ev, window, cx| {
-                                                this.open_boat_thread(
-                                                    mid_open.clone(),
-                                                    tid.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(p06.open_machine),
-                                    )
-                                }),
-                        ),
-                );
-            }
-        }
-
-        div()
-            .id("boats-modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(rgba(0x0000008c))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_6()
-            .on_click(cx.listener(|this, _ev, window, cx| {
-                this.close_modal_and_restore_focus(window, cx);
-            }))
-            .child(
-                div()
-                    .id("boats-modal")
-                    .w(px(680.0))
-                    .h(px(480.0))
-                    .max_w_full()
-                    .max_h_full()
-                    .rounded(px(16.0))
-                    .border_1()
-                    .border_color(rgb(palette.border_card))
-                    .bg(rgb(palette.bg_popover))
-                    .shadow(vec![BoxShadow {
-                        color: rgba(0x00000066).into(),
-                        offset: point(px(0.0), px(16.0)),
-                        blur_radius: px(40.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
+                let mut row = div()
+                    .id(format!("boat-machine-row-{idx}"))
+                    .px_4()
+                    .py_3p5()
                     .flex()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_click(|_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .child(
+                    .items_center()
+                    .justify_between()
+                    .gap_3();
+                if idx > 0 {
+                    row = row.border_t_1().border_color(rgb(palette.border_subtle));
+                }
+
+                rows = rows.child(
+                    row.child(
                         div()
-                            .h(px(48.0))
-                            .px_5()
-                            .border_b_1()
-                            .border_color(rgb(palette.border_subtle))
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .justify_between()
+                            .gap_3()
                             .child(
                                 div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(icon(ICON_SAILBOAT, 16.0, palette.fg_secondary))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(palette.fg_primary))
-                                            .child(p06.boats),
-                                    ),
+                                    .size(px(8.0))
+                                    .rounded_full()
+                                    .flex_shrink_0()
+                                    .bg(rgb(dot_color)),
                             )
                             .child(
                                 div()
-                                    .id("boats-modal-close")
-                                    .role(Role::Button)
-                                    .aria_label(p06.close)
-                                    .size(px(28.0))
-                                    .rounded(px(7.0))
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                                    .on_click(cx.listener(|this, _ev, window, cx| {
-                                        this.close_modal_and_restore_focus(window, cx);
-                                    }))
-                                    .child(icon(ICON_X, 15.0, palette.fg_muted)),
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(13.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(machine.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(palette.fg_muted))
+                                            .child(format!(
+                                                "{} · {}{}",
+                                                machine.status,
+                                                machine.provider.as_deref().unwrap_or("boat"),
+                                                machine
+                                                    .region
+                                                    .as_deref()
+                                                    .map(|r| format!(" ({r})"))
+                                                    .unwrap_or_default()
+                                            )),
+                                    ),
                             ),
                     )
                     .child(
                         div()
-                            .id("boats-modal-body")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_5()
-                            .child(list),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(!is_running, |d| {
+                                d.child(
+                                    div()
+                                        .id(format!("boat-wake-btn-{idx}"))
+                                        .role(Role::Button)
+                                        .aria_label(p06.wake_machine)
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded(px(7.0))
+                                        .bg(rgb(palette.primary))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.primary_fg))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                            this.wake_boat_machine(mid_wake.clone(), cx);
+                                        }))
+                                        .child(if is_waking {
+                                            p06.boat_waking
+                                        } else {
+                                            p06.wake_machine
+                                        }),
+                                )
+                            })
+                            .when(is_running, |d| {
+                                d.child(
+                                    div()
+                                        .id(format!("boat-sleep-btn-{idx}"))
+                                        .role(Role::Button)
+                                        .aria_label(p06.sleep_machine)
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded(px(7.0))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_input))
+                                        .bg(rgb(palette.bg_canvas))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.fg_secondary))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                            this.sleep_boat_machine(mid_sleep.clone(), cx);
+                                        }))
+                                        .child(p06.sleep_machine),
+                                )
+                            })
+                            .when_some(latest_thread, |d, tid| {
+                                d.child(
+                                    div()
+                                        .id(format!("boat-open-btn-{idx}"))
+                                        .role(Role::Button)
+                                        .aria_label(p06.open_machine)
+                                        .h(px(30.0))
+                                        .px_3()
+                                        .rounded(px(7.0))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_input))
+                                        .bg(rgb(palette.bg_canvas))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.fg_primary))
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                        .on_click(cx.listener(move |this, _ev, window, cx| {
+                                            this.open_boat_thread(
+                                                mid_open.clone(),
+                                                tid.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        }))
+                                        .child(p06.open_machine),
+                                )
+                            }),
+                    ),
+                );
+            }
+
+            div()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(
+                    div()
+                        .px_4()
+                        .flex()
+                        .items_baseline()
+                        .justify_between()
+                        .gap_4()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_size(px(16.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(palette.fg_primary))
+                                                .child("Machines"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child(machines.len().to_string()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(palette.fg_muted))
+                                        .child("Cloud machines that sleep for free when no agent is working."),
+                                ),
+                        )
+                        .when(awake_count > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(format!("{awake_count} awake")),
+                            )
+                        }),
+                )
+                .child(rows)
+                .into_any_element()
+        };
+
+        div()
+            .id("boats-workspace")
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette.bg_canvas))
+            .child(
+                // Exact Electron `WorkspacePageHeader`: h-[52px], border-b, pl-5 pr-3
+                div()
+                    .id("boats-workspace-header")
+                    .h(px(52.0))
+                    .flex_shrink_0()
+                    .pl_5()
+                    .pr_3()
+                    .border_b_1()
+                    .border_color(rgb(palette.border_subtle))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.state.sidebar_collapsed, |el| {
+                                el.child(
+                                    div()
+                                        .id("boats-sidebar-expand-btn")
+                                        .role(Role::Button)
+                                        .aria_label("Expand sidebar")
+                                        .w(px(28.0))
+                                        .h(px(28.0))
+                                        .rounded_lg()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.sidebar_collapsed = false;
+                                            cx.notify();
+                                        }))
+                                        .child(icon(ICON_PANEL_LEFT_CLOSE, 16.0, palette.fg_muted)),
+                                )
+                            })
+                            .child(sail_brand_mark(16.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(p06.boats),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("boats-settings-btn")
+                                    .role(Role::Button)
+                                    .aria_label("Boat settings")
+                                    .h(px(30.0))
+                                    .px_2p5()
+                                    .rounded(px(7.0))
+                                    .border_1()
+                                    .border_color(rgb(palette.border_input))
+                                    .bg(rgb(palette.bg_canvas))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.fg_primary))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                    .on_click(cx.listener(|this, _ev, _w, cx| {
+                                        this.open_settings_section(
+                                            SettingsSection::Environments,
+                                            cx,
+                                        );
+                                    }))
+                                    .child(icon(ICON_SETTINGS_2, 14.0, palette.fg_secondary))
+                                    .child("Boat settings"),
+                            )
+                            .when(!machines.is_empty(), |bar| {
+                                bar.child(
+                                    div()
+                                        .id("boats-new-machine-btn")
+                                        .role(Role::Button)
+                                        .aria_label("New machine")
+                                        .h(px(30.0))
+                                        .px_2p5()
+                                        .rounded(px(7.0))
+                                        .bg(rgb(palette.primary))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.primary_fg))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _ev, _w, cx| {
+                                            this.state.status_toast = Some(
+                                                "Ready to launch a new Boat machine.".to_owned(),
+                                            );
+                                            this.publish_dom_state();
+                                            cx.notify();
+                                        }))
+                                        .child(icon(ICON_PLUS, 14.0, palette.primary_fg))
+                                        .child("New machine"),
+                                )
+                            })
+                            .when_some(
+                                self.render_window_controls(window, palette),
+                                |bar, controls| bar.child(controls),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("boats-workspace-body")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(768.0))
+                            .mx_auto()
+                            .px_6()
+                            .py_6()
+                            .flex()
+                            .flex_col()
+                            .gap_6()
+                            .child(body_content),
                     ),
             )
             .into_any_element()

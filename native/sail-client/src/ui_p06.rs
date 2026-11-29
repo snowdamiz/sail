@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use crate::keybindings::KeybindingShortcut;
 use crate::notifications::ToastSeverity;
-use crate::state::{ActiveModal, SettingsSection};
+use crate::state::{ActiveModal, SettingsSection, WorkspaceView};
 use crate::theme::ThemePalette;
 use crate::transport::{TransportCommand, generate_id};
 use crate::ui::ChatApp;
@@ -46,7 +46,10 @@ impl ChatApp {
         self.state.open_modal(ActiveModal::Settings(section));
         if section == SettingsSection::Automations {
             self.ensure_scheduled_tasks_subscribed();
-        } else if section == SettingsSection::Projects {
+        } else if matches!(
+            section,
+            SettingsSection::Projects | SettingsSection::Worktrees
+        ) {
             self.ensure_selected_project_vcs_refs(cx);
         }
         self.publish_dom_state();
@@ -54,17 +57,30 @@ impl ChatApp {
     }
 
     pub(crate) fn open_projects_modal(&mut self, cx: &mut Context<Self>) {
-        self.state.open_modal(ActiveModal::Projects);
-        self.ensure_selected_project_vcs_refs(cx);
+        // Matches Electron Sail: Projects live inside Settings -> Projects (`AppRouteModal`).
+        self.open_settings_section(SettingsSection::Projects, cx);
+    }
+
+    pub(crate) fn open_boats_modal(&mut self, cx: &mut Context<Self>) {
+        // Matches Electron Sail: Boats is an in-pane workspace route (`/_chat/boats`),
+        // keeping the left sidebar visible while replacing the right workspace pane.
+        self.state.close_modal();
+        self.state.workspace_view = WorkspaceView::Boats;
+        self.ensure_boats_subscribed();
         self.publish_dom_state();
         cx.notify();
     }
 
-    pub(crate) fn open_boats_modal(&mut self, cx: &mut Context<Self>) {
-        self.state.open_modal(ActiveModal::Boats);
-        self.ensure_boats_subscribed();
-        self.publish_dom_state();
-        cx.notify();
+    pub(crate) fn toggle_boats_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.state.workspace_view == WorkspaceView::Boats
+            && self.state.active_modal == ActiveModal::None
+        {
+            self.state.workspace_view = WorkspaceView::Chat;
+            self.publish_dom_state();
+            cx.notify();
+        } else {
+            self.open_boats_modal(cx);
+        }
     }
 
     pub(crate) fn ensure_boats_subscribed(&mut self) {
@@ -112,6 +128,7 @@ impl ChatApp {
         cx: &mut Context<Self>,
     ) {
         self.state.selected_project_id = Some(project_id.clone());
+        self.state.workspace_view = WorkspaceView::Chat;
         if let Some(thread) = self
             .state
             .shell
@@ -215,6 +232,7 @@ impl ChatApp {
             creation_source,
         );
         self.state.pending_fork_target_id = Some(thread_id);
+        self.state.workspace_view = WorkspaceView::Chat;
         self.state.close_modal();
         let _ = self
             .transport_tx
@@ -315,6 +333,7 @@ impl ChatApp {
         cx: &mut Context<Self>,
     ) {
         self.state.forwarded_boat_machine_id = Some(machine_id);
+        self.state.workspace_view = WorkspaceView::Chat;
         self.state.close_modal();
         self.select_thread(thread_id, window, cx);
     }
@@ -325,6 +344,7 @@ impl ChatApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.state.workspace_view = WorkspaceView::Chat;
         self.select_thread(thread_id, window, cx);
     }
 
@@ -346,6 +366,7 @@ impl ChatApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.state.workspace_view = WorkspaceView::Chat;
         self.last_item_count = 0;
         self.last_text_len = 0;
         self.active_secret_field_index = 0;
@@ -797,6 +818,7 @@ impl ChatApp {
                 {
                     self.switch_to_environment(&env_id, cx);
                 }
+                self.state.workspace_view = WorkspaceView::Chat;
                 self.state.close_modal();
                 if let Some(window) = window {
                     self.select_thread(thread_id.clone(), window, cx);
@@ -1045,8 +1067,6 @@ impl ChatApp {
             ActiveModal::Settings(section) => {
                 Some(self.render_settings_modal(section, palette, cx))
             }
-            ActiveModal::Boats => Some(self.render_boats_modal(palette, cx)),
-            ActiveModal::Projects => Some(self.render_projects_modal(palette, cx)),
         }
     }
 
