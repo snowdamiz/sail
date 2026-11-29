@@ -913,7 +913,7 @@ fn render_code_block(
     div()
         .w_full()
         .rounded_lg()
-        .bg(rgb(palette.bg_code))
+        .bg(rgb(palette.bg_markdown_code))
         .when(!palette.is_dark, |el| {
             el.border_1().border_color(rgb(palette.border_subtle))
         })

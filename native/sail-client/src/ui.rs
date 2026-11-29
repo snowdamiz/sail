@@ -52,7 +52,7 @@ use crate::wire::{
     build_thread_runtime_mode_set_command, build_user_input_dismiss_command,
     incumbent_fallback_url,
 };
-use crate::{FONT, NextFocus, PreviousFocus};
+use crate::{CHAT_FONT, NextFocus, PreviousFocus};
 
 /// Matches `--workspace-topbar-height: 52px` in `apps/web/src/index.css`
 /// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
@@ -5372,7 +5372,11 @@ impl ChatApp {
             .rounded_2xl()
             .border_1()
             .border_color(rgb(palette.border_card))
-            .bg(rgb(palette.bg_card))
+            .bg(if palette.is_dark {
+                rgba((palette.bg_card << 8) | 0xcc)
+            } else {
+                rgb(palette.bg_card)
+            })
             .when(!palette.is_dark, |el| {
                 el.shadow(vec![BoxShadow {
                     color: rgba(0x0000000d).into(),
@@ -6333,7 +6337,7 @@ impl ChatApp {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(FONT)
+            .font_family(CHAT_FONT)
             .text_size(px(14.))
             .text_color(rgb(palette.fg_primary))
             .bg(rgb(palette.bg_canvas))
@@ -6736,7 +6740,7 @@ impl Render for ChatApp {
             .track_focus(&self.root_focus)
             .size_full()
             .flex()
-            .font_family(FONT)
+            .font_family(CHAT_FONT)
             .text_size(px(14.))
             .text_color(rgb(palette.fg_primary))
             .bg(rgb(palette.bg_canvas))
