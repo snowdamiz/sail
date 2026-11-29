@@ -594,9 +594,7 @@ impl Render for Composer {
             .cursor(CursorStyle::IBeam)
             .overflow_hidden()
             .text_color(rgb(colors.text))
-            .when(self.borderless, |el| {
-                el.px_4().pt(px(14.)).pb_2().min_h(px(62.))
-            })
+            .when(self.borderless, |el| el.px_4().pt_4().pb_2().min_h(px(70.)))
             .when(!self.borderless, |el| {
                 el.rounded_lg()
                     .border_1()

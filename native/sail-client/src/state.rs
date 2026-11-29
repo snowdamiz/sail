@@ -199,11 +199,28 @@ impl ShellState {
         }
     }
 
-    pub fn active_threads(&self) -> Vec<&ThreadShell> {
+    pub fn settled_thread_count(&self) -> usize {
         self.threads
             .iter()
-            .filter(|t| t.archived_at.is_none() && t.deleted_at.is_none())
-            .collect()
+            .filter(|t| {
+                t.deleted_at.is_none() && (t.settled_at.is_some() || t.archived_at.is_some())
+            })
+            .count()
+    }
+
+    pub fn active_threads(&self) -> Vec<&ThreadShell> {
+        let mut threads: Vec<&ThreadShell> = self
+            .threads
+            .iter()
+            .filter(|t| t.archived_at.is_none() && t.deleted_at.is_none() && t.settled_at.is_none())
+            .collect();
+        threads.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        threads
     }
 
     pub fn project_by_id(&self, project_id: &str) -> Option<&ProjectShell> {
@@ -814,6 +831,8 @@ pub enum ActivePopover {
     PermissionPicker,
     LocalePicker,
     ShortcutsHelp,
+    SettingsMenu,
+    ThreadDetailsMenu,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -957,6 +976,8 @@ pub struct ChatState {
     pub mention_results: Vec<ProjectSearchEntry>,
     pub mention_selected_index: usize,
     // P05 transcript & cards
+    pub sidebar_collapsed: bool,
+    pub expanded_work_groups: HashSet<String>,
     pub expanded_items: HashSet<String>,
     pub loading_turn_items: HashSet<String>,
     pub loading_older_history: bool,
@@ -1019,6 +1040,8 @@ impl ChatState {
             mention_query_id: 0,
             mention_results: Vec::new(),
             mention_selected_index: 0,
+            sidebar_collapsed: false,
+            expanded_work_groups: HashSet::new(),
             expanded_items: HashSet::new(),
             loading_turn_items: HashSet::new(),
             loading_older_history: false,
@@ -1124,6 +1147,45 @@ impl ChatState {
             .project_by_id(project_id)
             .map(|p| p.workspace_root.clone())
             .filter(|s| !s.is_empty())
+    }
+
+    pub fn active_model_display_name(&self) -> String {
+        let Some(sel) = self.active_model_selection() else {
+            return "Model".to_owned();
+        };
+        for prov in &self.environment.providers {
+            if prov.instance_id == sel.instance_id
+                && let Some(m) = prov.models.iter().find(|m| m.slug == sel.model)
+                && !m.name.trim().is_empty()
+            {
+                return m.name.clone();
+            }
+        }
+        sel.model
+    }
+
+    pub fn provider_display_name(&self, selection: Option<&ModelSelection>) -> String {
+        if let Some(sel) = selection
+            && let Some(prov) = self
+                .environment
+                .providers
+                .iter()
+                .find(|p| p.instance_id == sel.instance_id)
+            && !prov.display_name.trim().is_empty()
+        {
+            return prov.display_name.clone();
+        }
+        self.environment
+            .providers
+            .first()
+            .map(|p| p.display_name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "Provider".to_owned())
+    }
+
+    pub fn active_provider_display_name(&self) -> String {
+        let sel = self.active_model_selection();
+        self.provider_display_name(sel.as_ref())
     }
 
     pub fn active_model_selection(&self) -> Option<ModelSelection> {

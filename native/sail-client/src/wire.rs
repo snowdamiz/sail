@@ -714,6 +714,8 @@ pub struct ThreadShell {
         deserialize_with = "deserialize_null_default"
     )]
     pub created_at: String,
+    #[serde(rename = "settledAt", default)]
+    pub settled_at: Option<String>,
     #[serde(rename = "archivedAt", default)]
     pub archived_at: Option<String>,
     #[serde(rename = "deletedAt", default)]
@@ -797,6 +799,10 @@ pub struct ConversationMessage {
     pub run_id: Option<String>,
     #[serde(rename = "createdAt", default)]
     pub created_at: Option<String>,
+    #[serde(rename = "startedAt", default)]
+    pub started_at: Option<String>,
+    #[serde(rename = "completedAt", default)]
+    pub completed_at: Option<String>,
     #[serde(rename = "updatedAt", default)]
     pub updated_at: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -819,6 +825,14 @@ pub struct OrchestrationRun {
     pub user_message_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: Option<String>,
+    #[serde(rename = "startedAt", default)]
+    pub started_at: Option<String>,
+    #[serde(rename = "completedAt", default)]
+    pub completed_at: Option<String>,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: Option<String>,
     #[serde(rename = "queuePosition", default)]
     pub queue_position: Option<u64>,
     #[serde(rename = "queueHeld", default)]
@@ -977,6 +991,10 @@ pub struct TurnItem {
     pub ordinal: u64,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: Option<String>,
+    #[serde(rename = "updatedAt", default)]
+    pub updated_at: Option<String>,
     #[serde(
         rename = "type",
         default,

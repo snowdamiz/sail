@@ -1,6 +1,6 @@
 # Sail Rust and GPUI migration plan
 
-Move Sail's desktop and web clients to Rust and GPUI, then move the workspace server and its launcher to Rust. Ship the first native desktop and browser WASM builds as opt-in clients of the existing Node server. Preserve the app install, paired environments, and active workspace data through the hybrid releases. Every shipped workflow must look and behave as it does in the qualifying incumbent Sail release.
+Move Sail's desktop and web clients to Rust and GPUI, then move the workspace server and its launcher to Rust. Ship the first native desktop and browser WASM builds as opt-in clients of the existing Node server. Preserve the app install, paired environments, and active workspace data through the hybrid releases. Every shipped workflow and every UI surface being worked on must be a **pixel-perfect 1:1 exact match to the Electron Sail app everywhere** — identical component hierarchy, layout geometry, chrome placement, icons, typography, spacing, colors, borders, and shadows, with zero invented, extra, missing, or rearranged controls.
 Start from the published [Sail v0.1.17](https://github.com/snowdamiz/sail/releases/tag/v0.1.17), built at `18fd0e5d66291fc007163512d783d7268218db16`. Recheck the release baseline at execution time.
 Run P01 through P17 in dependency order. Publish R1 through R7 at the checkpoints below. R1 through R6 are working releases that users can install and upgrade.
 
@@ -65,6 +65,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 ### Enforce visual and behavioral parity
 
+- [ ] **Pixel-perfect 1:1 Electron match everywhere (hard gate).** Whatever UI surface or stage is being worked on must match the live Electron Sail UI pixel-for-pixel across every visible region — sidebar topbar, search/actions header, thread rows and Settled shelf, icon-only sidebar bottom footer, chat header breadcrumb and right-side icon cluster, timeline rows (user bubbles, collapsed work-log rows, assistant prose/code/tables/action footers), composer card and controls, popovers, and empty/error states. Never invent, add, omit, relabel, or rearrange controls relative to Electron. Before any Operator Review Gate, inspect live incumbent DOM/computed styles and run a **per-region cropped visual & pixel-diff audit** comparing every visible region side-by-side against the incumbent; a coarse full-frame metric never excuses a mismatched region. Iterate until every region matches Electron Sail.
 - [ ] Freeze the incumbent desktop and web on the baseline SHA, widget dimensions, fonts, icons, locales, themes, zoom, device scale, browser, and OS used for comparison. Approve independent desktop and web reference captures before porting a view. Record any intervening independently shipped design change as a separate baseline revision with its source SHA and before-and-after evidence.
 - [ ] Capture real rendered screens with deterministic time, data, providers, and motion. Compare native against incumbent desktop, and WASM against incumbent web, within the matching platform configuration. Require zero differing pixels in app-owned regions. Keep baseline images, drivers, and diff configuration immutable in feature PRs. Review any exclusion up front and limit it to nondeterministic external pixels. Use deterministic fixtures for preview content where possible.
 - [ ] Replay the same events on both builds. Compare input and focus behavior, keyboard shortcuts and palette commands, navigation, selects and clipboard, accessible roles and names, notifications, and server state. Run loading, empty, error, offline, recovery, and persistence cases. Require identical app-visible outcomes and operator approval of motion and interaction evidence.
@@ -289,7 +290,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Build.**
 
-- [ ] Port markdown, code blocks, inline diffs and tool output, attachments, mentions, drafts, model and permission selection, queued sends and steering, approvals, questions, secret prompts, forks, stop, resume, and history. Port scroll anchoring and virtualized transcripts. Match every applicable menu, shortcut, accessible action, and translation.
+- [ ] Port markdown, code blocks, inline diffs and tool output, attachments, mentions, drafts, model and permission selection, queued sends and steering, approvals, questions, secret prompts, forks, stop, resume, and history. Port scroll anchoring and virtualized transcripts. Match every applicable menu, shortcut, accessible action, and translation. Match the Electron Sail UI pixel-for-pixel in every visible region: sidebar topbar (`SailBrandMark`, `Sail`, sidebar trigger, and native history buttons), search/projects/new-thread header, 3-line thread cards + `Settled` shelf, icon-only bottom footer (`Settings`, `Boats`, `Pull requests`, `Issues`, `Usage`), chat header (`ProjectMonogram` + project `/` thread title + `Maximize2`/`SquareMenu`/`PanelBottom`/`PanelRight`), timeline (`user` bubble, collapsed `Worked for …` row with bottom hairline, assistant prose/code/table/footer), and composer (`rounded-2xl`, `Paperclip`, model/controls, `Mic`, circular `Submit`).
 
 **You see.**
 
@@ -321,7 +322,7 @@ Tests alone are not sufficient verification. A PR is verified only when its unit
 
 **Review gate.** The operator reviews before merge.
 
-- [ ] Post the matched screenshots, zero-pixel diff, and a 30 to 60 second video for P05. The operator checks the evidence and approves the exact head before merge.
+- [ ] Post the matched screenshots, per-region incumbent-vs-GPUI visual parity audit, zero-pixel repeatability diff, and a 30 to 60 second video for P05. Every rendered region must be a pixel-perfect match to Electron Sail before the operator checks the evidence and approves the exact head.
 
 **Merge.**
 

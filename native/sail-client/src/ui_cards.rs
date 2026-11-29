@@ -8,14 +8,14 @@ use gpui::{
 use crate::icons::{
     ICON_ALERT_CIRCLE, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT,
     ICON_CIRCLE, ICON_COPY, ICON_FILE_DIFF, ICON_GIT_FORK, ICON_GLOBE, ICON_LIST_CHECKS,
-    ICON_MESSAGE_SQUARE, ICON_PAPERCLIP, ICON_SEARCH, ICON_SPARKLES, ICON_TERMINAL, ICON_WRAP_TEXT,
+    ICON_PAPERCLIP, ICON_REPLY, ICON_SEARCH, ICON_SPARKLES, ICON_TERMINAL, ICON_WRAP_TEXT,
     ICON_WRENCH, icon,
 };
 use crate::markdown::{
     DiffLineKind, InlineSpan, MarkdownBlock, SyntaxKind, highlight_code_line, parse_diff_lines,
     parse_markdown,
 };
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, project_monogram_identity};
 use crate::ui::ChatApp;
 use crate::wire::TurnItem;
 
@@ -23,6 +23,252 @@ use crate::wire::TurnItem;
 pub const MONO_FONT: &str = "Menlo";
 #[cfg(not(target_os = "macos"))]
 pub const MONO_FONT: &str = "monospace";
+
+/// Renders a deterministic project monogram tile matching `ProjectMonogram.tsx`
+/// (`packages/shared/src/projectMonogram.ts` + `projectIconColors.ts`).
+pub fn render_project_monogram(
+    project_name: &str,
+    size_px: f32,
+    surface_bg: u32,
+    palette: ThemePalette,
+) -> AnyElement {
+    let (initials, fg, bg) = project_monogram_identity(project_name, surface_bg, palette.is_dark);
+    let radius = (size_px * 0.25).max(3.5);
+    let font_size = (size_px * 0.50).max(7.0);
+    div()
+        .w(px(size_px))
+        .h(px(size_px))
+        .flex_shrink_0()
+        .rounded(px(radius))
+        .bg(rgb(bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(MONO_FONT)
+        .text_size(px(font_size))
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(fg))
+        .child(initials)
+        .into_any_element()
+}
+
+/// Returns `true` when `item` belongs inside a collapsible Sail work-log fold group.
+pub fn is_work_log_item(item: &TurnItem) -> bool {
+    matches!(
+        item.item_type.as_str(),
+        "reasoning"
+            | "command_execution"
+            | "file_change"
+            | "file_search"
+            | "web_search"
+            | "dynamic_tool"
+    )
+}
+
+/// Formats a millisecond duration identically to `packages/shared/src/orchestrationTimingCopy.ts`.
+pub fn format_duration_ms(duration_ms: u64) -> String {
+    if duration_ms < 1_000 {
+        return format!("{}ms", duration_ms.max(1));
+    }
+    if duration_ms < 10_000 {
+        let tenths = (duration_ms + 50) / 100;
+        let whole = tenths / 10;
+        let frac = tenths % 10;
+        if frac == 0 {
+            return format!("{whole}s");
+        }
+        return format!("{whole}.{frac}s");
+    }
+    let total_seconds = (duration_ms + 500) / 1_000;
+    if total_seconds < 60 {
+        return format!("{total_seconds}s");
+    }
+    let hours = total_seconds / 3_600;
+    let minutes = (total_seconds % 3_600) / 60;
+    let seconds = total_seconds % 60;
+    if hours == 0 {
+        format!("{minutes}m {seconds}s")
+    } else if minutes > 0 {
+        format!("{hours}h {minutes}m {seconds}s")
+    } else if seconds > 0 {
+        format!("{hours}h {seconds}s")
+    } else {
+        format!("{hours}h")
+    }
+}
+
+/// Parses an ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS(.fff)Z`) into epoch milliseconds.
+fn parse_iso_timestamp_ms(raw: &str) -> Option<i64> {
+    let s = raw.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes[4] != b'-' || bytes[7] != b'-' || (bytes[10] != b'T' && bytes[10] != b' ') {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: i64 = s[5..7].parse().ok()?;
+    let day: i64 = s[8..10].parse().ok()?;
+    let hour: i64 = s[11..13].parse().ok()?;
+    let min: i64 = s[14..16].parse().ok()?;
+    let sec: i64 = s[17..19].parse().ok()?;
+    let mut ms: i64 = 0;
+    if let Some(dot_rest) = s[19..].strip_prefix('.') {
+        let digits: String = dot_rest
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .take(3)
+            .collect();
+        if !digits.is_empty() {
+            let mut val: i64 = digits.parse().ok()?;
+            for _ in digits.len()..3 {
+                val *= 10;
+            }
+            ms = val;
+        }
+    }
+    // Howard Hinnant civil-from-days algorithm (UTC).
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((((days * 24 + hour) * 60 + min) * 60 + sec) * 1_000 + ms)
+}
+
+fn work_group_elapsed_ms(app: &ChatApp, entries: &[(usize, &TurnItem)]) -> Option<u64> {
+    let run_id = entries.iter().find_map(|(_, it)| it.run_id.as_deref());
+    if let Some(rid) = run_id
+        && let Some(run) = app
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.projection.as_ref())
+            .and_then(|p| p.runs.iter().find(|r| r.id == rid))
+        && let (Some(start), Some(end)) = (
+            run.started_at
+                .as_deref()
+                .or(run.created_at.as_deref())
+                .and_then(parse_iso_timestamp_ms),
+            run.completed_at
+                .as_deref()
+                .or(run.updated_at.as_deref())
+                .and_then(parse_iso_timestamp_ms),
+        )
+        && end > start
+    {
+        return Some((end - start) as u64);
+    }
+
+    let first_start = entries
+        .iter()
+        .filter_map(|(_, it)| it.created_at.as_deref().and_then(parse_iso_timestamp_ms))
+        .min();
+    let last_end = entries
+        .iter()
+        .filter_map(|(_, it)| {
+            it.updated_at
+                .as_deref()
+                .or(it.created_at.as_deref())
+                .and_then(parse_iso_timestamp_ms)
+        })
+        .max();
+    match (first_start, last_end) {
+        (Some(s), Some(e)) if e > s => Some((e - s) as u64),
+        _ => None,
+    }
+}
+
+/// Renders a contiguous run of work-log items as Sail's collapsible `TurnFoldTimelineRow`
+/// (`Worked for … ›` with bottom hairline, expanding inline to show all individual work rows).
+pub fn render_work_group_row(
+    app: &ChatApp,
+    group_key: &str,
+    entries: &[(usize, &TurnItem)],
+    palette: ThemePalette,
+    cx: &mut Context<ChatApp>,
+) -> AnyElement {
+    let is_running = entries
+        .iter()
+        .any(|(_, it)| matches!(it.status.as_str(), "in_progress" | "running" | "pending"));
+    let any_child_explicitly_expanded = entries
+        .iter()
+        .any(|(_, it)| app.state.expanded_items.contains(&it.id));
+    let any_child_selected = app.state.transcript_selection.is_some_and(|sel| {
+        let range = sel.range();
+        entries.iter().any(|(idx, _)| range.contains(idx))
+    });
+    let expanded = is_running
+        || any_child_explicitly_expanded
+        || any_child_selected
+        || app.state.expanded_work_groups.contains(group_key);
+
+    let label = if is_running {
+        app.state.locale.strings().working.to_owned()
+    } else if let Some(ms) = work_group_elapsed_ms(app, entries) {
+        format!("Worked for {}", format_duration_ms(ms))
+    } else {
+        "Worked".to_owned()
+    };
+
+    let key_owned = group_key.to_owned();
+    let btn_id = SharedString::from(format!("work-group-{group_key}"));
+
+    // Matches `TurnFoldTimelineRow` in `apps/web/src/components/chat/MessagesTimeline.tsx`:
+    // `border-b border-border/60 pb-2 pe-0.5 pt-1` + outer `pb-1.5` (6px).
+    let mut container = div().w_full().pb(px(6.)).flex().flex_col().child(
+        div()
+            .w_full()
+            .pt_1()
+            .pb_2()
+            .pr(px(2.))
+            .border_b_1()
+            .border_color(rgb(palette.border_subtle))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .id(btn_id)
+                    .role(Role::Button)
+                    .aria_label(label.clone())
+                    .px_1()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(14.))
+                    .line_height(px(22.75))
+                    .text_color(rgb(palette.fg_muted))
+                    .hover(move |st| st.text_color(rgb(palette.fg_primary)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_work_group(key_owned.clone(), cx);
+                    }))
+                    .child(label)
+                    .child(icon(
+                        if expanded {
+                            ICON_CHEVRON_DOWN
+                        } else {
+                            ICON_CHEVRON_RIGHT
+                        },
+                        14.,
+                        palette.fg_muted,
+                    )),
+            ),
+    );
+
+    if expanded {
+        let mut inner_rows = div().w_full().pt_1p5().flex().flex_col().gap_1();
+        for &(idx, item) in entries {
+            inner_rows = inner_rows.child(render_timeline_item(app, idx, item, false, palette, cx));
+        }
+        container = container.child(inner_rows);
+    }
+
+    container.into_any_element()
+}
 
 /// Estimates vertical pixel height of a timeline item for viewport windowing on long threads.
 pub fn estimate_item_height(item: &TurnItem, expanded: bool) -> f32 {
@@ -42,7 +288,7 @@ pub fn estimate_item_height(item: &TurnItem, expanded: bool) -> f32 {
                 .or(item.text.as_deref())
                 .unwrap_or("");
             let lines = text.lines().count().max(text.len() / 78).max(1);
-            (lines as f32 * 22.0 + 44.0).min(1200.0)
+            (lines as f32 * 22.75 + 48.0).min(1200.0)
         }
         "command_execution" | "file_change" | "reasoning" | "dynamic_tool" | "file_search"
         | "web_search" => {
@@ -62,6 +308,7 @@ pub fn render_timeline_item(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
+    is_final_assistant: bool,
     palette: ThemePalette,
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
@@ -72,7 +319,9 @@ pub fn render_timeline_item(
 
     let inner: AnyElement = match item.item_type.as_str() {
         "user_message" => render_user_message(app, index, item, palette, cx),
-        "assistant_message" => render_assistant_message(app, index, item, palette, cx),
+        "assistant_message" => {
+            render_assistant_message(app, index, item, is_final_assistant, palette, cx)
+        }
         "reasoning" => render_reasoning_row(app, index, item, palette, cx),
         "command_execution" => render_command_row(app, index, item, palette, cx),
         "file_change" => render_file_change_row(app, index, item, palette, cx),
@@ -182,18 +431,20 @@ fn render_user_message(
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
     let text = item.text.clone().unwrap_or_default();
-    let copy_text = text.clone();
-    let s = app.state.locale.strings();
-    // Sail `TimelineUserMessageRow.tsx`: right-aligned, max-w-[80%], rounded-2xl, p-3, borderless surface.
+    // Exact match to Sail `TimelineUserMessageRow.tsx`:
+    // right-aligned, max-w-[80%] (~588px), rounded-2xl (16px), px-3 py-2 (single-line h=36px),
+    // bg_message_user, NO resting action buttons below the bubble (Electron hides them at opacity-0).
     let mut bubble = div()
         .max_w(px(588.))
         .rounded_2xl()
         .bg(rgb(palette.bg_message_user))
-        .px_3p5()
-        .py_2p5()
+        .px_3()
+        .py(px(7.))
         .flex()
         .flex_col()
         .gap_2()
+        .text_size(px(14.))
+        .line_height(px(22.))
         .text_color(rgb(palette.fg_primary));
 
     if !item.attachments.is_empty() {
@@ -223,6 +474,7 @@ fn render_user_message(
             &format!("u-{index}"),
             &text,
             false,
+            palette.fg_primary,
             palette,
             cx,
         ));
@@ -230,49 +482,11 @@ fn render_user_message(
 
     div()
         .w_full()
-        .pt_1()
+        .pb_4()
         .flex()
         .flex_col()
         .items_end()
-        .gap_0p5()
         .child(bubble)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_0p5()
-                .pr_1()
-                .child(
-                    ghost_icon_btn_style(
-                        div()
-                            .id(("copy-user-item", index))
-                            .role(Role::Button)
-                            .aria_label(s.copy),
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_text_to_clipboard(copy_text.clone(), None, cx);
-                    }))
-                    .child(icon(ICON_COPY, 12.5, palette.fg_muted)),
-                )
-                .child(
-                    ghost_icon_btn_style(
-                        div()
-                            .id(("select-user-item", index))
-                            .role(Role::Button)
-                            .aria_label("Select message"),
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        if event.modifiers().shift {
-                            this.extend_transcript_selection(index, cx);
-                        } else {
-                            this.toggle_transcript_selection(index, cx);
-                        }
-                    }))
-                    .child(icon(ICON_MESSAGE_SQUARE, 12.5, palette.fg_muted)),
-                ),
-        )
         .into_any_element()
 }
 
@@ -280,6 +494,7 @@ fn render_assistant_message(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
+    is_final_assistant: bool,
     palette: ThemePalette,
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
@@ -289,27 +504,36 @@ fn render_assistant_message(
     let s = app.state.locale.strings();
     let run_id = item.run_id.clone();
 
+    // Matches Sail `TimelineAssistantMessageRow.tsx` (`AssistantMessageMeta`):
+    // `px-1 py-0.5 pb-4`, prose color `fg_prose` (foreground/80), hover-revealed action bar
+    // (`opacity-0 group-hover/assistant:opacity-100`).
     div()
+        .group("assistant-msg")
         .w_full()
         .px_1()
+        .pt(px(2.))
+        .pb_4()
         .flex()
         .flex_col()
-        .gap_1p5()
         .child(render_markdown_blocks(
             app,
             &format!("a-{index}"),
             &text,
             streaming,
+            palette.fg_prose,
             palette,
             cx,
         ))
-        .when(!streaming && !text.is_empty(), |el| {
+        .when(is_final_assistant && !streaming && !text.is_empty(), |el| {
             el.child(
                 div()
+                    .mt_1p5()
+                    .h(px(24.))
+                    .opacity(0.)
+                    .group_hover("assistant-msg", |st| st.opacity(1.))
                     .flex()
                     .items_center()
-                    .gap_0p5()
-                    .pt_0p5()
+                    .gap_2()
                     .child(
                         ghost_icon_btn_style(
                             div()
@@ -321,7 +545,7 @@ fn render_assistant_message(
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.copy_text_to_clipboard(copy_text.clone(), None, cx);
                         }))
-                        .child(icon(ICON_COPY, 13., palette.fg_muted)),
+                        .child(icon(ICON_COPY, 12., palette.fg_muted)),
                     )
                     .when(app.state.can_operate(), |bar| {
                         let fork_run_id = run_id.clone();
@@ -338,7 +562,7 @@ fn render_assistant_message(
                             }))
                             .child(icon(
                                 ICON_GIT_FORK,
-                                13.,
+                                12.,
                                 palette.fg_muted,
                             )),
                         )
@@ -348,7 +572,7 @@ fn render_assistant_message(
                             div()
                                 .id(("select-assistant-msg", index))
                                 .role(Role::Button)
-                                .aria_label("Select block"),
+                                .aria_label("Reply"),
                             palette,
                         )
                         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -358,11 +582,7 @@ fn render_assistant_message(
                                 this.toggle_transcript_selection(index, cx);
                             }
                         }))
-                        .child(icon(
-                            ICON_MESSAGE_SQUARE,
-                            13.,
-                            palette.fg_muted,
-                        )),
+                        .child(icon(ICON_REPLY, 12., palette.fg_muted)),
                     ),
             )
         })
@@ -374,6 +594,7 @@ pub fn render_markdown_blocks(
     prefix: &str,
     markdown: &str,
     streaming: bool,
+    body_color: u32,
     palette: ThemePalette,
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
@@ -381,7 +602,7 @@ pub fn render_markdown_blocks(
     if blocks.is_empty() {
         let label = if streaming { "▍" } else { "" };
         return div()
-            .text_color(rgb(palette.fg_primary))
+            .text_color(rgb(body_color))
             .child(SharedString::from(label))
             .into_any_element();
     }
@@ -392,16 +613,19 @@ pub fn render_markdown_blocks(
         let is_last = b_idx + 1 == total;
         match block {
             MarkdownBlock::Heading { level, spans } => {
-                let size = match level {
-                    1 => px(19.),
-                    2 => px(16.5),
-                    3 => px(15.),
-                    _ => px(14.),
+                // Exact match to `ChatMarkdown.tsx` / `chat-markdown`:
+                // H2 = 600 18px/23.4px (`text-lg font-semibold leading-[1.3]`).
+                let (size, lh) = match level {
+                    1 => (px(20.), px(26.)),
+                    2 => (px(18.), px(23.4)),
+                    3 => (px(15.5), px(21.)),
+                    _ => (px(14.), px(20.)),
                 };
                 container = container.child(
                     div()
-                        .pt_1()
+                        .when(b_idx > 0, |el| el.pt_1())
                         .text_size(size)
+                        .line_height(lh)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(palette.fg_primary))
                         .child(render_inline_spans(&spans, palette)),
@@ -411,8 +635,8 @@ pub fn render_markdown_blocks(
                 let mut row = div()
                     .w_full()
                     .text_size(px(14.))
-                    .line_height(px(22.))
-                    .text_color(rgb(palette.fg_primary))
+                    .line_height(px(22.75))
+                    .text_color(rgb(body_color))
                     .child(render_inline_spans(&spans, palette));
                 if streaming && is_last {
                     row = row.child(div().flex().text_color(rgb(palette.primary)).child(" ▍"));
@@ -447,20 +671,21 @@ pub fn render_markdown_blocks(
                 container = container.child(quote);
             }
             MarkdownBlock::BulletList(items) => {
-                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_2();
+                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_1();
                 for spans in items {
                     list = list.child(
                         div()
                             .flex()
                             .items_start()
-                            .gap_2()
-                            .line_height(px(22.))
+                            .gap_2p5()
+                            .text_size(px(14.))
+                            .line_height(px(22.75))
                             .child(div().text_color(rgb(palette.fg_muted)).child("•"))
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(rgb(palette.fg_primary))
+                                    .text_color(rgb(body_color))
                                     .child(render_inline_spans(&spans, palette)),
                             ),
                     );
@@ -468,14 +693,15 @@ pub fn render_markdown_blocks(
                 container = container.child(list);
             }
             MarkdownBlock::OrderedList { start, items } => {
-                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_2();
+                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_1();
                 for (offset, spans) in items.into_iter().enumerate() {
                     list = list.child(
                         div()
                             .flex()
                             .items_start()
-                            .gap_2()
-                            .line_height(px(22.))
+                            .gap_2p5()
+                            .text_size(px(14.))
+                            .line_height(px(22.75))
                             .child(
                                 div()
                                     .text_color(rgb(palette.fg_muted))
@@ -485,7 +711,7 @@ pub fn render_markdown_blocks(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(rgb(palette.fg_primary))
+                                    .text_color(rgb(body_color))
                                     .child(render_inline_spans(&spans, palette)),
                             ),
                     );
@@ -493,7 +719,10 @@ pub fn render_markdown_blocks(
                 container = container.child(list);
             }
             MarkdownBlock::Table { headers, rows } => {
-                container = container.child(render_markdown_table(&headers, &rows, palette));
+                let table_key = format!("{prefix}-tbl-{b_idx}");
+                container = container.child(render_markdown_table(
+                    app, &table_key, &headers, &rows, palette, cx,
+                ));
             }
             MarkdownBlock::ThematicBreak => {
                 container = container.child(
@@ -532,6 +761,7 @@ fn render_inline_spans(spans: &[InlineSpan], palette: ThemePalette) -> AnyElemen
                         start..text.len(),
                         HighlightStyle {
                             font_weight: Some(FontWeight::SEMIBOLD),
+                            color: Some(rgb(palette.fg_primary).into()),
                             ..Default::default()
                         },
                     ));
@@ -607,6 +837,21 @@ fn render_inline_spans(spans: &[InlineSpan], palette: ThemePalette) -> AnyElemen
         .into_any_element()
 }
 
+fn plain_text_of_spans(spans: &[InlineSpan]) -> String {
+    let mut out = String::new();
+    for s in spans {
+        match s {
+            InlineSpan::Text(t)
+            | InlineSpan::Bold(t)
+            | InlineSpan::Italic(t)
+            | InlineSpan::Strike(t)
+            | InlineSpan::Code(t) => out.push_str(t),
+            InlineSpan::Link { label, .. } => out.push_str(label),
+        }
+    }
+    out
+}
+
 fn render_code_block(
     app: &ChatApp,
     block_key: &str,
@@ -662,8 +907,9 @@ fn render_code_block(
         combined.push(' ');
     }
 
-    // Matches `MarkdownCodeBlock.tsx`: single seamless `bg_code` surface, hairline border only in light mode,
-    // no header divider bar, subtle language label + ghost icon buttons on top right.
+    // Matches `MarkdownCodeBlockFrame` (`MarkdownCodeBlock.tsx`): single seamless `bg_code`
+    // surface (`rounded-lg`), light-only `border_subtle`, header `pt-1.5 pr-1.5 pb-0 pl-3`
+    // (`lang` 11px mono + 24x24 `TextWrap` & `Copy`), `<pre>` `px-3 pt-2 pb-3` `13px/20px`.
     div()
         .w_full()
         .rounded_lg()
@@ -684,6 +930,7 @@ fn render_code_block(
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .child(
                     div()
                         .font_family(MONO_FONT)
@@ -710,7 +957,7 @@ fn render_code_block(
                             }))
                             .child(icon(
                                 ICON_WRAP_TEXT,
-                                13.,
+                                12.,
                                 if wrapped {
                                     palette.fg_primary
                                 } else {
@@ -735,7 +982,7 @@ fn render_code_block(
                             }))
                             .child(icon(
                                 if copied { ICON_CHECK } else { ICON_COPY },
-                                13.,
+                                12.,
                                 if copied {
                                     palette.success_fg
                                 } else {
@@ -749,11 +996,11 @@ fn render_code_block(
             div()
                 .w_full()
                 .px_3()
-                .pt_1p5()
-                .pb_2p5()
+                .pt_2()
+                .pb_3()
                 .font_family(MONO_FONT)
-                .text_size(px(12.5))
-                .line_height(px(19.))
+                .text_size(px(13.))
+                .line_height(px(20.))
                 .text_color(rgb(palette.fg_primary))
                 .when(!wrapped, |el| el.whitespace_nowrap())
                 .overflow_hidden()
@@ -763,11 +1010,53 @@ fn render_code_block(
 }
 
 fn render_markdown_table(
+    app: &ChatApp,
+    table_key: &str,
     headers: &[Vec<InlineSpan>],
     rows: &[Vec<Vec<InlineSpan>>],
     palette: ThemePalette,
+    cx: &mut Context<ChatApp>,
 ) -> AnyElement {
-    // Matches Sail's clean bare markdown tables: subtle horizontal rules, no boxed outer card.
+    let s = app.state.locale.strings();
+    let mut tsv_lines = Vec::with_capacity(rows.len() + 1);
+    tsv_lines.push(
+        headers
+            .iter()
+            .map(|c| plain_text_of_spans(c))
+            .collect::<Vec<_>>()
+            .join("\t"),
+    );
+    for row in rows {
+        tsv_lines.push(
+            row.iter()
+                .map(|c| plain_text_of_spans(c))
+                .collect::<Vec<_>>()
+                .join("\t"),
+        );
+    }
+    let table_copy = tsv_lines.join("\n");
+    let copy_id = SharedString::from(format!("copy-{table_key}"));
+
+    // Matches Sail's clean bare markdown table (`th`: 600 14px py-[8.5px], `td`: 400 14px py-[8px])
+    // with content-proportional column weights matching HTML auto-table layout, plus
+    // right-aligned 24x24 `Copy` button below the table.
+    let col_count = headers
+        .len()
+        .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+    let mut col_weights: Vec<f32> = vec![8.0; col_count];
+    for (idx, cell) in headers.iter().enumerate() {
+        let len = plain_text_of_spans(cell).chars().count() as f32;
+        col_weights[idx] = col_weights[idx].max(len.clamp(8.0, 36.0));
+    }
+    for row in rows {
+        for (idx, cell) in row.iter().enumerate() {
+            if idx < col_weights.len() {
+                let len = plain_text_of_spans(cell).chars().count() as f32;
+                col_weights[idx] = col_weights[idx].max(len.clamp(8.0, 36.0));
+            }
+        }
+    }
+
     let mut table = div().w_full().my_1().flex().flex_col();
 
     let mut header_row = div()
@@ -775,14 +1064,17 @@ fn render_markdown_table(
         .flex()
         .border_b_1()
         .border_color(rgb(palette.border_input));
-    for cell in headers {
+    for (idx, cell) in headers.iter().enumerate() {
+        let weight = col_weights.get(idx).copied().unwrap_or(10.0);
         header_row = header_row.child(
             div()
-                .flex_1()
+                .flex_basis(px(0.))
+                .flex_grow(weight)
                 .min_w_0()
                 .pr_3()
-                .py_2()
-                .text_size(px(13.))
+                .py(px(8.5))
+                .text_size(px(14.))
+                .line_height(px(20.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.fg_primary))
                 .child(render_inline_spans(cell, palette)),
@@ -796,20 +1088,36 @@ fn render_markdown_table(
             .flex()
             .border_b_1()
             .border_color(rgb(palette.border_subtle));
-        for cell in row {
+        for (idx, cell) in row.iter().enumerate() {
+            let weight = col_weights.get(idx).copied().unwrap_or(10.0);
             r = r.child(
                 div()
-                    .flex_1()
+                    .flex_basis(px(0.))
+                    .flex_grow(weight)
                     .min_w_0()
                     .pr_3()
-                    .py_2()
-                    .text_size(px(13.))
-                    .text_color(rgb(palette.fg_secondary))
+                    .py(px(8.5))
+                    .text_size(px(14.))
+                    .line_height(px(20.))
+                    .text_color(rgb(palette.fg_prose))
                     .child(render_inline_spans(cell, palette)),
             );
         }
         table = table.child(r);
     }
+
+    table = table.child(
+        div().w_full().pt_1().flex().justify_end().child(
+            ghost_icon_btn_style(
+                div().id(copy_id).role(Role::Button).aria_label(s.copy),
+                palette,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_text_to_clipboard(table_copy.clone(), None, cx);
+            }))
+            .child(icon(ICON_COPY, 12., palette.fg_muted)),
+        ),
+    );
 
     table.into_any_element()
 }
@@ -928,6 +1236,7 @@ fn render_reasoning_row(
                         &format!("r-{index}"),
                         &text,
                         false,
+                        palette.fg_secondary,
                         palette,
                         cx,
                     )),
@@ -1660,62 +1969,72 @@ fn render_proposed_plan_card(
     let s = app.state.locale.strings();
     div()
         .w_full()
-        .rounded_xl()
-        .border_1()
-        .border_color(rgb(palette.border_card))
-        .bg(rgb(palette.bg_card))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
+        .pb_4()
         .child(
             div()
-                .px_3p5()
-                .py_2()
-                .border_b_1()
-                .border_color(rgb(palette.border_subtle))
+                .w_full()
+                .rounded_xl()
+                .border_1()
+                .border_color(rgb(palette.border_card))
+                .bg(rgb(palette.bg_card))
+                .overflow_hidden()
                 .flex()
-                .items_center()
-                .justify_between()
+                .flex_col()
                 .child(
                     div()
+                        .px_3p5()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(palette.border_subtle))
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .child(icon(ICON_LIST_CHECKS, 14., palette.primary))
+                        .justify_between()
                         .child(
                             div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.fg_primary))
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(icon(ICON_LIST_CHECKS, 14., palette.primary))
                                 .child(
-                                    item.title
-                                        .clone()
-                                        .unwrap_or_else(|| "Proposed Plan".to_owned()),
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(palette.fg_primary))
+                                        .child(
+                                            item.title
+                                                .clone()
+                                                .unwrap_or_else(|| "Proposed Plan".to_owned()),
+                                        ),
                                 ),
+                        )
+                        .child(
+                            ghost_icon_btn_style(
+                                div()
+                                    .id(("copy-plan", index))
+                                    .role(Role::Button)
+                                    .aria_label(s.copy),
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_text_to_clipboard(copy_md.clone(), None, cx);
+                            }))
+                            .child(icon(
+                                ICON_COPY,
+                                12.5,
+                                palette.fg_muted,
+                            )),
                         ),
                 )
-                .child(
-                    ghost_icon_btn_style(
-                        div()
-                            .id(("copy-plan", index))
-                            .role(Role::Button)
-                            .aria_label(s.copy),
-                        palette,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.copy_text_to_clipboard(copy_md.clone(), None, cx);
-                    }))
-                    .child(icon(ICON_COPY, 13., palette.fg_muted)),
-                ),
+                .child(div().px_4().py_3().child(render_markdown_blocks(
+                    app,
+                    &format!("plan-{index}"),
+                    &md,
+                    false,
+                    palette.fg_prose,
+                    palette,
+                    cx,
+                ))),
         )
-        .child(div().px_4().py_3().child(render_markdown_blocks(
-            app,
-            &format!("plan-{index}"),
-            &md,
-            false,
-            palette,
-            cx,
-        )))
         .into_any_element()
 }
 
@@ -1771,7 +2090,7 @@ fn render_todo_list_card(item: &TurnItem, palette: ThemePalette) -> AnyElement {
                 ),
         );
     }
-    list.into_any_element()
+    div().w_full().pb_3().child(list).into_any_element()
 }
 
 fn render_resolved_or_inline_request(
@@ -1841,6 +2160,7 @@ fn render_divider_pill(item: &TurnItem, palette: ThemePalette) -> AnyElement {
     div()
         .w_full()
         .py_1()
+        .pb_3()
         .flex()
         .items_center()
         .gap_3()
@@ -1872,19 +2192,24 @@ fn render_notice_card(text: String, is_error: bool, palette: ThemePalette) -> An
     };
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(border))
-        .bg(rgb(bg))
-        .px_3()
-        .py_2()
-        .flex()
-        .items_center()
-        .gap_2()
-        .text_size(px(12.5))
-        .text_color(rgb(fg))
-        .when(is_error, |el| el.child(icon(ICON_ALERT_CIRCLE, 14., fg)))
-        .child(text)
+        .pb_3()
+        .child(
+            div()
+                .w_full()
+                .rounded_lg()
+                .border_1()
+                .border_color(rgb(border))
+                .bg(rgb(bg))
+                .px_3()
+                .py_2()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_size(px(12.5))
+                .text_color(rgb(fg))
+                .when(is_error, |el| el.child(icon(ICON_ALERT_CIRCLE, 14., fg)))
+                .child(text),
+        )
         .into_any_element()
 }
 

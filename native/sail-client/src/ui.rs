@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gpui::{
-    AnyElement, App, Context, Decorations, Entity, FocusHandle, FontWeight, KeyBinding,
+    AnyElement, App, BoxShadow, Context, Decorations, Entity, FocusHandle, FontWeight, KeyBinding,
     MouseButton, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
-    WindowControlArea, actions, div, point, prelude::*, px, rgb,
+    WindowControlArea, actions, div, point, prelude::*, px, rgb, rgba,
 };
 use serde_json::{Value, json};
 use url::Url;
@@ -18,10 +18,14 @@ use url::Url;
 use crate::composer::{Composer, ComposerColors, ComposerEvent, byte_offset};
 use crate::i18n::Locale;
 use crate::icons::{
-    ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_COMPASS,
-    ICON_CORNER_UP_RIGHT, ICON_EXTERNAL_LINK, ICON_FILE_DIFF, ICON_FOLDER, ICON_GIT_FORK,
-    ICON_GLOBE, ICON_KEYBOARD, ICON_LOCK, ICON_MOON, ICON_PAPERCLIP, ICON_PENCIL, ICON_PLUS,
-    ICON_SETTINGS, ICON_SHIELD, ICON_SQUARE_FILL, ICON_SUN, ICON_TERMINAL, ICON_X, icon,
+    ICON_ACP_REGISTRY, ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_LEFT, ICON_ARROW_RIGHT,
+    ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHEVRON_RIGHT, ICON_CIRCLE_ARROW_UP,
+    ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN, ICON_EXTERNAL_LINK,
+    ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE, ICON_KEYBOARD,
+    ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT_CLOSE,
+    ICON_PANEL_RIGHT, ICON_PAPERCLIP, ICON_PENCIL, ICON_SAILBOAT, ICON_SEARCH, ICON_SETTINGS,
+    ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN, ICON_SUBMIT_ARROW, ICON_SUN,
+    ICON_X, icon, sail_brand_mark,
 };
 use crate::state::{
     ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase, PendingAttachment,
@@ -32,7 +36,10 @@ use crate::transport::{
     ClientLaunchConfig, TransportCommand, TransportEvent, TransportHandle, generate_id,
     open_incumbent_url,
 };
-use crate::ui_cards::{estimate_item_height, render_timeline_item, write_clipboard_text};
+use crate::ui_cards::{
+    estimate_item_height, is_work_log_item, render_project_monogram, render_timeline_item,
+    render_work_group_row, write_clipboard_text,
+};
 use crate::wire::{
     DispatchMode, ModelSelection, SecretAnswer, TurnItem, build_queue_resume_command,
     build_queued_promote_to_steer_command, build_queued_run_cancel_command,
@@ -47,6 +54,77 @@ use crate::{FONT, NextFocus, PreviousFocus};
 /// Matches `--workspace-topbar-height: 52px` in `apps/web/src/index.css`
 /// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
 const WORKSPACE_TOPBAR_HEIGHT: f32 = 52.0;
+
+/// Mirrors `providerInstanceInitials` in `@t3tools/client-runtime/state/provider-instance-display`:
+/// first letter of up to two words (e.g. "Replay Demo" -> "RD"), or first two letters of a single word.
+fn provider_instance_initials(display_name: &str) -> String {
+    let words: Vec<&str> = display_name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() >= 2 {
+        let mut out = String::new();
+        for w in words.iter().take(2) {
+            if let Some(ch) = w.chars().next() {
+                out.extend(ch.to_uppercase());
+            }
+        }
+        return out;
+    }
+    if let Some(word) = words.first() {
+        let mut out = String::new();
+        for ch in word.chars().take(2) {
+            out.extend(ch.to_uppercase());
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+    "AI".to_owned()
+}
+
+/// Mirrors `ProviderInstanceIcon.tsx` (`acpRegistry` + circular `providerInstanceInitials` badge).
+fn render_provider_instance_icon(
+    initials: &str,
+    compact: bool,
+    indicator_bg: u32,
+    palette: ThemePalette,
+) -> AnyElement {
+    let icon_px = if compact { 14.0 } else { 16.0 };
+    let badge_px = if compact { 12.0 } else { 14.0 };
+    let font_px = if compact { 6.5 } else { 7.5 };
+    div()
+        .relative()
+        .w(px(icon_px))
+        .h(px(icon_px))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(ICON_ACP_REGISTRY, icon_px, palette.fg_muted))
+        .child(
+            div()
+                .absolute()
+                .right(px(-2.0))
+                .bottom(px(-2.0))
+                .h(px(badge_px))
+                .min_w(px(badge_px))
+                .px(px(1.5))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(palette.border_card))
+                .bg(rgb(indicator_bg))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(font_px))
+                .line_height(px(font_px))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.fg_muted))
+                .child(initials.to_owned()),
+        )
+        .into_any_element()
+}
 
 fn handle_titlebar_mouse_down(event: &gpui::MouseDownEvent, window: &mut Window) {
     if cfg!(target_arch = "wasm32") {
@@ -335,7 +413,7 @@ impl ChatApp {
         let composer = cx.new(|cx| {
             Composer::new(cx.focus_handle().tab_index(1).tab_stop(true))
                 .with_metadata(
-                    format!("{} Sail", s.message_placeholder_prefix),
+                    s.composer_placeholder,
                     "Message Sail",
                     "sail.composer",
                     true,
@@ -570,11 +648,16 @@ impl ChatApp {
         let placeholder = if self.state.is_read_only() {
             s.read_only_placeholder.to_owned()
         } else {
+            s.composer_placeholder.to_owned()
+        };
+        let aria_label = if self.state.is_read_only() {
+            s.read_only_placeholder.to_owned()
+        } else {
             format!("{} {title}", s.message_placeholder_prefix)
         };
         self.composer.update(cx, |c, cx| {
             c.set_colors(colors, cx);
-            c.set_placeholder_and_label(placeholder.clone(), placeholder, cx);
+            c.set_placeholder_and_label(placeholder, aria_label, cx);
         });
         self.credential_input.update(cx, |c, cx| {
             c.set_colors(colors, cx);
@@ -1496,6 +1579,14 @@ impl ChatApp {
             crate::web::open_browser_file_picker(ui_tx);
             let _ = cx;
         }
+    }
+
+    pub fn toggle_work_group(&mut self, group_key: String, cx: &mut Context<Self>) {
+        if !self.state.expanded_work_groups.remove(&group_key) {
+            self.state.expanded_work_groups.insert(group_key);
+        }
+        self.publish_dom_state();
+        cx.notify();
     }
 
     pub fn toggle_item_expanded(
@@ -2490,15 +2581,25 @@ impl ChatApp {
             .map(|p| (p.id.as_str(), p.title.as_str()))
             .collect();
         let active_threads = self.state.shell.active_threads();
+        let settled_count = self.state.shell.settled_thread_count();
         let selected_id = self.state.selected_thread_id.clone();
+        let env_label = self
+            .state
+            .environment
+            .label
+            .as_deref()
+            .filter(|l| !l.trim().is_empty())
+            .unwrap_or("Local")
+            .to_owned();
 
         let mut list = div()
             .flex_1()
             .min_h_0()
             .overflow_hidden()
+            .pt_1()
             .flex()
             .flex_col()
-            .gap_0p5();
+            .gap_1();
 
         if active_threads.is_empty() {
             list = list.child(
@@ -2514,106 +2615,153 @@ impl ChatApp {
                     }),
             );
         } else {
-            let mut last_project: Option<&str> = None;
             for (index, thread) in active_threads.iter().enumerate() {
                 let project_title = projects_by_id
                     .get(thread.project_id.as_str())
                     .copied()
-                    .unwrap_or("");
-                if !project_title.is_empty() && last_project != Some(project_title) {
-                    last_project = Some(project_title);
-                    list = list.child(
-                        div()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .flex()
-                            .items_center()
-                            .gap_1p5()
-                            .child(icon(ICON_FOLDER, 12.5, palette.fg_muted))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(palette.fg_secondary))
-                                    .child(project_title.to_owned()),
-                            ),
-                    );
-                }
+                    .unwrap_or("Project");
                 let is_selected = selected_id.as_deref() == Some(thread.id.as_str());
                 let tid = thread.id.clone();
                 let is_fork = thread.forked_from.is_some();
+                let card_bg = if is_selected {
+                    palette.bg_row_selected
+                } else {
+                    palette.bg_sidebar
+                };
+                // Exact 3-line Sail sidebar thread card (`SidebarThreadRow.tsx`):
+                // [8, 102, 239x78], px-2.5 (10px), py-2 (8px), rounded-md (6px).
+                // Light mode selected card has 1px hairline border; dark mode is borderless surface.
+                let prov_name = self
+                    .state
+                    .provider_display_name(thread.model_selection.as_ref());
+                let prov_initials = provider_instance_initials(&prov_name);
                 let row = div()
                     .id(("thread-row", index))
                     .role(Role::Button)
                     .aria_label(thread.title.clone())
                     .when(index == 0, |el| el.track_focus(&self.sidebar_focus))
-                    .px_2p5()
-                    .py_1p5()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if is_selected {
-                        rgb(palette.border_row_selected)
-                    } else {
-                        rgb(palette.bg_sidebar)
+                    .w_full()
+                    .h(px(78.))
+                    .px(px(10.))
+                    .py_2()
+                    .rounded_md()
+                    .bg(rgb(card_bg))
+                    .when(is_selected && !palette.is_dark, |el| {
+                        el.border_1().border_color(rgb(palette.border_row_selected))
                     })
-                    .bg(if is_selected {
-                        rgb(palette.bg_row_selected)
-                    } else {
-                        rgb(palette.bg_sidebar)
+                    .when(!is_selected, |el| {
+                        el.hover(|st| st.bg(rgb(palette.bg_row_hover)))
                     })
-                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                    .focus(|style| style.border_color(rgb(palette.accent_ring)))
+                    .focus(|style| style.border_1().border_color(rgb(palette.accent_ring)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_thread(tid.clone(), window, cx);
                     }))
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
+                    .flex_col()
                     .child(
+                        // Line 1 (`h-5` = 20px): [16x16 ProjectMonogram] + Project title + right-aligned "now"
                         div()
-                            .min_w_0()
-                            .flex_1()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(13.))
-                            .font_weight(if is_selected {
-                                FontWeight::MEDIUM
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(if is_selected {
-                                palette.fg_primary
-                            } else {
-                                palette.fg_secondary
-                            }))
-                            .child(thread.title.clone()),
+                            .w_full()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(render_project_monogram(
+                                        project_title,
+                                        16.,
+                                        card_bg,
+                                        palette,
+                                    ))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .text_size(px(12.))
+                                            .line_height(px(16.))
+                                            .text_color(rgb(palette.fg_muted))
+                                            .child(project_title.to_owned()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child("now"),
+                            ),
                     )
-                    .when(is_fork, |el| {
-                        el.child(icon(ICON_GIT_FORK, 12., palette.fg_muted))
-                    });
+                    .child(
+                        // Line 2 (`mt-1` = 4px): Thread title (500 14px/20px)
+                        div()
+                            .mt_1()
+                            .w_full()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(thread.title.clone()),
+                            )
+                            .when(is_fork, |el| {
+                                el.child(icon(ICON_GIT_FORK, 12., palette.fg_muted))
+                            }),
+                    )
+                    .child(
+                        // Line 3: Laptop icon (14x14) + environment label + right-aligned provider badge (14x14)
+                        div()
+                            .mt(px(2.))
+                            .w_full()
+                            .h(px(16.))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(icon(ICON_LAPTOP, 14., palette.fg_sidebar_icon))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.))
+                                    .line_height(px(16.))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(env_label.clone()),
+                            )
+                            .child(render_provider_instance_icon(
+                                &prov_initials,
+                                true,
+                                card_bg,
+                                palette,
+                            )),
+                    );
                 list = list.child(row);
             }
         }
 
-        let host_label = if self.state.server_label.is_empty()
-            || self.state.server_label.starts_with("127.0.0.1")
-            || self.state.server_label.starts_with("localhost")
-            || self.state.server_label.starts_with("[::1]")
-        {
-            "Sail".to_owned()
-        } else {
-            self.state.server_label.clone()
-        };
-        let conn_dot = match &self.state.connection {
-            ConnectionPhase::Live => palette.success_fg,
-            ConnectionPhase::Reconnecting { offline: true, .. } => palette.error_fg,
-            _ => palette.warning_fg,
-        };
-
         let macos_traffic_light_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
+        let is_desktop = !cfg!(target_arch = "wasm32");
 
         div()
             .w(px(256.))
@@ -2624,47 +2772,32 @@ impl ChatApp {
             .border_color(rgb(palette.border_sidebar))
             .bg(rgb(palette.bg_sidebar))
             .child(
+                // Topbar (`h-[52px]`): SidebarTrigger (28x28) + Sail brand mark (16x16) + "Sail"
+                // (+ Back/Forward 28x28 buttons on native desktop matching `SidebarChrome.tsx`).
                 div()
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
                     .flex_shrink_0()
                     .pl(if macos_traffic_light_inset {
-                        px(76.)
+                        px(78.)
                     } else {
-                        px(14.)
+                        px(12.)
                     })
-                    .pr_2p5()
+                    .pr_3()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
                         handle_titlebar_mouse_down(event, window);
                     })
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap(if is_desktop { px(8.) } else { px(12.) })
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .min_w_0()
-                            .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(conn_dot)))
-                            .child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(13.5))
-                                    .text_color(rgb(palette.fg_primary))
-                                    .child(host_label),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("shortcuts-btn")
+                            .id("sidebar-toggle-btn")
                             .role(Role::Button)
-                            .aria_label(s.shortcuts)
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded_md()
+                            .aria_label("Toggle sidebar")
+                            .w(px(28.))
+                            .h(px(28.))
+                            .rounded_lg()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -2672,157 +2805,300 @@ impl ChatApp {
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_popover(ActivePopover::ShortcutsHelp, cx);
+                                this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
+                                cx.notify();
                             }))
-                            .child(icon(ICON_KEYBOARD, 14.5, palette.fg_muted)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .px_2p5()
-                    .pb_2p5()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(list)
+                            .child(icon(ICON_PANEL_LEFT_CLOSE, 16., palette.fg_sidebar_icon)),
+                    )
                     .child(
                         div()
-                            .pt_2()
-                            .border_t_1()
-                            .border_color(rgb(palette.border_sidebar))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap_1()
+                            .gap_1p5()
+                            .child(sail_brand_mark(16.))
                             .child(
                                 div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(14.))
+                                    .line_height(px(20.))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child("Sail"),
+                            ),
+                    )
+                    .when(is_desktop, |bar| {
+                        bar.child(
+                            div()
+                                .ml_auto()
+                                .flex()
+                                .items_center()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .id("nav-back-btn")
+                                        .role(Role::Button)
+                                        .aria_label("Back")
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .child(icon(ICON_ARROW_LEFT, 14., palette.fg_muted)),
+                                )
+                                .child(
+                                    div()
+                                        .id("nav-forward-btn")
+                                        .role(Role::Button)
+                                        .aria_label("Forward")
+                                        .w(px(24.))
+                                        .h(px(24.))
+                                        .rounded_md()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .child(icon(ICON_ARROW_RIGHT, 14., palette.fg_muted)),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                // Search + Projects + New Thread row (`h-[48px]`, `p-2`, `gap-1`).
+                div()
+                    .h(px(48.))
+                    .flex_shrink_0()
+                    .p_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("sidebar-search-btn")
+                            .role(Role::Button)
+                            .aria_label("Search threads")
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(32.))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_incumbent(None, cx);
+                            }))
+                            .child(icon(ICON_SEARCH, 16., palette.fg_sidebar_icon))
+                            .child(
+                                div()
+                                    .text_size(px(14.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child("Search"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_0()
+                            .child(
+                                div()
+                                    .id("sidebar-projects-btn")
+                                    .role(Role::Button)
+                                    .aria_label("Projects")
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded_lg()
                                     .flex()
                                     .items_center()
-                                    .gap_0p5()
-                                    .child(self.sidebar_fallback_btn(
-                                        "settings-fallback",
-                                        "Settings",
-                                        ICON_SETTINGS,
-                                        Some("settings"),
-                                        true,
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.sidebar_fallback_btn(
-                                        "diff-fallback",
-                                        "Diff",
-                                        ICON_FILE_DIFF,
-                                        Some("diff"),
-                                        false,
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.sidebar_fallback_btn(
-                                        "terminal-fallback",
-                                        "Terminal",
-                                        ICON_TERMINAL,
-                                        Some("terminal"),
-                                        false,
-                                        palette,
-                                        cx,
-                                    )),
+                                    .justify_center()
+                                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_incumbent(None, cx);
+                                    }))
+                                    .child(icon(ICON_FOLDER, 16., palette.fg_sidebar_icon)),
                             )
                             .child(
                                 div()
+                                    .id("sidebar-new-thread-btn")
+                                    .role(Role::Button)
+                                    .aria_label("New thread")
+                                    .w(px(28.))
+                                    .h(px(28.))
+                                    .rounded_lg()
                                     .flex()
                                     .items_center()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .id("theme-toggle")
-                                            .role(Role::Button)
-                                            .aria_label(match self.state.theme {
-                                                ThemeMode::Dark => s.theme_dark,
-                                                ThemeMode::Light => s.theme_light,
-                                            })
-                                            .w(px(28.))
-                                            .h(px(28.))
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let next = this.state.theme.toggle();
-                                                this.set_theme(next, cx);
-                                            }))
-                                            .child(icon(
-                                                match self.state.theme {
-                                                    ThemeMode::Dark => ICON_MOON,
-                                                    ThemeMode::Light => ICON_SUN,
-                                                },
-                                                14.,
-                                                palette.fg_muted,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("locale-picker-btn")
-                                            .role(Role::Button)
-                                            .aria_label("Select language")
-                                            .h(px(28.))
-                                            .px_1p5()
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(palette.fg_muted))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.toggle_popover(
-                                                    ActivePopover::LocalePicker,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(icon(ICON_GLOBE, 13., palette.fg_muted))
-                                            .child(self.state.locale.code().to_uppercase()),
-                                    ),
+                                    .justify_center()
+                                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_incumbent(None, cx);
+                                    }))
+                                    .child(icon(ICON_SQUARE_PEN, 16., palette.fg_sidebar_icon)),
                             ),
+                    ),
+            )
+            .child(
+                // Thread list + Settled shelf at bottom of scroll area.
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .px_2()
+                    .pb_2()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .child(list)
+                    .child(
+                        div()
+                            .id("sidebar-settled-shelf")
+                            .role(Role::Button)
+                            .aria_label("Settled threads")
+                            .h(px(32.))
+                            .px(px(10.))
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child("Settled"),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(settled_count.to_string()),
+                            )
+                            .child(icon(ICON_CHEVRON_RIGHT, 12., palette.fg_muted)),
+                    ),
+            )
+            .child(
+                // Exact Sail bottom icon-only footer (`h-[44px]`, `pt-1 px-2 pb-2`, NO top border!):
+                // 5 x 32x32 icon buttons (`gap-1`, 16x16 icons in `fg_sidebar_icon`):
+                // Settings, Boats, Pull requests, Issues, Usage.
+                div()
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .pt_1()
+                    .px_2()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("sidebar-settings-btn")
+                            .role(Role::Button)
+                            .aria_label("Settings")
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_popover(ActivePopover::SettingsMenu, cx);
+                            }))
+                            .child(icon(ICON_SETTINGS, 16., palette.fg_sidebar_icon)),
+                    )
+                    .child(self.sidebar_footer_icon_btn(
+                        "sidebar-boats-btn",
+                        "Boats",
+                        ICON_SAILBOAT,
+                        Some("boats"),
+                        palette,
+                        cx,
+                    ))
+                    .child(self.sidebar_footer_icon_btn(
+                        "sidebar-prs-btn",
+                        "Pull requests",
+                        ICON_GIT_PULL_REQUEST_ARROW,
+                        Some("pull-requests"),
+                        palette,
+                        cx,
+                    ))
+                    .child(self.sidebar_footer_icon_btn(
+                        "sidebar-issues-btn",
+                        "Issues",
+                        ICON_CIRCLE_DOT,
+                        Some("issues"),
+                        palette,
+                        cx,
+                    ))
+                    .child(self.sidebar_footer_icon_btn(
+                        "sidebar-usage-btn",
+                        "Usage",
+                        ICON_CHART_NO_AXES_COLUMN,
+                        Some("usage"),
+                        palette,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .id("sidebar-update-btn")
+                            .role(Role::Button)
+                            .aria_label("Check for updates")
+                            .ml_auto()
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_incumbent(Some("updates"), cx);
+                            }))
+                            .child(icon(ICON_CIRCLE_ARROW_UP, 16., palette.fg_sidebar_icon)),
                     ),
             )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn sidebar_fallback_btn(
+    fn sidebar_footer_icon_btn(
         &self,
         id: &'static str,
         label: &'static str,
         icon_path: &'static str,
         feature: Option<&'static str>,
-        show_label: bool,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
             .id(id)
             .role(Role::Button)
-            .aria_label(format!("Open {label} in Sail"))
-            .h(px(28.))
-            .when(show_label, |el| el.px_2().gap_1p5())
-            .when(!show_label, |el| el.w(px(28.)).justify_center())
+            .aria_label(label)
+            .w(px(32.))
+            .h(px(32.))
             .rounded_lg()
             .flex()
             .items_center()
+            .justify_center()
             .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-            .text_size(px(12.5))
-            .text_color(rgb(palette.fg_secondary))
             .cursor_pointer()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_incumbent(feature, cx);
             }))
-            .child(icon(icon_path, 14., palette.fg_muted))
-            .when(show_label, |el| el.child(label))
+            .child(icon(icon_path, 16., palette.fg_sidebar_icon))
     }
 
     fn fallback_chip(
@@ -3077,16 +3353,17 @@ impl ChatApp {
                 this.on_transcript_scroll(event, cx);
             }));
 
+        // Matches Sail `MessagesTimeline`: centered 736px column (`max-w-[776px] px-5`),
+        // `pt-2` (8px) so the first row starts at y=60 beneath the 52px topbar.
         let mut column = div()
             .w_full()
             .max_w(px(776.))
             .mx_auto()
             .px_5()
-            .pt_5()
-            .pb_8()
+            .pt_2()
+            .pb_7()
             .flex()
-            .flex_col()
-            .gap_4();
+            .flex_col();
 
         let Some(thread) = &self.state.thread else {
             return scroller.child(
@@ -3114,7 +3391,7 @@ impl ChatApp {
         if thread.has_more_history {
             let loading = self.state.loading_older_history;
             column = column.child(
-                div().w_full().flex().justify_center().child(
+                div().w_full().pb_3().flex().justify_center().child(
                     div()
                         .id("load-earlier-history")
                         .role(Role::Button)
@@ -3162,12 +3439,72 @@ impl ChatApp {
             );
         }
 
-        // Windowed rendering when a transcript has many items (> 24) to keep p95 scroll frame times minimal.
-        if items.len() > 24 {
-            let heights: Vec<f32> = items
+        let last_assistant_idx = items
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, it)| it.item_type == "assistant_message")
+            .map(|(i, _)| i);
+
+        // Group contiguous work-log items into Sail's collapsible `Worked for … ›` fold rows
+        // while keeping exact original `items` indices intact for selection & `ExpandItem`.
+        enum RenderBlock<'a> {
+            Single(usize, &'a TurnItem),
+            WorkGroup(String, Vec<(usize, &'a TurnItem)>),
+        }
+
+        let mut blocks: Vec<RenderBlock<'_>> = Vec::with_capacity(items.len());
+        let mut cursor = 0usize;
+        while cursor < items.len() {
+            if items[cursor].item_type == "checkpoint" {
+                cursor += 1;
+                continue;
+            }
+            if is_work_log_item(&items[cursor]) {
+                let mut entries = Vec::new();
+                let group_key = items[cursor]
+                    .run_id
+                    .clone()
+                    .unwrap_or_else(|| items[cursor].id.clone());
+                let key = format!("{group_key}-{cursor}");
+                while cursor < items.len() && is_work_log_item(&items[cursor]) {
+                    entries.push((cursor, &items[cursor]));
+                    cursor += 1;
+                }
+                blocks.push(RenderBlock::WorkGroup(key, entries));
+            } else {
+                blocks.push(RenderBlock::Single(cursor, &items[cursor]));
+                cursor += 1;
+            }
+        }
+
+        // Windowed rendering when a transcript has many blocks (> 24) to keep p95 scroll frame times minimal.
+        if blocks.len() > 24 {
+            let heights: Vec<f32> = blocks
                 .iter()
-                .map(|it| {
-                    estimate_item_height(it, self.state.expanded_items.contains(&it.id)) + 16.0
+                .map(|blk| match blk {
+                    RenderBlock::Single(_, it) => {
+                        estimate_item_height(it, self.state.expanded_items.contains(&it.id)) + 16.0
+                    }
+                    RenderBlock::WorkGroup(key, entries) => {
+                        let expanded = self.state.expanded_work_groups.contains(key)
+                            || entries
+                                .iter()
+                                .any(|(_, it)| self.state.expanded_items.contains(&it.id));
+                        if expanded {
+                            42.0 + entries
+                                .iter()
+                                .map(|(_, it)| {
+                                    estimate_item_height(
+                                        it,
+                                        self.state.expanded_items.contains(&it.id),
+                                    )
+                                })
+                                .sum::<f32>()
+                        } else {
+                            42.0
+                        }
+                    }
                 })
                 .collect();
             let total_y: f32 = heights.iter().sum();
@@ -3184,7 +3521,7 @@ impl ChatApp {
 
             let mut acc = 0.0f32;
             let mut start_idx = 0usize;
-            let mut end_idx = items.len();
+            let mut end_idx = blocks.len();
             let mut top_spacer = 0.0f32;
             let mut found_start = false;
             for (idx, h) in heights.iter().enumerate() {
@@ -3195,7 +3532,7 @@ impl ChatApp {
                 }
                 acc += h;
                 if found_start && acc > win_bottom {
-                    end_idx = (idx + 1).min(items.len());
+                    end_idx = (idx + 1).min(blocks.len());
                     break;
                 }
             }
@@ -3205,22 +3542,52 @@ impl ChatApp {
             if top_spacer > 0.0 {
                 column = column.child(div().w_full().h(px(top_spacer)).flex_shrink_0());
             }
-            for (idx, item) in items[start_idx..end_idx].iter().enumerate() {
-                let real_idx = start_idx + idx;
-                column = column.child(render_timeline_item(self, real_idx, item, palette, cx));
+            for blk in &blocks[start_idx..end_idx] {
+                match blk {
+                    RenderBlock::Single(idx, item) => {
+                        column = column.child(render_timeline_item(
+                            self,
+                            *idx,
+                            item,
+                            last_assistant_idx == Some(*idx),
+                            palette,
+                            cx,
+                        ));
+                    }
+                    RenderBlock::WorkGroup(key, entries) => {
+                        column =
+                            column.child(render_work_group_row(self, key, entries, palette, cx));
+                    }
+                }
             }
             if bottom_spacer > 0.0 {
                 column = column.child(div().w_full().h(px(bottom_spacer)).flex_shrink_0());
             }
         } else {
-            for (idx, item) in items.iter().enumerate() {
-                column = column.child(render_timeline_item(self, idx, item, palette, cx));
+            for blk in &blocks {
+                match blk {
+                    RenderBlock::Single(idx, item) => {
+                        column = column.child(render_timeline_item(
+                            self,
+                            *idx,
+                            item,
+                            last_assistant_idx == Some(*idx),
+                            palette,
+                            cx,
+                        ));
+                    }
+                    RenderBlock::WorkGroup(key, entries) => {
+                        column =
+                            column.child(render_work_group_row(self, key, entries, palette, cx));
+                    }
+                }
             }
         }
 
         if self.state.active_run_id().is_some() {
             column = column.child(
                 div()
+                    .pt_1()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -4156,12 +4523,11 @@ impl ChatApp {
         let can_send = self.state.can_send();
         let editing_queued = self.state.editing_queued_run_id.is_some();
 
-        let active_model_label = self
-            .state
-            .active_model_selection()
-            .map(|m| m.model)
-            .unwrap_or_else(|| "Model".to_owned());
+        let active_model_label = self.state.active_model_display_name();
+        let active_provider_initials =
+            provider_instance_initials(&self.state.active_provider_display_name());
         let runtime_mode = self.state.active_runtime_mode();
+        let show_permission_chip = runtime_mode != "full-access";
         let runtime_label = match runtime_mode.as_str() {
             "approval-required" => s.perm_approval,
             "auto-accept-edits" => s.perm_auto_edits,
@@ -4175,13 +4541,13 @@ impl ChatApp {
             .max_w(px(776.))
             .mx_auto()
             .px_5()
-            .pb_5()
-            .pt_1()
+            .pb(px(19.))
+            .pt_0()
             .flex()
             .flex_col()
             .gap_1p5();
 
-        // Active popover (Model / Permission / Locale / Shortcuts) rendered cleanly above composer.
+        // Active popover (Model / Permission / Settings / ThreadDetails / Locale / Shortcuts).
         if let Some(popover) = self.render_active_popover(palette, cx) {
             wrapper = wrapper.child(popover);
         }
@@ -4237,13 +4603,22 @@ impl ChatApp {
             wrapper = wrapper.child(popup);
         }
 
-        // Main Sail composer card (`ComposerSurface.Host`: rounded-2xl, single seamless surface).
+        // Main Sail composer host (`[360, 649, 736x111]`, rounded-2xl, border-1 border_card, bg_card, shadow-composer in light).
         let mut card = div()
             .w_full()
             .rounded_2xl()
             .border_1()
             .border_color(rgb(palette.border_card))
             .bg(rgb(palette.bg_card))
+            .when(!palette.is_dark, |el| {
+                el.shadow(vec![BoxShadow {
+                    color: rgba(0x0000000d).into(),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(2.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
             .flex()
             .flex_col();
 
@@ -4342,10 +4717,12 @@ impl ChatApp {
             card = card.child(strip);
         }
 
-        // Borderless composer text input inside the rounded-2xl card.
+        // Borderless composer text input (`px-4 pt-4 pb-2 min-h-[70px]`).
         card = card.child(self.composer.clone());
 
-        // Composer bottom toolbar (`ComposerControlsBar` + `ComposerPrimaryActions`).
+        // Composer bottom toolbar (`h-[40px] px-2 pb-2`, exact match to `ComposerControlsBar`):
+        // Left: 28x28 Paperclip.
+        // Right (`gap-2`): Model label (no chevron) + optional Permission/Plan pills + Ellipsis + Mic + 32x32 circular Submit.
         let send_label = if editing_queued {
             s.save_edit
         } else if self.state.pending_dispatch.is_some() {
@@ -4362,9 +4739,9 @@ impl ChatApp {
 
         card = card.child(
             div()
-                .px_2p5()
+                .h(px(40.))
+                .px_2()
                 .pb_2()
-                .pt_0p5()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -4374,9 +4751,9 @@ impl ChatApp {
                         .id("attach-btn")
                         .role(Role::Button)
                         .aria_label(s.attach)
-                        .w(px(30.))
-                        .h(px(30.))
-                        .rounded_full()
+                        .w(px(28.))
+                        .h(px(28.))
+                        .rounded_lg()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -4385,16 +4762,14 @@ impl ChatApp {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pick_attachment(cx);
                         }))
-                        .child(icon(ICON_PLUS, 16., palette.fg_muted)),
+                        .child(icon(ICON_PAPERCLIP, 16., palette.fg_muted)),
                 )
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
                         .flex()
                         .items_center()
                         .justify_end()
-                        .gap_1()
+                        .gap_2()
                         .child(
                             div()
                                 .id("model-picker-btn")
@@ -4405,77 +4780,105 @@ impl ChatApp {
                                 .rounded_lg()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_1p5()
                                 .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                .text_size(px(12.5))
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(rgb(palette.fg_secondary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_popover(ActivePopover::ModelPicker, cx);
                                 }))
-                                .child(active_model_label)
-                                .child(icon(ICON_CHEVRON_DOWN, 12.5, palette.fg_muted)),
+                                .child(render_provider_instance_icon(
+                                    &active_provider_initials,
+                                    false,
+                                    palette.bg_card,
+                                    palette,
+                                ))
+                                .child(active_model_label),
                         )
+                        .when(show_permission_chip, |bar| {
+                            bar.child(
+                                div()
+                                    .id("permission-picker-btn")
+                                    .role(Role::Button)
+                                    .aria_label("Permission mode")
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded_lg()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toggle_popover(ActivePopover::PermissionPicker, cx);
+                                    }))
+                                    .child(icon(ICON_SHIELD, 13., palette.fg_muted))
+                                    .child(runtime_label),
+                            )
+                        })
+                        .when(is_plan_mode, |bar| {
+                            bar.child(
+                                div()
+                                    .id("plan-mode-toggle")
+                                    .role(Role::Button)
+                                    .aria_label(s.plan_mode)
+                                    .h(px(28.))
+                                    .px_2()
+                                    .rounded_lg()
+                                    .bg(rgb(palette.info_bg))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.info_fg))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.set_interaction_mode("default".to_owned(), cx);
+                                    }))
+                                    .child(icon(ICON_COMPASS, 13., palette.info_fg))
+                                    .child(s.plan_mode),
+                            )
+                        })
                         .child(
                             div()
-                                .id("permission-picker-btn")
+                                .id("composer-poteto-btn")
                                 .role(Role::Button)
-                                .aria_label("Permission mode")
+                                .aria_label("Enable Poteto mode for this session")
                                 .h(px(28.))
                                 .px_2()
                                 .rounded_lg()
                                 .flex()
                                 .items_center()
-                                .gap_1()
+                                .gap_1p5()
                                 .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                .text_size(px(12.))
-                                .text_color(rgb(palette.fg_muted))
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(palette.fg_secondary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_popover(ActivePopover::PermissionPicker, cx);
                                 }))
-                                .child(icon(ICON_SHIELD, 12.5, palette.fg_muted))
-                                .child(runtime_label)
-                                .child(icon(ICON_CHEVRON_DOWN, 12., palette.fg_muted)),
+                                .child(icon(ICON_CROWN, 16., palette.fg_muted))
+                                .child("Poteto"),
                         )
                         .child(
                             div()
-                                .id("plan-mode-toggle")
+                                .id("composer-mic-btn")
                                 .role(Role::Button)
-                                .aria_label(s.plan_mode)
+                                .aria_label("Voice input")
+                                .w(px(28.))
                                 .h(px(28.))
-                                .px_2()
                                 .rounded_lg()
                                 .flex()
                                 .items_center()
-                                .gap_1()
-                                .when(is_plan_mode, |el| el.bg(rgb(palette.info_bg)))
+                                .justify_center()
                                 .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                .text_size(px(12.))
-                                .text_color(rgb(if is_plan_mode {
-                                    palette.info_fg
-                                } else {
-                                    palette.fg_muted
-                                }))
                                 .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    let next = if is_plan_mode { "default" } else { "plan" };
-                                    this.set_interaction_mode(next.to_owned(), cx);
-                                }))
-                                .child(icon(
-                                    ICON_COMPASS,
-                                    12.5,
-                                    if is_plan_mode {
-                                        palette.info_fg
-                                    } else {
-                                        palette.fg_muted
-                                    },
-                                ))
-                                .child(if is_plan_mode {
-                                    s.plan_mode
-                                } else {
-                                    s.default_mode
-                                }),
+                                .child(icon(ICON_MIC, 16., palette.fg_muted)),
                         )
                         .when(is_running && self.state.can_operate(), |bar| {
                             if unresponsive_stop && self.state.environment.supports_force_stop {
@@ -4484,7 +4887,6 @@ impl ChatApp {
                                         .id("force-stop-button")
                                         .role(Role::Button)
                                         .aria_label(s.force_stop)
-                                        .ml_1()
                                         .h(px(32.))
                                         .px_3()
                                         .rounded_full()
@@ -4499,7 +4901,7 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.force_stop_thread(cx);
                                         }))
-                                        .child(icon(ICON_ALERT_CIRCLE, 13.5, 0xffffff))
+                                        .child(icon(ICON_SQUARE_FILL, 11., 0xffffff))
                                         .child(s.force_stop),
                                 )
                             } else {
@@ -4507,12 +4909,7 @@ impl ChatApp {
                                     div()
                                         .id("stop-button")
                                         .role(Role::Button)
-                                        .aria_label(if self.state.stop_in_flight {
-                                            s.stopping
-                                        } else {
-                                            s.stop
-                                        })
-                                        .ml_1()
+                                        .aria_label(s.stop)
                                         .w(px(32.))
                                         .h(px(32.))
                                         .rounded_full()
@@ -4524,67 +4921,71 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stop_active_run(cx);
                                         }))
-                                        .child(icon(ICON_SQUARE_FILL, 12., 0xffffff)),
+                                        .child(icon(ICON_SQUARE_FILL, 11., 0xffffff)),
                                 )
                             }
                         })
-                        .child(if editing_queued {
-                            div()
-                                .id("send-button")
-                                .role(Role::Button)
-                                .aria_label(send_label)
-                                .ml_1()
-                                .h(px(32.))
-                                .px_3()
-                                .rounded_full()
-                                .bg(rgb(palette.primary))
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(12.))
-                                .text_color(rgb(palette.primary_fg))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let text = this.composer.read(cx).text().to_owned();
-                                    this.submit_message(text, None, window, cx);
-                                }))
-                                .child(icon(ICON_CHECK, 13.5, palette.primary_fg))
-                                .child(send_label)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .id("send-button")
-                                .role(Role::Button)
-                                .aria_label(send_label)
-                                .ml_1()
-                                .w(px(32.))
-                                .h(px(32.))
-                                .rounded_full()
-                                .bg(rgb(if send_active {
-                                    palette.primary
+                        .when(
+                            editing_queued
+                                || !(is_running && self.state.can_operate() && !has_sendable),
+                            |bar| {
+                                bar.child(if editing_queued {
+                                    div()
+                                        .id("send-button")
+                                        .role(Role::Button)
+                                        .aria_label(send_label)
+                                        .h(px(32.))
+                                        .px_3()
+                                        .rounded_full()
+                                        .bg(rgb(palette.primary))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(12.))
+                                        .text_color(rgb(palette.primary_fg))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let text = this.composer.read(cx).text().to_owned();
+                                            this.submit_message(text, None, window, cx);
+                                        }))
+                                        .child(icon(ICON_CHECK, 13.5, palette.primary_fg))
+                                        .child(send_label)
+                                        .into_any_element()
                                 } else {
-                                    palette.bg_button_muted
-                                }))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let text = this.composer.read(cx).text().to_owned();
-                                    this.submit_message(text, None, window, cx);
-                                }))
-                                .child(icon(
-                                    ICON_ARROW_UP,
-                                    16.,
-                                    if send_active {
-                                        palette.primary_fg
-                                    } else {
-                                        palette.fg_muted
-                                    },
-                                ))
-                                .into_any_element()
-                        }),
+                                    div()
+                                        .id("send-button")
+                                        .role(Role::Button)
+                                        .aria_label(send_label)
+                                        .w(px(32.))
+                                        .h(px(32.))
+                                        .rounded_full()
+                                        .bg(rgb(if send_active {
+                                            palette.primary
+                                        } else {
+                                            palette.bg_button_muted
+                                        }))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            let text = this.composer.read(cx).text().to_owned();
+                                            this.submit_message(text, None, window, cx);
+                                        }))
+                                        .child(icon(
+                                            ICON_SUBMIT_ARROW,
+                                            14.,
+                                            if send_active {
+                                                palette.primary_fg
+                                            } else {
+                                                palette.fg_muted
+                                            },
+                                        ))
+                                        .into_any_element()
+                                })
+                            },
+                        ),
                 ),
         );
 
@@ -4686,6 +5087,7 @@ impl ChatApp {
             }
             ActivePopover::PermissionPicker => {
                 let current = self.state.active_runtime_mode();
+                let is_plan_mode = self.state.active_interaction_mode() == "plan";
                 let modes = [
                     ("approval-required", s.perm_approval),
                     ("auto-accept-edits", s.perm_auto_edits),
@@ -4741,6 +5143,267 @@ impl ChatApp {
                             }),
                     );
                 }
+                panel = panel
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(1.))
+                            .my_1()
+                            .bg(rgb(palette.border_subtle)),
+                    )
+                    .child(
+                        div()
+                            .id("plan-mode-menu-toggle")
+                            .role(Role::Button)
+                            .aria_label(s.plan_mode)
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let next = if is_plan_mode { "default" } else { "plan" };
+                                this.set_interaction_mode(next.to_owned(), cx);
+                                this.state.active_popover = ActivePopover::None;
+                                cx.notify();
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(ICON_COMPASS, 13.5, palette.fg_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(s.plan_mode),
+                                    ),
+                            )
+                            .when(is_plan_mode, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(palette.primary))
+                                        .child("✓"),
+                                )
+                            }),
+                    );
+                Some(panel.into_any_element())
+            }
+            ActivePopover::SettingsMenu => {
+                let panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("settings-theme-toggle")
+                            .role(Role::Button)
+                            .aria_label("Toggle theme")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let next = this.state.theme.toggle();
+                                this.set_theme(next, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(
+                                        match self.state.theme {
+                                            ThemeMode::Dark => ICON_MOON,
+                                            ThemeMode::Light => ICON_SUN,
+                                        },
+                                        14.,
+                                        palette.fg_muted,
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(match self.state.theme {
+                                                ThemeMode::Dark => s.theme_dark,
+                                                ThemeMode::Light => s.theme_light,
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child("Switch"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-locale-open")
+                            .role(Role::Button)
+                            .aria_label("Language")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.active_popover = ActivePopover::LocalePicker;
+                                cx.notify();
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(icon(ICON_GLOBE, 14., palette.fg_muted))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(self.state.locale.native_name()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(self.state.locale.code().to_uppercase()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-shortcuts-open")
+                            .role(Role::Button)
+                            .aria_label(s.shortcuts)
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.active_popover = ActivePopover::ShortcutsHelp;
+                                cx.notify();
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(ICON_KEYBOARD, 14., palette.fg_muted))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(s.shortcuts),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("settings-open-sail")
+                            .role(Role::Button)
+                            .aria_label("Open Settings in Sail")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.active_popover = ActivePopover::None;
+                                this.open_incumbent(Some("settings"), cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(ICON_EXTERNAL_LINK, 14., palette.fg_muted))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child("Open Settings in Sail"),
+                            ),
+                    );
+                Some(panel.into_any_element())
+            }
+            ActivePopover::ThreadDetailsMenu => {
+                let mut panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1();
+                if self.state.can_operate() && self.state.selected_thread_id.is_some() {
+                    panel = panel.child(
+                        div()
+                            .id("details-fork-thread")
+                            .role(Role::Button)
+                            .aria_label(s.fork)
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.active_popover = ActivePopover::None;
+                                this.fork_thread(None, cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(ICON_GIT_FORK, 14., palette.fg_muted))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(s.fork),
+                            ),
+                    );
+                }
+                panel = panel.child(
+                    div()
+                        .id("details-open-sail")
+                        .role(Role::Button)
+                        .aria_label(s.open_in_sail)
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_md()
+                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.state.active_popover = ActivePopover::None;
+                            this.open_incumbent(None, cx);
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(icon(ICON_EXTERNAL_LINK, 14., palette.fg_muted))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(palette.fg_primary))
+                                .child(s.open_in_sail),
+                        ),
+                );
                 Some(panel.into_any_element())
             }
             ActivePopover::LocalePicker => {
@@ -5094,10 +5757,6 @@ impl Render for ChatApp {
             .state
             .active_thread_shell()
             .is_some_and(|t| t.forked_from.is_some());
-        let branch = self
-            .state
-            .active_thread_shell()
-            .and_then(|t| t.branch.clone());
         let has_selection = self.state.transcript_selection.is_some();
         let any_text_input_focused = self.composer.read(cx).focus.is_focused(window)
             || self.custom_answer_input.read(cx).focus.is_focused(window)
@@ -5166,7 +5825,9 @@ impl Render for ChatApp {
             .on_action(cx.listener(|this, _: &QuickOption9, _, cx| {
                 this.handle_quick_option_key(9, cx);
             }))
-            .child(self.render_sidebar(window, palette, cx))
+            .when(!self.state.sidebar_collapsed, |root| {
+                root.child(self.render_sidebar(window, palette, cx))
+            })
             .child(
                 div()
                     .min_w_0()
@@ -5174,11 +5835,15 @@ impl Render for ChatApp {
                     .flex()
                     .flex_col()
                     .child(
+                        // Exact Sail `ThreadHeader`: h-[52px], pl-5 pr-3, NO bottom border.
+                        // Left: [14x14 ProjectMonogram] Project / Thread title.
+                        // Right: 4 x 28x28 icon buttons (`Maximize2`, `SquareMenu`, `PanelBottom`, `PanelRight`).
                         div()
                             .id("thread-header-bar")
                             .h(px(WORKSPACE_TOPBAR_HEIGHT))
                             .flex_shrink_0()
-                            .px_5()
+                            .pl_5()
+                            .pr(px(13.))
                             .window_control_area(WindowControlArea::Drag)
                             .on_mouse_down(MouseButton::Left, |event, window, _| {
                                 handle_titlebar_mouse_down(event, window);
@@ -5191,23 +5856,62 @@ impl Render for ChatApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap_3()
                                     .min_w_0()
+                                    .when(self.state.sidebar_collapsed, |el| {
+                                        el.child(
+                                            div()
+                                                .id("sidebar-expand-btn")
+                                                .role(Role::Button)
+                                                .aria_label("Expand sidebar")
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.state.sidebar_collapsed = false;
+                                                    cx.notify();
+                                                }))
+                                                .child(icon(
+                                                    ICON_PANEL_LEFT_CLOSE,
+                                                    16.,
+                                                    palette.fg_muted,
+                                                )),
+                                        )
+                                    })
                                     .when_some(project_title, |el, proj| {
-                                        el.child(icon(ICON_FOLDER, 13.5, palette.fg_muted))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(rgb(palette.fg_muted))
-                                                    .child(proj),
-                                            )
-                                            .child(
-                                                div()
-                                                    .px_0p5()
-                                                    .text_size(px(13.))
-                                                    .text_color(rgb(palette.border_strong))
-                                                    .child("/"),
-                                            )
+                                        el.child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .child(render_project_monogram(
+                                                    &proj,
+                                                    14.,
+                                                    palette.bg_canvas,
+                                                    palette,
+                                                ))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(14.))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(rgb(palette.fg_muted))
+                                                        .child(proj),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child("/"),
+                                        )
                                     })
                                     .child(
                                         div()
@@ -5215,23 +5919,10 @@ impl Render for ChatApp {
                                             .role(Role::Heading)
                                             .aria_label(title.clone())
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_size(px(13.5))
+                                            .text_size(px(14.))
                                             .text_color(rgb(palette.fg_primary))
                                             .child(title),
                                     )
-                                    .when_some(branch, |el, br| {
-                                        el.child(
-                                            div()
-                                                .ml_1()
-                                                .px_2()
-                                                .py_0p5()
-                                                .rounded_full()
-                                                .bg(rgb(palette.bg_chip))
-                                                .text_size(px(11.))
-                                                .text_color(rgb(palette.fg_muted))
-                                                .child(br),
-                                        )
-                                    })
                                     .when(is_forked, |el| {
                                         el.child(
                                             div()
@@ -5329,42 +6020,11 @@ impl Render for ChatApp {
                                                 .child(s.clear_selection),
                                         )
                                     })
-                                    .when(
-                                        self.state.can_operate()
-                                            && self.state.selected_thread_id.is_some(),
-                                        |bar| {
-                                            bar.child(
-                                                div()
-                                                    .id("fork-thread-btn")
-                                                    .role(Role::Button)
-                                                    .aria_label(s.fork)
-                                                    .w(px(28.))
-                                                    .h(px(28.))
-                                                    .rounded_lg()
-                                                    .flex()
-                                                    .items_center()
-                                                    .justify_center()
-                                                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                                    .cursor_pointer()
-                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                        cx.stop_propagation()
-                                                    })
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.fork_thread(None, cx);
-                                                    }))
-                                                    .child(icon(
-                                                        ICON_GIT_FORK,
-                                                        14.5,
-                                                        palette.fg_muted,
-                                                    )),
-                                            )
-                                        },
-                                    )
                                     .child(
                                         div()
-                                            .id("header-fallback")
+                                            .id("header-details-btn")
                                             .role(Role::Button)
-                                            .aria_label(s.open_in_sail)
+                                            .aria_label("Toggle thread details panel")
                                             .w(px(28.))
                                             .h(px(28.))
                                             .rounded_lg()
@@ -5377,13 +6037,54 @@ impl Render for ChatApp {
                                                 cx.stop_propagation()
                                             })
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_incumbent(None, cx);
+                                                this.toggle_popover(
+                                                    ActivePopover::ThreadDetailsMenu,
+                                                    cx,
+                                                );
                                             }))
-                                            .child(icon(
-                                                ICON_EXTERNAL_LINK,
-                                                14.5,
-                                                palette.fg_muted,
-                                            )),
+                                            .child(icon(ICON_SQUARE_MENU, 16., palette.fg_muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("header-terminal-btn")
+                                            .role(Role::Button)
+                                            .aria_label("Toggle terminal drawer")
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded_lg()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                            .cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_incumbent(Some("terminal"), cx);
+                                            }))
+                                            .child(icon(ICON_PANEL_BOTTOM, 16., palette.fg_muted)),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("header-diff-btn")
+                                            .role(Role::Button)
+                                            .aria_label("Toggle right panel")
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded_lg()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                            .cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_incumbent(Some("diff"), cx);
+                                            }))
+                                            .child(icon(ICON_PANEL_RIGHT, 16., palette.fg_muted)),
                                     )
                                     .when_some(
                                         self.render_window_controls(window, palette),
