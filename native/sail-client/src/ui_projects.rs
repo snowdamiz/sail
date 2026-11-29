@@ -31,9 +31,9 @@ impl ChatApp {
         let mut group = div()
             .rounded(px(12.0))
             .border_1()
-            .border_color(rgb(palette.border_card))
+            .border_color(rgb(palette.border_subtle))
             .bg(rgb(if palette.is_dark {
-                0x090909
+                0x070707
             } else {
                 palette.bg_card
             }))
@@ -222,7 +222,7 @@ impl ChatApp {
     ) -> AnyElement {
         let start_from_origin = self
             .state
-            .synced_pref_bool("newWorktreesStartFromOrigin", false);
+            .synced_pref_bool("newWorktreesStartFromOrigin", true);
         let branch_naming_mode = self.state.synced_pref_str("branchNamingMode", "static");
         let branch_naming_label = match branch_naming_mode.as_str() {
             "semantic" => "Semantic prefix",
@@ -240,7 +240,7 @@ impl ChatApp {
         let branch_prefix_empty = branch_prefix.is_empty();
         let delete_with_threads = self
             .state
-            .synced_pref_bool("worktreeCleanupDeleteWithDeletedThreads", true);
+            .synced_pref_bool("worktreeCleanupDeleteWithDeletedThreads", false);
         let delete_merged = self
             .state
             .synced_pref_bool("worktreeCleanupDeleteMerged", false);
@@ -489,10 +489,62 @@ impl ChatApp {
                 .is_some_and(|wts| wts.iter().any(|w| !w.is_main && w.path != cwd))
         }) || self.state.worktree_status.is_some();
 
+        let scope_env_label = if self.state.server_label.is_empty() {
+            "This machine".to_owned()
+        } else {
+            self.state.server_label.clone()
+        };
+        let scope_chip_bg = if palette.is_dark { 0x0a0a0a } else { palette.bg_card };
+        let scope_sentence = div()
+            .px_4()
+            .min_h(px(36.0))
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(px(13.5))
+            .text_color(rgb(palette.fg_muted))
+            .child("Applying settings for")
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(palette.border_subtle))
+                    .bg(rgb(scope_chip_bg))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.fg_primary))
+                    .child("All projects")
+                    .child(icon(ICON_CHEVRON_DOWN, 13.0, palette.fg_muted)),
+            )
+            .child("across")
+            .child(
+                div()
+                    .h(px(28.0))
+                    .px_2p5()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(rgb(palette.border_subtle))
+                    .bg(rgb(scope_chip_bg))
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette.fg_primary))
+                    .child(scope_env_label)
+                    .child(icon(ICON_CHEVRON_DOWN, 13.0, palette.fg_muted)),
+            );
+
         let mut root = div()
             .flex()
             .flex_col()
             .gap_6()
+            .child(scope_sentence)
             .child(creation_section)
             .child(branches_section)
             .child(cleanup_section);
@@ -550,9 +602,9 @@ impl ChatApp {
         let mut group = div()
             .rounded(px(12.0))
             .border_1()
-            .border_color(rgb(palette.border_card))
+            .border_color(rgb(palette.border_subtle))
             .bg(rgb(if palette.is_dark {
-                0x090909
+                0x070707
             } else {
                 palette.bg_card
             }))

@@ -11,6 +11,12 @@ import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
+import {
+  auditRustThemeTokens,
+  compareSurfaceStyleParity,
+  extractElectronStyleSpec,
+  formatStyleParityReport,
+} from "./style-parity.mjs";
 
 const __dirname = NodePath.dirname(NodeURL.fileURLToPath(import.meta.url));
 const repoRoot = NodePath.resolve(__dirname, "../../..");
@@ -389,13 +395,11 @@ function startProxy({
           const sendBoatChunk = (values) => {
             if (!activeBoatStreamReqId || client.readyState !== WebSocket.OPEN) return;
             client.send(
-              JSON.stringify([
-                {
-                  _tag: "Chunk",
-                  requestId: activeBoatStreamReqId,
-                  values,
-                },
-              ]),
+              JSON.stringify({
+                _tag: "Chunk",
+                requestId: activeBoatStreamReqId,
+                values,
+              }),
             );
           };
 
@@ -413,9 +417,11 @@ function startProxy({
           });
 
           client.on("message", (data, binary) => {
-            if (!binary) {
+            const rawStr = typeof data === "string" ? data : data.toString("utf8");
+            const trimmedStart = rawStr.trimStart();
+            if (trimmedStart.startsWith("{") || trimmedStart.startsWith("[")) {
               try {
-                const raw = data.toString();
+                const raw = rawStr;
                 const frames = [];
                 for (const part of raw.split("\n")) {
                   const t = part.trim();
@@ -439,10 +445,10 @@ function startProxy({
                     } else if (frame.tag === "subscribeBoats") {
                       control.boatsSubscribeCount += 1;
                       if (boatFixture && boatFixture.enabled) {
-                        activeBoatStreamReqId = String(frame.id);
+                        activeBoatStreamReqId = frame.id;
                         sendBoatChunk([
-                          { type: "status", status: { phase: "connected", error: null } },
-                          { type: "state", state: boatFixture.uiState() },
+                          { _tag: "status", status: { phase: "ready", error: null } },
+                          { _tag: "state", state: boatFixture.uiState() },
                         ]);
                         continue;
                       }
@@ -460,31 +466,29 @@ function startProxy({
                           machine.status = "waking";
                           machine.state = "waking";
                           machine.detail = "Waking";
-                          sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
+                          sendBoatChunk([{ _tag: "state", state: boatFixture.uiState() }]);
                           setTimeout(() => {
                             machine.status = "running";
                             machine.state = "idle";
                             machine.detail = "Idle";
-                            sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
+                            sendBoatChunk([{ _tag: "state", state: boatFixture.uiState() }]);
                           }, 180);
                         } else if (machine && (cmd === "stop" || cmd === "sleep_machine")) {
                           machine.status = "sleeping";
                           machine.state = "asleep";
                           machine.detail = "Asleep";
-                          sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
+                          sendBoatChunk([{ _tag: "state", state: boatFixture.uiState() }]);
                         }
                         if (client.readyState === WebSocket.OPEN) {
                           client.send(
-                            JSON.stringify([
-                              {
-                                _tag: "Exit",
-                                requestId: String(frame.id),
-                                exit: {
-                                  _tag: "Success",
-                                  value: { ok: true, command: cmd, machineId },
-                                },
+                            JSON.stringify({
+                              _tag: "Exit",
+                              requestId: String(frame.id),
+                              exit: {
+                                _tag: "Success",
+                                value: { ok: true, command: cmd, machineId },
                               },
-                            ]),
+                            }),
                           );
                         }
                         continue;
@@ -493,7 +497,7 @@ function startProxy({
                   } else if (
                     frame?._tag === "Interrupt" &&
                     activeBoatStreamReqId &&
-                    String(frame.requestId) === activeBoatStreamReqId
+                    String(frame.requestId) === String(activeBoatStreamReqId)
                   ) {
                     activeBoatStreamReqId = null;
                     continue;
@@ -506,7 +510,9 @@ function startProxy({
                 }
                 if (passthroughFrames.length !== frames.length) {
                   if (upstream.readyState === WebSocket.OPEN) {
-                    upstream.send(JSON.stringify(passthroughFrames), { binary: false });
+                    for (const pf of passthroughFrames) {
+                      upstream.send(JSON.stringify(pf), { binary });
+                    }
                   }
                   return;
                 }
@@ -822,8 +828,11 @@ async function openIncumbentChat(
 }
 
 async function main() {
-  const outDir = process.argv[2] || `/tmp/sail-p06-evidence-${Date.now()}`;
+  const positionalArgs = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+  const outDir = positionalArgs[0] || `/tmp/sail-p06-evidence-${Date.now()}`;
   const videoEnabled = !process.argv.includes("--no-video");
+  const styleOnly = process.argv.includes("--style-only");
+  const styleReportOnly = process.argv.includes("--style-report-only");
   NodeFS.mkdirSync(outDir, { recursive: true });
   const rawDir = NodePath.join(outDir, "raw");
   NodeFS.mkdirSync(rawDir, { recursive: true });
@@ -1028,712 +1037,718 @@ async function main() {
   };
 
   try {
-    console.log("\n--- Lane 1: Project & thread open parity (project-open.png) ---");
-    {
-      const inc = await openIncumbentChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane1-inc"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-      });
-      await inc.page.screenshot({ path: NodePath.join(rawDir, "lane1-incumbent.png") });
-      await inc.context.close();
+    if (!styleOnly) {
+      console.log("\n--- Lane 1: Project & thread open parity (project-open.png) ---");
+      {
+        const inc = await openIncumbentChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane1-inc"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+        });
+        await inc.page.screenshot({ path: NodePath.join(rawDir, "lane1-incumbent.png") });
+        await inc.context.close();
 
-      directProxy.control.resetCounters();
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane1-wasm"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      const ds = await wasm.page.evaluate(() => ({ ...document.documentElement.dataset }));
-      NodeAssert.ok(
-        Number(ds.projects) >= 2,
-        `Expected >= 2 projects in GPUI shell, got ${ds.projects}`,
-      );
-      NodeAssert.equal(ds.thread, alphaThreadId);
-      NodeAssert.equal(
-        directProxy.control.wsUpgradeCount,
-        1,
-        `Expected strictly 1 WebSocket connection, got ${directProxy.control.wsUpgradeCount}`,
-      );
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "project-open.png") });
-
-      // Exercise thread navigation + back/forward history
-      await wasm.page.evaluate((tid) => window.__sailClient.selectThread(tid), betaThreadId);
-      await waitForAttr(wasm.page, "thread", betaThreadId);
-      await wasm.page.evaluate(() => window.__sailClient.navigateBack());
-      await waitForAttr(wasm.page, "thread", alphaThreadId);
-      await wasm.page.evaluate(() => window.__sailClient.navigateForward());
-      await waitForAttr(wasm.page, "thread", betaThreadId);
-      NodeAssert.equal(
-        directProxy.control.wsUpgradeCount,
-        1,
-        "Thread & history navigation must reuse the single WebSocket",
-      );
-      await wasm.context.close();
-
-      summary.lanes.lane1 = {
-        pass: true,
-        projects: Number(ds.projects),
-        threads: Number(ds.threads),
-        wsConnections: 1,
-        backForwardVerified: true,
-      };
-      console.log("PASS Lane 1:", summary.lanes.lane1);
-    }
-
-    console.log("\n--- Lane 2: Command Palette search & open project (project-palette.png) ---");
-    {
-      directProxy.control.resetCounters();
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane2-palette"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      await wasm.page.evaluate(() => {
-        window.__sailClient.openCommandPalette();
-        window.__sailClient.setPaletteQuery("Sail Beta");
-      });
-      await waitForAttr(wasm.page, "modal", "command-palette");
-      await waitForDataset(
-        wasm.page,
-        () => Number(document.documentElement.getAttribute("data-palette-count") || "0") >= 1,
-        undefined,
-        "command palette matches for Sail Beta",
-      );
-      await sleep(250);
-      const paletteBeforeExec = await wasm.page.evaluate(() => ({
-        query: document.documentElement.getAttribute("data-palette-query"),
-        count: Number(document.documentElement.getAttribute("data-palette-count") || "0"),
-        selected: document.documentElement.getAttribute("data-palette-selected"),
-      }));
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "project-palette.png") });
-
-      // Execute top matching project item -> switches to Sail Beta's thread & closes modal
-      await wasm.page.evaluate(() => window.__sailClient.executePaletteSelection());
-      await waitForAttr(wasm.page, "modal", "none");
-      await waitForAttr(wasm.page, "thread", betaThreadId);
-      NodeAssert.equal(directProxy.control.wsUpgradeCount, 1);
-      await wasm.context.close();
-
-      summary.lanes.lane2 = {
-        pass: true,
-        ...paletteBeforeExec,
-        landedThreadId: betaThreadId,
-        wsConnections: 1,
-      };
-      console.log("PASS Lane 2:", summary.lanes.lane2);
-    }
-
-    console.log("\n--- Lane 3: Create and remove disposable worktree (project-worktree.png) ---");
-    {
-      directProxy.control.resetCounters();
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane3-worktree"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      await wasm.page.evaluate((cwd) => {
-        window.__sailClient.openProjects();
-        window.__sailClient.listVcsRefs(cwd);
-      }, projectAlphaDir);
-      await waitForAttr(wasm.page, "modal", "settings");
-      await waitForAttr(wasm.page, "settings-section", "projects");
-      await wasm.page.evaluate(() => window.__sailClient.openSettings("worktrees"));
-      await waitForAttr(wasm.page, "settings-section", "worktrees");
-      await sleep(400);
-
-      const wtBranch = "p06-disposable-wt";
-      const beforeCreateCount = directProxy.control.vcsCreateWorktreeCount;
-      await wasm.page.evaluate(
-        ([cwd, br]) => window.__sailClient.createWorktree(cwd, "main", br),
-        [projectAlphaDir, wtBranch],
-      );
-      await waitForDataset(
-        wasm.page,
-        () =>
-          (document.documentElement.getAttribute("data-worktree-status") || "")
-            .toLowerCase()
-            .includes("created"),
-        undefined,
-        "worktree created status",
-      );
-      await sleep(300);
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "project-worktree.png") });
-
-      // Verify real git worktree exists on disk
-      const wtListOut = NodeChildProcess.execFileSync(
-        "git",
-        ["-C", projectAlphaDir, "worktree", "list", "--porcelain"],
-        { encoding: "utf8" },
-      );
-      const wtPathMatch = wtListOut
-        .split("\n\n")
-        .map((blk) => {
-          const pathLine = blk.split("\n").find((l) => l.startsWith("worktree "));
-          const branchLine = blk.split("\n").find((l) => l.startsWith("branch "));
-          return {
-            path: pathLine?.slice("worktree ".length).trim(),
-            branch: branchLine?.slice("branch ".length).trim(),
-          };
-        })
-        .find((entry) => entry.branch?.endsWith(`/${wtBranch}`));
-      NodeAssert.ok(
-        wtPathMatch?.path && NodeFS.existsSync(wtPathMatch.path),
-        `Expected real git worktree on disk for ${wtBranch}, got:\n${wtListOut}`,
-      );
-
-      // Now remove the disposable worktree via GPUI RPC!
-      const beforeRemoveCount = directProxy.control.vcsRemoveWorktreeCount;
-      await wasm.page.evaluate(
-        ([cwd, wtPath]) => window.__sailClient.removeWorktree(cwd, wtPath, true),
-        [projectAlphaDir, wtPathMatch.path],
-      );
-      await waitForDataset(
-        wasm.page,
-        () =>
-          (document.documentElement.getAttribute("data-worktree-status") || "")
-            .toLowerCase()
-            .includes("removed"),
-        undefined,
-        "worktree removed status",
-      );
-      await sleep(250);
-      const wtListAfter = NodeChildProcess.execFileSync(
-        "git",
-        ["-C", projectAlphaDir, "worktree", "list", "--porcelain"],
-        { encoding: "utf8" },
-      );
-      NodeAssert.ok(
-        !wtListAfter.includes(wtPathMatch.path),
-        `Expected worktree ${wtPathMatch.path} removed from git`,
-      );
-      NodeAssert.ok(directProxy.control.vcsCreateWorktreeCount > beforeCreateCount);
-      NodeAssert.ok(directProxy.control.vcsRemoveWorktreeCount > beforeRemoveCount);
-      NodeAssert.equal(directProxy.control.wsUpgradeCount, 1);
-      await wasm.context.close();
-
-      summary.lanes.lane3 = {
-        pass: true,
-        createdWorktreePath: wtPathMatch.path,
-        removedFromDisk: true,
-        wsConnections: 1,
-      };
-      console.log("PASS Lane 3:", summary.lanes.lane3);
-    }
-
-    console.log("\n--- Lane 4: Pair direct hosts & verify identity (env-direct.png) ---");
-    {
-      directProxy.control.resetCounters();
-      host2Proxy.control.resetCounters();
-      const host2Token = secondary.mintBearer("p06-lane4-host2");
-
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane4-primary"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-
-      // 1. Register LAN + SSH routes in catalog and pair real Host 2 (Tailscale-style HTTPS direct host)
-      await wasm.page.evaluate(
-        ({ h2EnvId, h2Origin, h2Tok }) => {
-          window.__sailClient.pairDirectEnvironment(
-            "env-lan-studio",
-            "Mac Studio (LAN)",
-            "https://192.168.1.42:3773",
-            undefined,
-            undefined,
-          );
-          window.__sailClient.pairDirectEnvironment(
-            "env-ssh-buildbox",
-            "Linux Buildbox (SSH)",
-            "",
-            undefined,
-            "buildbox.internal",
-          );
-          // Switch live to real Host 2 with its verified environmentId & bearer token!
-          window.__sailClient.pairDirectEnvironment(
-            h2EnvId,
-            "Tailscale Host Two",
-            h2Origin,
-            h2Tok,
-            undefined,
-          );
-        },
-        { h2EnvId: secondary.envId, h2Origin: host2Proxy.origin, h2Tok: host2Token },
-      );
-
-      // Verify client verified /.well-known/t3/environment on Host 2 and switched live!
-      await waitForAttr(wasm.page, "env-id", secondary.envId);
-      await waitForAttr(wasm.page, "connection", "live");
-      await waitForDataset(
-        wasm.page,
-        (expectedTid) => document.documentElement.getAttribute("data-thread") === expectedTid,
-        host2ThreadId,
-        "Host 2 thread loaded after route switch",
-      );
-      NodeAssert.ok(
-        host2Proxy.control.wellKnownHits >= 1,
-        "Expected /.well-known/t3/environment identity verification on Host 2",
-      );
-      NodeAssert.equal(
-        host2Proxy.control.wsUpgradeCount,
-        1,
-        `Expected strictly 1 WS on Host 2, got ${host2Proxy.control.wsUpgradeCount}`,
-      );
-
-      // Open Settings -> Environments to inspect all paired direct hosts (Local, LAN, SSH, Tailscale)
-      await wasm.page.evaluate(() => window.__sailClient.openSettings("environments"));
-      await waitForAttr(wasm.page, "settings-section", "environments");
-      await sleep(300);
-      const envStats = await wasm.page.evaluate(() => ({
-        activeEnvId: document.documentElement.getAttribute("data-env-id"),
-        envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
-        directEnvCount: Number(
-          document.documentElement.getAttribute("data-direct-env-count") || "0",
-        ),
-        routeVerifyError: document.documentElement.getAttribute("data-route-verify-error"),
-      }));
-      NodeAssert.ok(
-        envStats.directEnvCount >= 4,
-        `Expected >=4 direct hosts: ${JSON.stringify(envStats)}`,
-      );
-      NodeAssert.equal(envStats.routeVerifyError, "");
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "env-direct.png") });
-
-      // Negative check: verify identity mismatch is rejected!
-      await wasm.page.evaluate(
-        ({ h2Origin, h2Tok }) => {
-          window.__sailClient.pairDirectEnvironment(
-            "env-forged-mismatch",
-            "Spoofed Host",
-            h2Origin,
-            h2Tok,
-            undefined,
-          );
-        },
-        { h2Origin: host2Proxy.origin, h2Tok: host2Token },
-      );
-      await waitForDataset(
-        wasm.page,
-        () => (document.documentElement.getAttribute("data-route-verify-error") || "").length > 0,
-        undefined,
-        "identity mismatch rejected",
-      );
-      const mismatchErr = await wasm.page.evaluate(() =>
-        document.documentElement.getAttribute("data-route-verify-error"),
-      );
-      await wasm.context.close();
-
-      summary.lanes.lane4 = {
-        pass: true,
-        ...envStats,
-        host2WellKnownHits: host2Proxy.control.wellKnownHits,
-        host2WsConnections: host2Proxy.control.wsUpgradeCount,
-        identityMismatchRejected: mismatchErr,
-      };
-      console.log("PASS Lane 4:", summary.lanes.lane4);
-    }
-
-    console.log(
-      "\n--- Lane 5: T3 Connect cloud account switch with direct hosts intact (env-cloud.png) ---",
-    );
-    {
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane5-cloud"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      // Register an extra direct host before cloud sign-in
-      await wasm.page.evaluate(() => {
-        window.__sailClient.pairDirectEnvironment(
-          "env-direct-lan-keep",
-          "Studio Direct (LAN)",
-          "https://192.168.1.99:3773",
-          undefined,
-          undefined,
+        directProxy.control.resetCounters();
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane1-wasm"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        const ds = await wasm.page.evaluate(() => ({ ...document.documentElement.dataset }));
+        NodeAssert.ok(
+          Number(ds.projects) >= 2,
+          `Expected >= 2 projects in GPUI shell, got ${ds.projects}`,
         );
-      });
-      await sleep(150);
-      const directBefore = await wasm.page.evaluate(() =>
-        Number(document.documentElement.getAttribute("data-direct-env-count") || "0"),
-      );
-      NodeAssert.ok(directBefore >= 2);
+        NodeAssert.equal(ds.thread, alphaThreadId);
+        NodeAssert.equal(
+          directProxy.control.wsUpgradeCount,
+          1,
+          `Expected strictly 1 WebSocket connection, got ${directProxy.control.wsUpgradeCount}`,
+        );
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "project-open.png") });
 
-      // Sign in Cloud Account A with 2 relay hosts
-      await wasm.page.evaluate((relayOrigin) => {
-        window.__sailClient.switchCloudAccount("acct-alpha", "alex@sail.dev", "Alex Alpha", [
-          {
-            environmentId: "env-relay-a1",
-            label: "Alpha Relay East",
-            relayBaseUrl: relayOrigin,
-            hostId: "host-a1",
-          },
-          {
-            environmentId: "env-relay-a2",
-            label: "Alpha Relay West",
-            relayBaseUrl: relayOrigin,
-            hostId: "host-a2",
-          },
-        ]);
-      }, relayProxy.origin);
-      await waitForAttr(wasm.page, "cloud-account", "acct-alpha");
-      const afterAccountA = await wasm.page.evaluate(() => ({
-        cloudAccount: document.documentElement.getAttribute("data-cloud-account"),
-        envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
-        directEnvCount: Number(
-          document.documentElement.getAttribute("data-direct-env-count") || "0",
-        ),
-      }));
-      NodeAssert.equal(afterAccountA.directEnvCount, directBefore);
-      NodeAssert.equal(afterAccountA.envCount, directBefore + 2);
+        // Exercise thread navigation + back/forward history
+        await wasm.page.evaluate((tid) => window.__sailClient.selectThread(tid), betaThreadId);
+        await waitForAttr(wasm.page, "thread", betaThreadId);
+        await wasm.page.evaluate(() => window.__sailClient.navigateBack());
+        await waitForAttr(wasm.page, "thread", alphaThreadId);
+        await wasm.page.evaluate(() => window.__sailClient.navigateForward());
+        await waitForAttr(wasm.page, "thread", betaThreadId);
+        NodeAssert.equal(
+          directProxy.control.wsUpgradeCount,
+          1,
+          "Thread & history navigation must reuse the single WebSocket",
+        );
+        await wasm.context.close();
 
-      // Switch to Cloud Account B with 1 relay host -> Account A relays replaced, direct hosts UNTOUCHED!
-      await wasm.page.evaluate((relayOrigin) => {
-        window.__sailClient.switchCloudAccount("acct-beta", "blair@sail.dev", "Blair Beta", [
-          {
-            environmentId: "env-relay-b1",
-            label: "Beta Connect EU",
-            relayBaseUrl: relayOrigin,
-            hostId: "host-b1",
-          },
-        ]);
-        window.__sailClient.openSettings("environments");
-      }, relayProxy.origin);
-      await waitForAttr(wasm.page, "cloud-account", "acct-beta");
-      await waitForAttr(wasm.page, "settings-section", "environments");
-      await sleep(300);
-      const afterAccountB = await wasm.page.evaluate(() => ({
-        cloudAccount: document.documentElement.getAttribute("data-cloud-account"),
-        envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
-        directEnvCount: Number(
-          document.documentElement.getAttribute("data-direct-env-count") || "0",
-        ),
-      }));
-      NodeAssert.equal(
-        afterAccountB.directEnvCount,
-        directBefore,
-        "Direct environments must stay intact on cloud account switch!",
-      );
-      NodeAssert.equal(
-        afterAccountB.envCount,
-        directBefore + 1,
-        "Account A relay hosts must be replaced by Account B relay hosts!",
-      );
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "env-cloud.png") });
-      await wasm.context.close();
-
-      summary.lanes.lane5 = {
-        pass: true,
-        directBefore,
-        afterAccountA,
-        afterAccountB,
-      };
-      console.log("PASS Lane 5:", summary.lanes.lane5);
-    }
-
-    console.log("\n--- Lane 6: Boats wake & forwarded thread over single WS (env-boat.png) ---");
-    {
-      boatFixture.machines[0].status = "sleeping";
-      directProxy.control.resetCounters();
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane6-boat"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      await wasm.page.evaluate(() => window.__sailClient.openBoats());
-      await waitForAttr(wasm.page, "workspace-view", "boats");
-      await waitForAttr(wasm.page, "modal", "none");
-      await waitForAttr(wasm.page, "boat-status", "sleeping");
-      await waitForDataset(
-        wasm.page,
-        () => Number(document.documentElement.getAttribute("data-boat-count") || "0") >= 1,
-        undefined,
-        "sleeping boat machine listed",
-      );
-
-      // Wake sleeping Boat over the SAME single WebSocket!
-      await wasm.page.evaluate(() => window.__sailClient.wakeBoatMachine("boat-p06-prod"));
-      await waitForAttr(wasm.page, "boat-status", "running");
-      await sleep(300);
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "env-boat.png") });
-
-      // Open forwarded Boat thread and verify history + ready state
-      await wasm.page.evaluate(
-        ([mid, tid]) => window.__sailClient.openBoatThread(mid, tid),
-        ["boat-p06-prod", boatThreadId],
-      );
-      await waitForAttr(wasm.page, "workspace-view", "chat");
-      await waitForAttr(wasm.page, "modal", "none");
-      await waitForAttr(wasm.page, "thread", boatThreadId);
-      await waitForDataset(
-        wasm.page,
-        () => Number(document.documentElement.getAttribute("data-timeline-count") || "0") >= 2,
-        undefined,
-        "forwarded boat thread history visible",
-      );
-      NodeAssert.equal(
-        directProxy.control.wsUpgradeCount,
-        1,
-        `Boats stream + wake must use 0 extra WebSockets, got ${directProxy.control.wsUpgradeCount}`,
-      );
-      await wasm.context.close();
-
-      summary.lanes.lane6 = {
-        pass: true,
-        boatMachineId: "boat-p06-prod",
-        transitionedTo: "running",
-        forwardedThreadId: boatThreadId,
-        wsConnections: directProxy.control.wsUpgradeCount,
-      };
-      console.log("PASS Lane 6:", summary.lanes.lane6);
-    }
-
-    console.log("\n--- Lane 7: Synced vs device-local preferences (project-pref.png) ---");
-    {
-      const clientA = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane7-clientA"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      const clientB = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane7-clientB"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-
-      const updatesBefore = directProxy.control.updateSettingsCount;
-      // On Client A: change synced preference (chatWidth="wide") AND local preference (theme="light")
-      await clientA.page.evaluate(() => {
-        window.__sailClient.setSyncedPreference("chatWidth", "wide");
-        window.__sailClient.setTheme("light");
-        window.__sailClient.setNotificationMode("off");
-        window.__sailClient.openSettings("appearance");
-      });
-      await waitForAttr(clientA.page, "synced-chat-width", "wide");
-      await waitForAttr(clientA.page, "theme", "light");
-
-      // Verify Client B receives synced chatWidth="wide" from server while keeping local theme="dark"!
-      await waitForAttr(clientB.page, "synced-chat-width", "wide");
-      await clientB.page.evaluate(() => window.__sailClient.openSettings("appearance"));
-      await waitForAttr(clientB.page, "settings-section", "appearance");
-      await sleep(300);
-
-      const stateA = await clientA.page.evaluate(() => ({
-        syncedChatWidth: document.documentElement.getAttribute("data-synced-chat-width"),
-        theme: document.documentElement.getAttribute("data-theme"),
-      }));
-      const stateB = await clientB.page.evaluate(() => ({
-        syncedChatWidth: document.documentElement.getAttribute("data-synced-chat-width"),
-        theme: document.documentElement.getAttribute("data-theme"),
-      }));
-      NodeAssert.equal(stateA.syncedChatWidth, "wide");
-      NodeAssert.equal(stateA.theme, "light");
-      NodeAssert.equal(stateB.syncedChatWidth, "wide", "Client B must receive synced preference!");
-      NodeAssert.equal(stateB.theme, "dark", "Client B local theme must remain untouched!");
-      NodeAssert.ok(directProxy.control.updateSettingsCount > updatesBefore);
-
-      await clientB.page.screenshot({ path: NodePath.join(outDir, "project-pref.png") });
-
-      // Reset synced chatWidth back to normal so subsequent lanes start clean
-      await clientA.page.evaluate(() => {
-        window.__sailClient.setSyncedPreference("chatWidth", "comfortable");
-      });
-      await waitForAttr(clientB.page, "synced-chat-width", "comfortable");
-      await clientA.context.close();
-      await clientB.context.close();
-
-      summary.lanes.lane7 = {
-        pass: true,
-        clientA: stateA,
-        clientB: stateB,
-      };
-      console.log("PASS Lane 7:", summary.lanes.lane7);
-    }
-
-    console.log(
-      "\n--- Lane 8: Revoke paired session & persist across restart (env-revoke.png) ---",
-    );
-    {
-      const storageStatePath = NodePath.join(rawDir, "lane8-revoked-storage.json");
-      const revokeBefore = directProxy.control.revokeHits;
-
-      const wasm1 = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane8-revoke"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      await wasm1.page.evaluate(() =>
-        window.__sailClient.revokeActiveEnvironment("Session revoked for P06 verification"),
-      );
-      await waitForAttr(wasm1.page, "connection", "revoked");
-      await waitForAttr(wasm1.page, "env-revoked", "true");
-      await sleep(300);
-      NodeAssert.ok(
-        directProxy.control.revokeHits > revokeBefore,
-        "Expected POST /api/auth/clients/revoke hit on server",
-      );
-      await wasm1.context.storageState({ path: storageStatePath });
-      await wasm1.context.close();
-
-      // Restart fresh browser context with persisted storageState (NO fresh credential!)
-      // Revoked state + re-pair screen MUST appear immediately!
-      const wasm2 = await openWasmChat(browser, directProxy.origin, {
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-        storageState: storageStatePath,
-        waitLive: false,
-      });
-      await waitForAttr(wasm2.page, "connection", "revoked");
-      await waitForAttr(wasm2.page, "env-revoked", "true");
-      await sleep(350);
-      await wasm2.page.screenshot({ path: NodePath.join(outDir, "env-revoke.png") });
-      await wasm2.context.close();
-
-      summary.lanes.lane8 = {
-        pass: true,
-        serverRevokeEndpointHit: true,
-        persistedRevokedAcrossRestart: true,
-      };
-      console.log("PASS Lane 8:", summary.lanes.lane8);
-    }
-
-    console.log(
-      "\n--- Lane 9: Deep link activation & token URL scrubbing (project-deep-link.png) ---",
-    );
-    {
-      // First verify copyThreadDeepLink generates canonical sail:// URL
-      const wasmCopy = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane9-copy"),
-        threadId: betaThreadId,
-        envId: primary.envId,
-      });
-      await wasmCopy.page.evaluate(() => window.__sailClient.copyThreadDeepLink());
-      await sleep(150);
-      const copiedLink = await wasmCopy.page.evaluate(() => window.__sailLastCopiedText || "");
-      NodeAssert.ok(
-        copiedLink.startsWith("sail://threads/") && copiedLink.includes(betaThreadId),
-        `Unexpected copied thread deep link: ${copiedLink}`,
-      );
-      await wasmCopy.context.close();
-
-      // Open via deepLink + sensitive credential in URL -> MUST land on betaThreadId & scrub URL!
-      const freshCred = primary.mintPairing("p06-lane9-deeplink");
-      const wasm = await openWasmChat(browser, directProxy.origin, {
-        credential: freshCred,
-        envId: primary.envId,
-        deepLink: copiedLink,
-        theme: "dark",
-        locale: "en",
-      });
-      await waitForAttr(wasm.page, "thread", betaThreadId);
-      await sleep(300);
-
-      const dlState = await wasm.page.evaluate(() => ({
-        href: location.href,
-        threadId: document.documentElement.getAttribute("data-thread"),
-        focus: document.documentElement.getAttribute("data-focus"),
-      }));
-      NodeAssert.equal(dlState.threadId, betaThreadId);
-      NodeAssert.ok(
-        !dlState.href.includes(freshCred) && !dlState.href.includes("credential="),
-        `Sensitive credential was NOT scrubbed from URL: ${dlState.href}`,
-      );
-      await wasm.page.screenshot({ path: NodePath.join(outDir, "project-deep-link.png") });
-      await wasm.context.close();
-
-      summary.lanes.lane9 = {
-        pass: true,
-        copiedLink,
-        landedThreadId: dlState.threadId,
-        urlScrubbed: true,
-      };
-      console.log("PASS Lane 9:", summary.lanes.lane9);
-    }
-
-    console.log("\n--- Lane 10: Locales & keybinding rebinding (project-i18n.png) ---");
-    {
-      const storageStatePath = NodePath.join(rawDir, "lane10-i18n-storage.json");
-      const kbBefore = directProxy.control.upsertKeybindingCount;
-
-      const wasm1 = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane10-i18n-1"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        theme: "dark",
-        locale: "en",
-      });
-      await wasm1.page.evaluate(() => window.__sailClient.openSettings("keybindings"));
-      await waitForAttr(wasm1.page, "settings-section", "keybindings");
-
-      // Cycle across all 7 locales to verify zero crashes/missing strings, settling on French then Russian
-      for (const loc of ["es", "de", "pt-BR", "sv", "fr"]) {
-        await wasm1.page.evaluate((l) => window.__sailClient.setLocale(l), loc);
-        await waitForAttr(wasm1.page, "locale", loc);
+        summary.lanes.lane1 = {
+          pass: true,
+          projects: Number(ds.projects),
+          threads: Number(ds.threads),
+          wsConnections: 1,
+          backForwardVerified: true,
+        };
+        console.log("PASS Lane 1:", summary.lanes.lane1);
       }
-      await sleep(200);
-      await wasm1.page.screenshot({ path: NodePath.join(rawDir, "lane10-fr.png") });
 
-      // Switch to Russian ("ru") and rebind commandPalette.open -> mod+shift+p
-      await wasm1.page.evaluate(() => {
-        window.__sailClient.setLocale("ru");
-        window.__sailClient.rebindKeybinding("commandPalette.toggle", "mod+shift+k");
-      });
-      await waitForAttr(wasm1.page, "locale", "ru");
-      await waitForAttr(wasm1.page, "keybinding-palette", "mod+shift+k");
-      await sleep(300);
-      NodeAssert.ok(
-        directProxy.control.upsertKeybindingCount > kbBefore,
-        "Expected server.upsertKeybinding RPC sent to server",
+      console.log("\n--- Lane 2: Command Palette search & open project (project-palette.png) ---");
+      {
+        directProxy.control.resetCounters();
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane2-palette"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        await wasm.page.evaluate(() => {
+          window.__sailClient.openCommandPalette();
+          window.__sailClient.setPaletteQuery("Sail Beta");
+        });
+        await waitForAttr(wasm.page, "modal", "command-palette");
+        await waitForDataset(
+          wasm.page,
+          () => Number(document.documentElement.getAttribute("data-palette-count") || "0") >= 1,
+          undefined,
+          "command palette matches for Sail Beta",
+        );
+        await sleep(250);
+        const paletteBeforeExec = await wasm.page.evaluate(() => ({
+          query: document.documentElement.getAttribute("data-palette-query"),
+          count: Number(document.documentElement.getAttribute("data-palette-count") || "0"),
+          selected: document.documentElement.getAttribute("data-palette-selected"),
+        }));
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "project-palette.png") });
+
+        // Execute top matching project item -> switches to Sail Beta's thread & closes modal
+        await wasm.page.evaluate(() => window.__sailClient.executePaletteSelection());
+        await waitForAttr(wasm.page, "modal", "none");
+        await waitForAttr(wasm.page, "thread", betaThreadId);
+        NodeAssert.equal(directProxy.control.wsUpgradeCount, 1);
+        await wasm.context.close();
+
+        summary.lanes.lane2 = {
+          pass: true,
+          ...paletteBeforeExec,
+          landedThreadId: betaThreadId,
+          wsConnections: 1,
+        };
+        console.log("PASS Lane 2:", summary.lanes.lane2);
+      }
+
+      console.log("\n--- Lane 3: Create and remove disposable worktree (project-worktree.png) ---");
+      {
+        directProxy.control.resetCounters();
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane3-worktree"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        await wasm.page.evaluate((cwd) => {
+          window.__sailClient.openProjects();
+          window.__sailClient.listVcsRefs(cwd);
+        }, projectAlphaDir);
+        await waitForAttr(wasm.page, "modal", "settings");
+        await waitForAttr(wasm.page, "settings-section", "projects");
+        await wasm.page.evaluate(() => window.__sailClient.openSettings("worktrees"));
+        await waitForAttr(wasm.page, "settings-section", "worktrees");
+        await sleep(400);
+
+        const wtBranch = "p06-disposable-wt";
+        const beforeCreateCount = directProxy.control.vcsCreateWorktreeCount;
+        await wasm.page.evaluate(
+          ([cwd, br]) => window.__sailClient.createWorktree(cwd, "main", br),
+          [projectAlphaDir, wtBranch],
+        );
+        await waitForDataset(
+          wasm.page,
+          () =>
+            (document.documentElement.getAttribute("data-worktree-status") || "")
+              .toLowerCase()
+              .includes("created"),
+          undefined,
+          "worktree created status",
+        );
+        await sleep(300);
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "project-worktree.png") });
+
+        // Verify real git worktree exists on disk
+        const wtListOut = NodeChildProcess.execFileSync(
+          "git",
+          ["-C", projectAlphaDir, "worktree", "list", "--porcelain"],
+          { encoding: "utf8" },
+        );
+        const wtPathMatch = wtListOut
+          .split("\n\n")
+          .map((blk) => {
+            const pathLine = blk.split("\n").find((l) => l.startsWith("worktree "));
+            const branchLine = blk.split("\n").find((l) => l.startsWith("branch "));
+            return {
+              path: pathLine?.slice("worktree ".length).trim(),
+              branch: branchLine?.slice("branch ".length).trim(),
+            };
+          })
+          .find((entry) => entry.branch?.endsWith(`/${wtBranch}`));
+        NodeAssert.ok(
+          wtPathMatch?.path && NodeFS.existsSync(wtPathMatch.path),
+          `Expected real git worktree on disk for ${wtBranch}, got:\n${wtListOut}`,
+        );
+
+        // Now remove the disposable worktree via GPUI RPC!
+        const beforeRemoveCount = directProxy.control.vcsRemoveWorktreeCount;
+        await wasm.page.evaluate(
+          ([cwd, wtPath]) => window.__sailClient.removeWorktree(cwd, wtPath, true),
+          [projectAlphaDir, wtPathMatch.path],
+        );
+        await waitForDataset(
+          wasm.page,
+          () =>
+            (document.documentElement.getAttribute("data-worktree-status") || "")
+              .toLowerCase()
+              .includes("removed"),
+          undefined,
+          "worktree removed status",
+        );
+        await sleep(250);
+        const wtListAfter = NodeChildProcess.execFileSync(
+          "git",
+          ["-C", projectAlphaDir, "worktree", "list", "--porcelain"],
+          { encoding: "utf8" },
+        );
+        NodeAssert.ok(
+          !wtListAfter.includes(wtPathMatch.path),
+          `Expected worktree ${wtPathMatch.path} removed from git`,
+        );
+        NodeAssert.ok(directProxy.control.vcsCreateWorktreeCount > beforeCreateCount);
+        NodeAssert.ok(directProxy.control.vcsRemoveWorktreeCount > beforeRemoveCount);
+        NodeAssert.equal(directProxy.control.wsUpgradeCount, 1);
+        await wasm.context.close();
+
+        summary.lanes.lane3 = {
+          pass: true,
+          createdWorktreePath: wtPathMatch.path,
+          removedFromDisk: true,
+          wsConnections: 1,
+        };
+        console.log("PASS Lane 3:", summary.lanes.lane3);
+      }
+
+      console.log("\n--- Lane 4: Pair direct hosts & verify identity (env-direct.png) ---");
+      {
+        directProxy.control.resetCounters();
+        host2Proxy.control.resetCounters();
+        const host2Token = secondary.mintBearer("p06-lane4-host2");
+
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane4-primary"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+
+        // 1. Register LAN + SSH routes in catalog and pair real Host 2 (Tailscale-style HTTPS direct host)
+        await wasm.page.evaluate(
+          ({ h2EnvId, h2Origin, h2Tok }) => {
+            window.__sailClient.pairDirectEnvironment(
+              "env-lan-studio",
+              "Mac Studio (LAN)",
+              "https://192.168.1.42:3773",
+              undefined,
+              undefined,
+            );
+            window.__sailClient.pairDirectEnvironment(
+              "env-ssh-buildbox",
+              "Linux Buildbox (SSH)",
+              "",
+              undefined,
+              "buildbox.internal",
+            );
+            // Switch live to real Host 2 with its verified environmentId & bearer token!
+            window.__sailClient.pairDirectEnvironment(
+              h2EnvId,
+              "Tailscale Host Two",
+              h2Origin,
+              h2Tok,
+              undefined,
+            );
+          },
+          { h2EnvId: secondary.envId, h2Origin: host2Proxy.origin, h2Tok: host2Token },
+        );
+
+        // Verify client verified /.well-known/t3/environment on Host 2 and switched live!
+        await waitForAttr(wasm.page, "env-id", secondary.envId);
+        await waitForAttr(wasm.page, "connection", "live");
+        await waitForDataset(
+          wasm.page,
+          (expectedTid) => document.documentElement.getAttribute("data-thread") === expectedTid,
+          host2ThreadId,
+          "Host 2 thread loaded after route switch",
+        );
+        NodeAssert.ok(
+          host2Proxy.control.wellKnownHits >= 1,
+          "Expected /.well-known/t3/environment identity verification on Host 2",
+        );
+        NodeAssert.equal(
+          host2Proxy.control.wsUpgradeCount,
+          1,
+          `Expected strictly 1 WS on Host 2, got ${host2Proxy.control.wsUpgradeCount}`,
+        );
+
+        // Open Settings -> Environments to inspect all paired direct hosts (Local, LAN, SSH, Tailscale)
+        await wasm.page.evaluate(() => window.__sailClient.openSettings("environments"));
+        await waitForAttr(wasm.page, "settings-section", "environments");
+        await sleep(300);
+        const envStats = await wasm.page.evaluate(() => ({
+          activeEnvId: document.documentElement.getAttribute("data-env-id"),
+          envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
+          directEnvCount: Number(
+            document.documentElement.getAttribute("data-direct-env-count") || "0",
+          ),
+          routeVerifyError: document.documentElement.getAttribute("data-route-verify-error"),
+        }));
+        NodeAssert.ok(
+          envStats.directEnvCount >= 4,
+          `Expected >=4 direct hosts: ${JSON.stringify(envStats)}`,
+        );
+        NodeAssert.equal(envStats.routeVerifyError, "");
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "env-direct.png") });
+
+        // Negative check: verify identity mismatch is rejected!
+        await wasm.page.evaluate(
+          ({ h2Origin, h2Tok }) => {
+            window.__sailClient.pairDirectEnvironment(
+              "env-forged-mismatch",
+              "Spoofed Host",
+              h2Origin,
+              h2Tok,
+              undefined,
+            );
+          },
+          { h2Origin: host2Proxy.origin, h2Tok: host2Token },
+        );
+        await waitForDataset(
+          wasm.page,
+          () => (document.documentElement.getAttribute("data-route-verify-error") || "").length > 0,
+          undefined,
+          "identity mismatch rejected",
+        );
+        const mismatchErr = await wasm.page.evaluate(() =>
+          document.documentElement.getAttribute("data-route-verify-error"),
+        );
+        await wasm.context.close();
+
+        summary.lanes.lane4 = {
+          pass: true,
+          ...envStats,
+          host2WellKnownHits: host2Proxy.control.wellKnownHits,
+          host2WsConnections: host2Proxy.control.wsUpgradeCount,
+          identityMismatchRejected: mismatchErr,
+        };
+        console.log("PASS Lane 4:", summary.lanes.lane4);
+      }
+
+      console.log(
+        "\n--- Lane 5: T3 Connect cloud account switch with direct hosts intact (env-cloud.png) ---",
       );
-      await wasm1.page.screenshot({ path: NodePath.join(outDir, "project-i18n.png") });
-      await wasm1.context.storageState({ path: storageStatePath });
-      await wasm1.context.close();
+      {
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane5-cloud"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        // Register an extra direct host before cloud sign-in
+        await wasm.page.evaluate(() => {
+          window.__sailClient.pairDirectEnvironment(
+            "env-direct-lan-keep",
+            "Studio Direct (LAN)",
+            "https://192.168.1.99:3773",
+            undefined,
+            undefined,
+          );
+        });
+        await sleep(150);
+        const directBefore = await wasm.page.evaluate(() =>
+          Number(document.documentElement.getAttribute("data-direct-env-count") || "0"),
+        );
+        NodeAssert.ok(directBefore >= 2);
 
-      // Reload fresh session and verify Russian locale + rebound keybinding persist!
-      const wasm2 = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-lane10-i18n-2"),
-        threadId: alphaThreadId,
-        envId: primary.envId,
-        storageState: storageStatePath,
-      });
-      await waitForAttr(wasm2.page, "locale", "ru");
-      await waitForAttr(wasm2.page, "keybinding-palette", "mod+shift+k");
-      // Reset keybinding back to mod+k for clean subsequent runs
-      await wasm2.page.evaluate(() => {
-        window.__sailClient.resetKeybinding("commandPalette.toggle");
-      });
-      await sleep(200);
-      await wasm2.context.close();
+        // Sign in Cloud Account A with 2 relay hosts
+        await wasm.page.evaluate((relayOrigin) => {
+          window.__sailClient.switchCloudAccount("acct-alpha", "alex@sail.dev", "Alex Alpha", [
+            {
+              environmentId: "env-relay-a1",
+              label: "Alpha Relay East",
+              relayBaseUrl: relayOrigin,
+              hostId: "host-a1",
+            },
+            {
+              environmentId: "env-relay-a2",
+              label: "Alpha Relay West",
+              relayBaseUrl: relayOrigin,
+              hostId: "host-a2",
+            },
+          ]);
+        }, relayProxy.origin);
+        await waitForAttr(wasm.page, "cloud-account", "acct-alpha");
+        const afterAccountA = await wasm.page.evaluate(() => ({
+          cloudAccount: document.documentElement.getAttribute("data-cloud-account"),
+          envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
+          directEnvCount: Number(
+            document.documentElement.getAttribute("data-direct-env-count") || "0",
+          ),
+        }));
+        NodeAssert.equal(afterAccountA.directEnvCount, directBefore);
+        NodeAssert.equal(afterAccountA.envCount, directBefore + 2);
 
-      summary.lanes.lane10 = {
-        pass: true,
-        localesVerified: ["en", "es", "de", "pt-BR", "sv", "fr", "ru"],
-        reboundCommand: "commandPalette.toggle",
-        reboundShortcut: "mod+shift+k",
-        persistedAcrossReload: true,
-      };
-      console.log("PASS Lane 10:", summary.lanes.lane10);
-    }
+        // Switch to Cloud Account B with 1 relay host -> Account A relays replaced, direct hosts UNTOUCHED!
+        await wasm.page.evaluate((relayOrigin) => {
+          window.__sailClient.switchCloudAccount("acct-beta", "blair@sail.dev", "Blair Beta", [
+            {
+              environmentId: "env-relay-b1",
+              label: "Beta Connect EU",
+              relayBaseUrl: relayOrigin,
+              hostId: "host-b1",
+            },
+          ]);
+          window.__sailClient.openSettings("environments");
+        }, relayProxy.origin);
+        await waitForAttr(wasm.page, "cloud-account", "acct-beta");
+        await waitForAttr(wasm.page, "settings-section", "environments");
+        await sleep(300);
+        const afterAccountB = await wasm.page.evaluate(() => ({
+          cloudAccount: document.documentElement.getAttribute("data-cloud-account"),
+          envCount: Number(document.documentElement.getAttribute("data-env-count") || "0"),
+          directEnvCount: Number(
+            document.documentElement.getAttribute("data-direct-env-count") || "0",
+          ),
+        }));
+        NodeAssert.equal(
+          afterAccountB.directEnvCount,
+          directBefore,
+          "Direct environments must stay intact on cloud account switch!",
+        );
+        NodeAssert.equal(
+          afterAccountB.envCount,
+          directBefore + 1,
+          "Account A relay hosts must be replaced by Account B relay hosts!",
+        );
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "env-cloud.png") });
+        await wasm.context.close();
+
+        summary.lanes.lane5 = {
+          pass: true,
+          directBefore,
+          afterAccountA,
+          afterAccountB,
+        };
+        console.log("PASS Lane 5:", summary.lanes.lane5);
+      }
+
+      console.log("\n--- Lane 6: Boats wake & forwarded thread over single WS (env-boat.png) ---");
+      {
+        boatFixture.machines[0].status = "sleeping";
+        directProxy.control.resetCounters();
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane6-boat"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        await wasm.page.evaluate(() => window.__sailClient.openBoats());
+        await waitForAttr(wasm.page, "workspace-view", "boats");
+        await waitForAttr(wasm.page, "modal", "none");
+        await waitForAttr(wasm.page, "boat-status", "sleeping");
+        await waitForDataset(
+          wasm.page,
+          () => Number(document.documentElement.getAttribute("data-boat-count") || "0") >= 1,
+          undefined,
+          "sleeping boat machine listed",
+        );
+
+        // Wake sleeping Boat over the SAME single WebSocket!
+        await wasm.page.evaluate(() => window.__sailClient.wakeBoatMachine("boat-p06-prod"));
+        await waitForAttr(wasm.page, "boat-status", "running");
+        await sleep(300);
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "env-boat.png") });
+
+        // Open forwarded Boat thread and verify history + ready state
+        await wasm.page.evaluate(
+          ([mid, tid]) => window.__sailClient.openBoatThread(mid, tid),
+          ["boat-p06-prod", boatThreadId],
+        );
+        await waitForAttr(wasm.page, "workspace-view", "chat");
+        await waitForAttr(wasm.page, "modal", "none");
+        await waitForAttr(wasm.page, "thread", boatThreadId);
+        await waitForDataset(
+          wasm.page,
+          () => Number(document.documentElement.getAttribute("data-timeline-count") || "0") >= 2,
+          undefined,
+          "forwarded boat thread history visible",
+        );
+        NodeAssert.equal(
+          directProxy.control.wsUpgradeCount,
+          1,
+          `Boats stream + wake must use 0 extra WebSockets, got ${directProxy.control.wsUpgradeCount}`,
+        );
+        await wasm.context.close();
+
+        summary.lanes.lane6 = {
+          pass: true,
+          boatMachineId: "boat-p06-prod",
+          transitionedTo: "running",
+          forwardedThreadId: boatThreadId,
+          wsConnections: directProxy.control.wsUpgradeCount,
+        };
+        console.log("PASS Lane 6:", summary.lanes.lane6);
+      }
+
+      console.log("\n--- Lane 7: Synced vs device-local preferences (project-pref.png) ---");
+      {
+        const clientA = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane7-clientA"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        const clientB = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane7-clientB"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+
+        const updatesBefore = directProxy.control.updateSettingsCount;
+        // On Client A: change synced preference (chatWidth="wide") AND local preference (theme="light")
+        await clientA.page.evaluate(() => {
+          window.__sailClient.setSyncedPreference("chatWidth", "wide");
+          window.__sailClient.setTheme("light");
+          window.__sailClient.setNotificationMode("off");
+          window.__sailClient.openSettings("appearance");
+        });
+        await waitForAttr(clientA.page, "synced-chat-width", "wide");
+        await waitForAttr(clientA.page, "theme", "light");
+
+        // Verify Client B receives synced chatWidth="wide" from server while keeping local theme="dark"!
+        await waitForAttr(clientB.page, "synced-chat-width", "wide");
+        await clientB.page.evaluate(() => window.__sailClient.openSettings("appearance"));
+        await waitForAttr(clientB.page, "settings-section", "appearance");
+        await sleep(300);
+
+        const stateA = await clientA.page.evaluate(() => ({
+          syncedChatWidth: document.documentElement.getAttribute("data-synced-chat-width"),
+          theme: document.documentElement.getAttribute("data-theme"),
+        }));
+        const stateB = await clientB.page.evaluate(() => ({
+          syncedChatWidth: document.documentElement.getAttribute("data-synced-chat-width"),
+          theme: document.documentElement.getAttribute("data-theme"),
+        }));
+        NodeAssert.equal(stateA.syncedChatWidth, "wide");
+        NodeAssert.equal(stateA.theme, "light");
+        NodeAssert.equal(
+          stateB.syncedChatWidth,
+          "wide",
+          "Client B must receive synced preference!",
+        );
+        NodeAssert.equal(stateB.theme, "dark", "Client B local theme must remain untouched!");
+        NodeAssert.ok(directProxy.control.updateSettingsCount > updatesBefore);
+
+        await clientB.page.screenshot({ path: NodePath.join(outDir, "project-pref.png") });
+
+        // Reset synced chatWidth back to normal so subsequent lanes start clean
+        await clientA.page.evaluate(() => {
+          window.__sailClient.setSyncedPreference("chatWidth", "comfortable");
+        });
+        await waitForAttr(clientB.page, "synced-chat-width", "comfortable");
+        await clientA.context.close();
+        await clientB.context.close();
+
+        summary.lanes.lane7 = {
+          pass: true,
+          clientA: stateA,
+          clientB: stateB,
+        };
+        console.log("PASS Lane 7:", summary.lanes.lane7);
+      }
+
+      console.log(
+        "\n--- Lane 8: Revoke paired session & persist across restart (env-revoke.png) ---",
+      );
+      {
+        const storageStatePath = NodePath.join(rawDir, "lane8-revoked-storage.json");
+        const revokeBefore = directProxy.control.revokeHits;
+
+        const wasm1 = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane8-revoke"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        await wasm1.page.evaluate(() =>
+          window.__sailClient.revokeActiveEnvironment("Session revoked for P06 verification"),
+        );
+        await waitForAttr(wasm1.page, "connection", "revoked");
+        await waitForAttr(wasm1.page, "env-revoked", "true");
+        await sleep(300);
+        NodeAssert.ok(
+          directProxy.control.revokeHits > revokeBefore,
+          "Expected POST /api/auth/clients/revoke hit on server",
+        );
+        await wasm1.context.storageState({ path: storageStatePath });
+        await wasm1.context.close();
+
+        // Restart fresh browser context with persisted storageState (NO fresh credential!)
+        // Revoked state + re-pair screen MUST appear immediately!
+        const wasm2 = await openWasmChat(browser, directProxy.origin, {
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+          storageState: storageStatePath,
+          waitLive: false,
+        });
+        await waitForAttr(wasm2.page, "connection", "revoked");
+        await waitForAttr(wasm2.page, "env-revoked", "true");
+        await sleep(350);
+        await wasm2.page.screenshot({ path: NodePath.join(outDir, "env-revoke.png") });
+        await wasm2.context.close();
+
+        summary.lanes.lane8 = {
+          pass: true,
+          serverRevokeEndpointHit: true,
+          persistedRevokedAcrossRestart: true,
+        };
+        console.log("PASS Lane 8:", summary.lanes.lane8);
+      }
+
+      console.log(
+        "\n--- Lane 9: Deep link activation & token URL scrubbing (project-deep-link.png) ---",
+      );
+      {
+        // First verify copyThreadDeepLink generates canonical sail:// URL
+        const wasmCopy = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane9-copy"),
+          threadId: betaThreadId,
+          envId: primary.envId,
+        });
+        await wasmCopy.page.evaluate(() => window.__sailClient.copyThreadDeepLink());
+        await sleep(150);
+        const copiedLink = await wasmCopy.page.evaluate(() => window.__sailLastCopiedText || "");
+        NodeAssert.ok(
+          copiedLink.startsWith("sail://threads/") && copiedLink.includes(betaThreadId),
+          `Unexpected copied thread deep link: ${copiedLink}`,
+        );
+        await wasmCopy.context.close();
+
+        // Open via deepLink + sensitive credential in URL -> MUST land on betaThreadId & scrub URL!
+        const freshCred = primary.mintPairing("p06-lane9-deeplink");
+        const wasm = await openWasmChat(browser, directProxy.origin, {
+          credential: freshCred,
+          envId: primary.envId,
+          deepLink: copiedLink,
+          theme: "dark",
+          locale: "en",
+        });
+        await waitForAttr(wasm.page, "thread", betaThreadId);
+        await sleep(300);
+
+        const dlState = await wasm.page.evaluate(() => ({
+          href: location.href,
+          threadId: document.documentElement.getAttribute("data-thread"),
+          focus: document.documentElement.getAttribute("data-focus"),
+        }));
+        NodeAssert.equal(dlState.threadId, betaThreadId);
+        NodeAssert.ok(
+          !dlState.href.includes(freshCred) && !dlState.href.includes("credential="),
+          `Sensitive credential was NOT scrubbed from URL: ${dlState.href}`,
+        );
+        await wasm.page.screenshot({ path: NodePath.join(outDir, "project-deep-link.png") });
+        await wasm.context.close();
+
+        summary.lanes.lane9 = {
+          pass: true,
+          copiedLink,
+          landedThreadId: dlState.threadId,
+          urlScrubbed: true,
+        };
+        console.log("PASS Lane 9:", summary.lanes.lane9);
+      }
+
+      console.log("\n--- Lane 10: Locales & keybinding rebinding (project-i18n.png) ---");
+      {
+        const storageStatePath = NodePath.join(rawDir, "lane10-i18n-storage.json");
+        const kbBefore = directProxy.control.upsertKeybindingCount;
+
+        const wasm1 = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane10-i18n-1"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          theme: "dark",
+          locale: "en",
+        });
+        await wasm1.page.evaluate(() => window.__sailClient.openSettings("keybindings"));
+        await waitForAttr(wasm1.page, "settings-section", "keybindings");
+
+        // Cycle across all 7 locales to verify zero crashes/missing strings, settling on French then Russian
+        for (const loc of ["es", "de", "pt-BR", "sv", "fr"]) {
+          await wasm1.page.evaluate((l) => window.__sailClient.setLocale(l), loc);
+          await waitForAttr(wasm1.page, "locale", loc);
+        }
+        await sleep(200);
+        await wasm1.page.screenshot({ path: NodePath.join(rawDir, "lane10-fr.png") });
+
+        // Switch to Russian ("ru") and rebind commandPalette.open -> mod+shift+p
+        await wasm1.page.evaluate(() => {
+          window.__sailClient.setLocale("ru");
+          window.__sailClient.rebindKeybinding("commandPalette.toggle", "mod+shift+k");
+        });
+        await waitForAttr(wasm1.page, "locale", "ru");
+        await waitForAttr(wasm1.page, "keybinding-palette", "mod+shift+k");
+        await sleep(300);
+        NodeAssert.ok(
+          directProxy.control.upsertKeybindingCount > kbBefore,
+          "Expected server.upsertKeybinding RPC sent to server",
+        );
+        await wasm1.page.screenshot({ path: NodePath.join(outDir, "project-i18n.png") });
+        await wasm1.context.storageState({ path: storageStatePath });
+        await wasm1.context.close();
+
+        // Reload fresh session and verify Russian locale + rebound keybinding persist!
+        const wasm2 = await openWasmChat(browser, directProxy.origin, {
+          credential: primary.mintPairing("p06-lane10-i18n-2"),
+          threadId: alphaThreadId,
+          envId: primary.envId,
+          storageState: storageStatePath,
+        });
+        await waitForAttr(wasm2.page, "locale", "ru");
+        await waitForAttr(wasm2.page, "keybinding-palette", "mod+shift+k");
+        // Reset keybinding back to mod+k for clean subsequent runs
+        await wasm2.page.evaluate(() => {
+          window.__sailClient.resetKeybinding("commandPalette.toggle");
+        });
+        await sleep(200);
+        await wasm2.context.close();
+
+        summary.lanes.lane10 = {
+          pass: true,
+          localesVerified: ["en", "es", "de", "pt-BR", "sv", "fr", "ru"],
+          reboundCommand: "commandPalette.toggle",
+          reboundShortcut: "mod+shift+k",
+          persistedAcrossReload: true,
+        };
+        console.log("PASS Lane 10:", summary.lanes.lane10);
+      }
+    } // end if (!styleOnly)
 
     console.log("\n--- Side-by-Side Visual Parity Capture: Electron/React vs Rust/GPUI ---");
     {
@@ -1754,9 +1769,12 @@ async function main() {
       boatFixture.machines[0].state = "idle";
       boatFixture.machines[0].detail = "Idle";
 
-      // Capture Electron incumbent on fresh primary server state
+      // Capture Electron incumbent on fresh primary server state + extract live computed-style specs
+      const electronSpecs = {};
+
       // 1. Main Workspace
       const incWsPath = NodePath.join(rawDir, "parity-inc-workspace.png");
+      electronSpecs.workspace = await extractElectronStyleSpec(inc.page, "workspace");
       await inc.page.screenshot({ path: incWsPath });
 
       // 2. Command Palette (Meta+K / Control+K + query "Sail Beta")
@@ -1770,6 +1788,7 @@ async function main() {
       await inc.page.keyboard.type("Sail Beta");
       await sleep(350);
       const incPalPath = NodePath.join(rawDir, "parity-inc-palette.png");
+      electronSpecs.palette = await extractElectronStyleSpec(inc.page, "palette");
       await inc.page.screenshot({ path: incPalPath });
       await inc.page.keyboard.press("Escape");
       await sleep(200);
@@ -1780,6 +1799,7 @@ async function main() {
       });
       await sleep(600);
       const incSettingsGenPath = NodePath.join(rawDir, "parity-inc-settings-general.png");
+      electronSpecs.settingsGeneral = await extractElectronStyleSpec(inc.page, "settings-general");
       await inc.page.screenshot({ path: incSettingsGenPath });
 
       // 4. Settings -> Connections (Environments)
@@ -1788,6 +1808,10 @@ async function main() {
       });
       await sleep(600);
       const incSettingsConnPath = NodePath.join(rawDir, "parity-inc-settings-connections.png");
+      electronSpecs.settingsConnections = await extractElectronStyleSpec(
+        inc.page,
+        "settings-connections",
+      );
       await inc.page.screenshot({ path: incSettingsConnPath });
 
       // 5. Settings -> Worktrees
@@ -1796,14 +1820,24 @@ async function main() {
       });
       await sleep(600);
       const incSettingsWtPath = NodePath.join(rawDir, "parity-inc-settings-worktrees.png");
+      electronSpecs.settingsWorktrees = await extractElectronStyleSpec(
+        inc.page,
+        "settings-worktrees",
+      );
       await inc.page.screenshot({ path: incSettingsWtPath });
 
       // 6. Boats workspace route (in-pane right of persistent sidebar)
       await inc.page.goto(`${directProxy.origin}/boats`, {
         waitUntil: "domcontentloaded",
       });
-      await sleep(700);
+      await inc.page
+        .waitForFunction(() => document.body.innerText.includes("Sail Boat Prod"), {
+          timeout: 8_000,
+        })
+        .catch(() => {});
+      await sleep(400);
       const incBoatsPath = NodePath.join(rawDir, "parity-inc-boats.png");
+      electronSpecs.boats = await extractElectronStyleSpec(inc.page, "boats");
       await inc.page.screenshot({ path: incBoatsPath });
       await inc.context.close();
 
@@ -1817,6 +1851,7 @@ async function main() {
       await pairPage.goto(`${directProxy.origin}/pair`, { waitUntil: "domcontentloaded" });
       await sleep(700);
       const incPairPath = NodePath.join(rawDir, "parity-inc-pair.png");
+      electronSpecs.relink = await extractElectronStyleSpec(pairPage, "relink");
       await pairPage.screenshot({ path: incPairPath });
       await pairCtx.close();
 
@@ -1936,8 +1971,49 @@ async function main() {
         "Pair / Relink Screen",
       );
 
+      // Programmatic Style & Color Parity Verification (Theme Tokens + Per-Component Pixels + Palettes)
+      const themeRsPath = NodePath.join(repoRoot, "native/sail-client/src/theme.rs");
+      const themeAudit = auditRustThemeTokens(themeRsPath, electronSpecs.workspace.themeTokens);
+      const surfaceReports = [
+        compareSurfaceStyleParity(incWsPath, gpuiWsPath, electronSpecs.workspace),
+        compareSurfaceStyleParity(incPalPath, gpuiPalPath, electronSpecs.palette),
+        compareSurfaceStyleParity(
+          incSettingsGenPath,
+          gpuiSettingsGenPath,
+          electronSpecs.settingsGeneral,
+        ),
+        compareSurfaceStyleParity(
+          incSettingsConnPath,
+          gpuiSettingsConnPath,
+          electronSpecs.settingsConnections,
+        ),
+        compareSurfaceStyleParity(
+          incSettingsWtPath,
+          gpuiSettingsWtPath,
+          electronSpecs.settingsWorktrees,
+        ),
+        compareSurfaceStyleParity(incBoatsPath, gpuiBoatsPath, electronSpecs.boats),
+        compareSurfaceStyleParity(incPairPath, gpuiPairPath, electronSpecs.relink),
+      ];
+      const styleParityPass = themeAudit.pass && surfaceReports.every((r) => r.pass);
+      const styleReportText = formatStyleParityReport(themeAudit, surfaceReports);
+      console.log("\n" + styleReportText);
+      const styleReportPath = NodePath.join(outDir, "style-parity-report.json");
+      NodeFS.writeFileSync(
+        styleReportPath,
+        JSON.stringify(
+          { pass: styleParityPass, themeAudit, surfaceReports, electronSpecs },
+          null,
+          2,
+        ),
+      );
+
       summary.visualParity = {
-        pass: true,
+        pass: styleParityPass,
+        styleReportPath,
+        themeTokenPass: themeAudit.pass,
+        surfacesPassed: surfaceReports.filter((r) => r.pass).length,
+        surfacesTotal: surfaceReports.length,
         comparisons: [
           "compare-workspace.png",
           "compare-palette.png",
@@ -1948,7 +2024,17 @@ async function main() {
           "compare-relink.png",
         ],
       };
+      if (!styleReportOnly) {
+        NodeAssert.ok(
+          styleParityPass,
+          `Programmatic style & color parity failed! See ${styleReportPath} and report above.`,
+        );
+      }
       console.log("PASS Side-by-Side Visual Parity Capture:", summary.visualParity.comparisons);
+    }
+
+    if (styleOnly) {
+      return;
     }
 
     console.log("\n--- Repeatability: zero-pixel diff (diff-p06-repeat.png) ---");

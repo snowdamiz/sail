@@ -243,7 +243,7 @@ impl Default for PersistedClientState {
             locale: Locale::default(),
             sync_client_preferences: true,
             notification_mode: NotificationMode::default(),
-            in_app_notifications_enabled: true,
+            in_app_notifications_enabled: false,
             sidebar_collapsed: false,
             selected_model: None,
             runtime_mode: None,

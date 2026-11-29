@@ -97,14 +97,14 @@ pub(crate) fn settings_section(
     palette: ThemePalette,
 ) -> AnyElement {
     let card_bg = if palette.is_dark {
-        0x090909
+        0x070707
     } else {
         palette.bg_card
     };
     let mut group_card = div()
         .rounded(px(12.0))
         .border_1()
-        .border_color(rgb(palette.border_card))
+        .border_color(rgb(palette.border_subtle))
         .bg(rgb(card_bg))
         .flex()
         .flex_col()
@@ -218,7 +218,7 @@ pub(crate) fn settings_switch(
     let track_bg = if checked {
         palette.primary
     } else if palette.is_dark {
-        0x27272a
+        0x222222
     } else {
         0xd4d4d8
     };
@@ -264,20 +264,25 @@ pub(crate) fn settings_select(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> AnyElement {
     let input_bg = if palette.is_dark {
-        0x141414
+        0x101010
     } else {
         palette.bg_canvas
+    };
+    let input_border = if palette.is_dark {
+        0x373737
+    } else {
+        palette.border_input
     };
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(aria_label)
         .w(px(width_px))
-        .h(px(32.0))
+        .h(px(28.0))
         .px_2p5()
         .rounded(px(8.0))
         .border_1()
-        .border_color(rgb(palette.border_input))
+        .border_color(rgb(input_border))
         .bg(rgb(input_bg))
         .flex()
         .items_center()
@@ -307,19 +312,24 @@ pub(crate) fn settings_input_box(
     palette: ThemePalette,
 ) -> AnyElement {
     let input_bg = if palette.is_dark {
-        0x141414
+        0x101010
     } else {
         palette.bg_canvas
+    };
+    let input_border = if palette.is_dark {
+        0x373737
+    } else {
+        palette.border_input
     };
     div()
         .id(id)
         .aria_label(aria_label)
         .w(px(width_px))
-        .h(px(32.0))
+        .h(px(28.0))
         .px_2p5()
         .rounded(px(8.0))
         .border_1()
-        .border_color(rgb(palette.border_input))
+        .border_color(rgb(input_border))
         .bg(rgb(input_bg))
         .flex()
         .items_center()
@@ -437,7 +447,13 @@ impl ChatApp {
                         .items_center()
                         .gap_2()
                         .cursor_pointer()
-                        .when(is_active, |d| d.bg(rgb(palette.bg_row_selected)))
+                        .when(is_active, |d| {
+                            d.bg(rgb(if palette.is_dark {
+                                0x181818
+                            } else {
+                                palette.bg_row_selected
+                            }))
+                        })
                         .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
                         .on_click(cx.listener(move |this, _ev, _w, cx| {
                             this.open_settings_section(sec, cx);
@@ -805,9 +821,9 @@ impl ChatApp {
                                     .child(
                                         div()
                                             .w_full()
-                                            .max_w(px(768.0))
+                                            .max_w(px(878.0))
                                             .mx_auto()
-                                            .px_6()
+                                            .px(px(30.0))
                                             .py_6()
                                             .flex()
                                             .flex_col()
@@ -2161,8 +2177,8 @@ impl ChatApp {
         };
 
         let section_body: Vec<AnyElement> = if view_mode == ConnectionsViewMode::Map {
-            let canvas_bg = if palette.is_dark { 0x070707 } else { 0xfafafa };
-            let bar_bg = if palette.is_dark { 0x0a0a0a } else { 0xfafafa };
+            let canvas_bg = if palette.is_dark { 0x040404 } else { 0xfafafa };
+            let bar_bg = if palette.is_dark { 0x040404 } else { 0xfafafa };
             let node_bg = if palette.is_dark { 0x111111 } else { 0xffffff };
             let dot_color = if palette.is_dark {
                 rgba(0xffffff16)
@@ -2174,9 +2190,9 @@ impl ChatApp {
             } else {
                 "This device"
             };
-            let success_wire = 0x22c55e_u32;
+            let success_wire = 0x00bc7d_u32;
             let standby_wire = if palette.is_dark { 0x52525b } else { 0xa1a1aa };
-            let success_pill_border = if palette.is_dark { 0x1e6b3a } else { 0x22c55e };
+            let success_pill_border = if palette.is_dark { 0x008050 } else { 0x00bc7d };
 
             // Top bar: `Find a machine` input + `?` help button
             let toolbar = div()
@@ -2453,9 +2469,9 @@ impl ChatApp {
                                 .items_center()
                                 .child(
                                     div()
-                                        .w(px(158.0))
-                                        .h(px(40.0))
-                                        .px_3p5()
+                                        .w(px(171.0))
+                                        .h(px(50.0))
+                                        .px_4()
                                         .flex_shrink_0()
                                         .rounded_full()
                                         .border_1()

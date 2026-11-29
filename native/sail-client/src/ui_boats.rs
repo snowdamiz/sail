@@ -146,7 +146,7 @@ impl ChatApp {
                 .rounded(px(12.0))
                 .border_1()
                 .border_color(rgb(palette.border_card))
-                .bg(rgb(if palette.is_dark { 0x090909 } else { palette.bg_card }))
+                .bg(rgb(if palette.is_dark { 0x070707 } else { palette.bg_card }))
                 .px_6()
                 .py_10()
                 .flex()
@@ -214,9 +214,9 @@ impl ChatApp {
             let mut rows = div()
                 .rounded(px(12.0))
                 .border_1()
-                .border_color(rgb(palette.border_card))
+                .border_color(rgb(palette.border_subtle))
                 .bg(rgb(if palette.is_dark {
-                    0x090909
+                    0x070707
                 } else {
                     palette.bg_card
                 }))
@@ -325,7 +325,7 @@ impl ChatApp {
                             .gap_3()
                             .child(
                                 div()
-                                    .size(px(8.0))
+                                    .size(px(10.0))
                                     .rounded_full()
                                     .flex_shrink_0()
                                     .bg(rgb(dot_color)),
@@ -369,7 +369,7 @@ impl ChatApp {
                                         .rounded(px(7.0))
                                         .border_1()
                                         .border_color(rgb(palette.border_input))
-                                        .bg(rgb(palette.bg_canvas))
+                                        .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
                                         .flex()
                                         .items_center()
                                         .text_size(px(12.0))
@@ -400,7 +400,7 @@ impl ChatApp {
                                             .rounded(px(7.0))
                                             .border_1()
                                             .border_color(rgb(palette.border_input))
-                                            .bg(rgb(palette.bg_canvas))
+                                            .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
                                             .flex()
                                             .items_center()
                                             .text_size(px(12.0))
@@ -698,7 +698,7 @@ impl ChatApp {
                                     .rounded(px(7.0))
                                     .border_1()
                                     .border_color(rgb(palette.border_input))
-                                    .bg(rgb(palette.bg_canvas))
+                                    .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
                                     .flex()
                                     .items_center()
                                     .gap_1p5()
@@ -759,7 +759,7 @@ impl ChatApp {
                     .child(
                         div()
                             .w_full()
-                            .max_w(px(768.0))
+                            .max_w(px(896.0))
                             .mx_auto()
                             .px_6()
                             .py_6()

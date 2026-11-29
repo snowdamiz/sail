@@ -82,7 +82,7 @@ impl ChatApp {
             rgba(0xfcfcfcd4)
         };
         let highlight_bg = if palette.is_dark {
-            rgba(0xffffff17)
+            rgba(0xffffff0b)
         } else {
             rgba(0x18181b14)
         };
@@ -232,7 +232,7 @@ impl ChatApp {
                     .border_1()
                     .border_color(rgb(palette.border_card))
                     .bg(rgb(if palette.is_dark {
-                        0x0b0b0c
+                        0x000000
                     } else {
                         palette.bg_popover
                     }))
@@ -308,7 +308,7 @@ impl ChatApp {
                             .border_t_1()
                             .border_color(rgb(palette.border_subtle))
                             .bg(rgb(if palette.is_dark {
-                                0x090909
+                                0x050505
                             } else {
                                 palette.bg_card
                             }))

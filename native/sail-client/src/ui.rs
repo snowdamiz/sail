@@ -21,7 +21,7 @@ use crate::deeplink::{DeepLinkAction, parse_deep_link};
 use crate::i18n::Locale;
 use crate::icons::{
     ICON_ACP_REGISTRY, ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_LEFT, ICON_ARROW_RIGHT,
-    ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHEVRON_RIGHT, ICON_CIRCLE_ARROW_UP,
+    ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_RIGHT, ICON_CIRCLE_ARROW_UP,
     ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN, ICON_EXTERNAL_LINK,
     ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE, ICON_KEYBOARD,
     ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT_CLOSE,
@@ -676,6 +676,8 @@ impl ChatApp {
                 .with_borderless(true)
                 .with_colors(colors)
         });
+        let mut cred_colors = colors;
+        cred_colors.bg = if palette.is_dark { 0x090909 } else { palette.bg_canvas };
         let credential_input = cx.new(|cx| {
             Composer::new(cx.focus_handle().tab_index(2).tab_stop(true))
                 .with_metadata(
@@ -685,7 +687,7 @@ impl ChatApp {
                     false,
                 )
                 .with_secret(true)
-                .with_colors(colors)
+                .with_colors(cred_colors)
         });
         let custom_answer_input = cx.new(|cx| {
             Composer::new(cx.focus_handle().tab_index(3).tab_stop(true))
@@ -927,8 +929,10 @@ impl ChatApp {
             c.set_colors(colors, cx);
             c.set_placeholder_and_label(placeholder, aria_label, cx);
         });
+        let mut cred_colors = colors;
+        cred_colors.bg = if palette.is_dark { 0x090909 } else { palette.bg_canvas };
         self.credential_input.update(cx, |c, cx| {
-            c.set_colors(colors, cx);
+            c.set_colors(cred_colors, cx);
         });
         self.custom_answer_input.update(cx, |c, cx| {
             c.set_colors(colors, cx);
@@ -3234,7 +3238,11 @@ impl ChatApp {
             .collect();
         let active_threads = self.state.shell.active_threads();
         let settled_count = self.state.shell.settled_thread_count();
-        let selected_id = self.state.selected_thread_id.clone();
+        let selected_id = if self.state.workspace_view == WorkspaceView::Chat {
+            self.state.selected_thread_id.clone()
+        } else {
+            None
+        };
         let env_label = self
             .state
             .environment
@@ -3345,14 +3353,50 @@ impl ChatApp {
                                             .child(project_title.to_owned()),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
-                                    .text_color(rgb(palette.fg_muted))
-                                    .child("now"),
-                            ),
+                            .child({
+                                let has_unseen_completion = thread
+                                    .latest_run_completed_at
+                                    .as_deref()
+                                    .is_some_and(|completed| {
+                                        thread
+                                            .last_visited_at
+                                            .as_deref()
+                                            .is_none_or(|visited| completed > visited)
+                                    });
+                                let status_str = thread.status.as_deref().unwrap_or("idle");
+                                if status_str == "failed" {
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.error_fg))
+                                        .child(icon(ICON_ALERT_CIRCLE, 14., palette.error_fg))
+                                        .child("Failed")
+                                } else if has_unseen_completion {
+                                    div()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(palette.success_fg))
+                                        .child(icon(ICON_CHECK_CIRCLE, 14., palette.success_fg))
+                                        .child("Done")
+                                } else {
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(px(12.))
+                                        .line_height(px(16.))
+                                        .text_color(rgb(palette.fg_muted))
+                                        .child("now")
+                                }
+                            }),
                     )
                     .child(
                         // Line 2 (`mt-1` = 4px): Thread title (500 14px/20px)
@@ -6258,18 +6302,7 @@ impl ChatApp {
         } else {
             None
         };
-        let card_shadow = BoxShadow {
-            color: rgba(if palette.is_dark {
-                0x00000059
-            } else {
-                0x00000018
-            })
-            .into(),
-            offset: point(px(0.0), px(12.0)),
-            blur_radius: px(32.0),
-            spread_radius: px(-8.0),
-            inset: false,
-        };
+
         div()
             .relative()
             .size_full()
@@ -6309,16 +6342,10 @@ impl ChatApp {
                     .items_center()
                     .justify_center()
                     .child(
-                        // Exact `StandalonePage` card: `w-full max-w-xl (576px) rounded-2xl border p-6`
+                        // Exact `StandalonePage` column: transparent over `bg-background`, max-w-[526px]
                         div()
-                            .w(px(576.))
+                            .w(px(526.))
                             .max_w_full()
-                            .p_6()
-                            .rounded(px(16.))
-                            .border_1()
-                            .border_color(rgb(palette.border_card))
-                            .bg(rgb(if palette.is_dark { 0x090909 } else { palette.bg_popover }))
-                            .shadow(vec![card_shadow])
                             .flex()
                             .flex_col()
                             // Exact `StandalonePageHeader`: Sail wordmark row + 20px title + 14px muted description
@@ -6414,9 +6441,12 @@ impl ChatApp {
                                                     .id("submit-pair")
                                                     .role(Role::Button)
                                                     .aria_label("Continue")
-                                                    .h(px(32.))
+                                                    .min_w(px(80.))
+                                                    .h(px(28.))
                                                     .px_3()
                                                     .rounded(px(8.))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.primary))
                                                     .bg(rgb(palette.primary))
                                                     .flex()
                                                     .items_center()
@@ -6440,12 +6470,13 @@ impl ChatApp {
                                                     .id("pair-reload-app")
                                                     .role(Role::Button)
                                                     .aria_label("Reload app")
-                                                    .h(px(32.))
+                                                    .min_w(px(93.))
+                                                    .h(px(28.))
                                                     .px_3()
                                                     .rounded(px(8.))
                                                     .border_1()
                                                     .border_color(rgb(palette.border_input))
-                                                    .bg(rgb(palette.bg_canvas))
+                                                    .bg(rgb(if palette.is_dark { 0x090909 } else { palette.bg_canvas }))
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
