@@ -174,10 +174,12 @@ export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
  * carries the link's origin, so none of it is that link's.
  */
 export const writes = <P, A, E, R>(
-  handle: (params: P) => Effect.Effect<A, E, R>,
+  handle: (params: P, caller: Caller) => Effect.Effect<A, E, R>,
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
     readonly linkedCallers?: "allowed";
+    /** What the tool does, named after "cannot" in a linked-caller refusal. */
+    readonly what?: string;
   },
 ) =>
   declare(
@@ -186,9 +188,9 @@ export const writes = <P, A, E, R>(
         Effect.tap((caller) =>
           options?.linkedCallers === "allowed"
             ? Effect.void
-            : assertNotLinked(caller, "change this environment's scheduled tasks"),
+            : assertNotLinked(caller, options?.what ?? "change this environment's scheduled tasks"),
         ),
-        Effect.flatMap(() => handle(params)),
+        Effect.flatMap((caller) => handle(params, caller)),
       ),
     () => orchestratingCaller,
   );
