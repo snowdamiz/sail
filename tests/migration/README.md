@@ -104,6 +104,14 @@ node tests/migration/gpui/compare-p07-source-editor.mjs \
 
 The reference uses the real incumbent file renderer and syntax highlighter inside the isolated Electron page. The comparison covers the full source viewport and the gutter and code regions in canonical sRGB, with no tolerance. It does not qualify the main-window file drawer, live persistence, or the rendered conflict controls.
 
+The native editor uses the same pinned Highlights WebAssembly lexer and resolved themes as the incumbent. After changing the incumbent Highlights dependency or syntax themes, regenerate its native assets and token oracle from the installed web dependencies:
+
+```sh
+node native/pierre-highlights/generate.mjs
+vp fmt native/pierre-highlights/manifest.json native/pierre-highlights/fixtures.json
+cargo test --locked --manifest-path native/sail-client/Cargo.toml highlights
+```
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 

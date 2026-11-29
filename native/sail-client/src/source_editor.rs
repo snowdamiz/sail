@@ -9,7 +9,7 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::composer::byte_offset;
-use crate::markdown::{SyntaxKind, highlight_code_line};
+use crate::highlights::{HighlightSpan, SyntaxTheme, highlight_document};
 use crate::theme::ThemePalette;
 use crate::ui_cards::MONO_FONT;
 
@@ -19,6 +19,15 @@ const MAX_HISTORY_ENTRIES: usize = 64;
 const LINE_HEIGHT: f32 = 20.;
 const FONT_SIZE: f32 = 13.;
 const CONTENT_PADDING: f32 = 8.;
+const INLINE_HIGHLIGHT_BYTES: usize = 16 * 1024;
+
+fn syntax_theme(palette: ThemePalette) -> SyntaxTheme {
+    if palette.is_dark {
+        SyntaxTheme::Dark
+    } else {
+        SyntaxTheme::Light
+    }
+}
 
 actions!(
     source_editor,
@@ -354,6 +363,10 @@ pub struct SourceEditor {
     scroll_y: Pixels,
     scroll_x: Pixels,
     ensure_caret: bool,
+    highlights: Option<Vec<Vec<HighlightSpan>>>,
+    highlight_revision: u64,
+    highlight_pending: bool,
+    highlight_in_flight: bool,
 }
 
 impl EventEmitter<SourceEditorChanged> for SourceEditor {}
@@ -366,6 +379,12 @@ impl SourceEditor {
         editable: bool,
         palette: ThemePalette,
     ) -> Self {
+        let highlight_pending = text.len() > INLINE_HIGHLIGHT_BYTES;
+        let highlights = if highlight_pending {
+            None
+        } else {
+            highlight_document(&language, &text, syntax_theme(palette)).ok()
+        };
         Self {
             focus,
             buffer: SourceBuffer::new(text, editable),
@@ -375,6 +394,10 @@ impl SourceEditor {
             scroll_y: px(0.),
             scroll_x: px(0.),
             ensure_caret: false,
+            highlights,
+            highlight_revision: 0,
+            highlight_pending,
+            highlight_in_flight: false,
         }
     }
     pub fn text(&self) -> &str {
@@ -391,12 +414,14 @@ impl SourceEditor {
         self.scroll_x = px(0.);
         self.scroll_y = px(0.);
         self.rows.clear();
+        self.invalidate_highlights(cx);
         window.notify_text_input_changed(&self.focus);
         cx.notify();
     }
     fn changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.ensure_caret = true;
         self.rows.clear();
+        self.invalidate_highlights(cx);
         window.notify_text_input_changed(&self.focus);
         cx.emit(SourceEditorChanged(self.buffer.text().into()));
         cx.notify();
@@ -421,10 +446,92 @@ impl SourceEditor {
             } else {
                 self.ensure_caret = true;
                 self.rows.clear();
+                self.invalidate_highlights(cx);
                 window.notify_text_input_changed(&self.focus);
                 cx.notify();
             }
         }
+    }
+
+    fn invalidate_highlights(&mut self, cx: &mut Context<Self>) {
+        self.highlight_revision = self.highlight_revision.wrapping_add(1);
+        self.highlight_pending = self.text().len() > INLINE_HIGHLIGHT_BYTES;
+        self.highlights = if self.highlight_pending {
+            None
+        } else {
+            highlight_document(&self.language, self.text(), syntax_theme(self.palette)).ok()
+        };
+        self.begin_highlights(cx);
+    }
+
+    fn begin_highlights(&mut self, cx: &mut Context<Self>) {
+        if !self.highlight_pending || self.highlight_in_flight {
+            return;
+        }
+        self.highlight_pending = false;
+        self.highlight_in_flight = true;
+        let revision = self.highlight_revision;
+        let text: Arc<str> = self.text().into();
+        let language = self.language.clone();
+        let theme = syntax_theme(self.palette);
+        let task = cx
+            .background_executor()
+            .spawn(async move { highlight_document(&language, &text, theme).ok() });
+        cx.spawn(async move |this: gpui::WeakEntity<Self>, cx| {
+            let highlights = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.highlight_in_flight = false;
+                if this.highlight_revision == revision {
+                    this.highlights = highlights;
+                    cx.notify();
+                }
+                this.begin_highlights(cx);
+            });
+        })
+        .detach();
+    }
+
+    fn text_runs(
+        &self,
+        row: usize,
+        range: &Range<usize>,
+        face: &gpui::Font,
+        foreground: u32,
+    ) -> Vec<TextRun> {
+        if range.is_empty() {
+            return Vec::new();
+        }
+        if let Some(spans) = self.highlights.as_ref().and_then(|lines| lines.get(row))
+            && spans
+                .first()
+                .is_some_and(|span| span.bytes.start == range.start)
+            && spans.last().is_some_and(|span| span.bytes.end == range.end)
+        {
+            return spans
+                .iter()
+                .map(|span| {
+                    let mut face = face.clone();
+                    if span.style.bold {
+                        face.weight = gpui::FontWeight::BOLD;
+                    }
+                    if span.style.italic {
+                        face.style = gpui::FontStyle::Italic;
+                    }
+                    TextRun {
+                        len: span.bytes.len(),
+                        font: face,
+                        color: rgb(span.style.color).into(),
+                        ..Default::default()
+                    }
+                })
+                .collect();
+        }
+        vec![TextRun {
+            len: range.len(),
+            font: face.clone(),
+            color: rgb(foreground).into(),
+            ..Default::default()
+        }]
     }
     fn hit(&self, position: Point<Pixels>) -> Option<usize> {
         let row = self
@@ -509,18 +616,10 @@ impl SourceEditor {
         };
         let focused = self.focus.is_focused(window);
         if self.ensure_caret {
-            let range = &self.buffer.lines[self.buffer.row_for(self.buffer.current.caret)];
+            let row = self.buffer.row_for(self.buffer.current.caret);
+            let range = &self.buffer.lines[row];
             let text = &self.buffer.text()[range.clone()];
-            let runs = if text.is_empty() {
-                Vec::new()
-            } else {
-                vec![TextRun {
-                    len: text.len(),
-                    font: face.clone(),
-                    color: rgb(foreground).into(),
-                    ..Default::default()
-                }]
-            };
+            let runs = self.text_runs(row, range, &face, foreground);
             let line =
                 window
                     .text_system()
@@ -541,43 +640,7 @@ impl SourceEditor {
             let top =
                 bounds.top() + px(CONTENT_PADDING + LINE_HEIGHT * index as f32) - self.scroll_y;
             let text = &self.buffer.text()[range.clone()];
-            let runs = highlight_code_line(&self.language, text)
-                .into_iter()
-                .filter(|token| !token.text.is_empty())
-                .map(|token| TextRun {
-                    len: token.text.len(),
-                    font: face.clone(),
-                    color: rgb(match token.kind {
-                        SyntaxKind::Plain
-                            if matches!(self.language.as_str(), "ts" | "tsx")
-                                && matches!(
-                                    token.text.as_str(),
-                                    "number" | "boolean" | "string" | "unknown" | "never"
-                                ) =>
-                        {
-                            self.palette.syntax_type
-                        }
-                        SyntaxKind::Plain
-                            if self.palette.is_dark
-                                && token
-                                    .text
-                                    .chars()
-                                    .all(|ch| ch.is_ascii_punctuation() || ch.is_whitespace()) =>
-                        {
-                            0x636363
-                        }
-                        SyntaxKind::Plain => foreground,
-                        SyntaxKind::Keyword => self.palette.syntax_keyword,
-                        SyntaxKind::String => self.palette.syntax_string,
-                        SyntaxKind::Comment => self.palette.syntax_comment,
-                        SyntaxKind::Number => self.palette.syntax_number,
-                        SyntaxKind::Type => self.palette.syntax_type,
-                        SyntaxKind::Function => self.palette.syntax_function,
-                    })
-                    .into(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>();
+            let runs = self.text_runs(index, &range, &face, foreground);
             let line =
                 window
                     .text_system()
@@ -670,6 +733,7 @@ impl SourceEditor {
 
 impl Render for SourceEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.begin_highlights(cx);
         let editor = cx.entity();
         div()
             .id("source-editor")

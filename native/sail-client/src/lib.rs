@@ -4,6 +4,7 @@ pub mod deeplink;
 pub mod diff_panel;
 pub mod dpop;
 pub mod file_editor;
+pub mod highlights;
 pub mod i18n;
 pub mod icons;
 pub mod keybindings;
