@@ -1,51 +1,182 @@
 //! Shared GPUI chat workflow view rendered identically on native desktop and browser WASM.
+//!
+//! Visual hierarchy and tokens mirror Sail's Electron/React app (`apps/web/src/components/ChatView.tsx`
+//! and `apps/web/src/index.css`) across both Dark and Light themes.
 
 use std::collections::HashMap;
 
+use futures_channel::mpsc;
 use futures_util::StreamExt;
 use gpui::{
-    Context, Entity, FocusHandle, FontWeight, Role, ScrollHandle, SharedString, Subscription,
-    WeakEntity, Window, div, prelude::*, px, rgb,
+    AnyElement, App, Context, Decorations, Entity, FocusHandle, FontWeight, KeyBinding,
+    MouseButton, Role, ScrollHandle, SharedString, Subscription, WeakEntity, Window,
+    WindowControlArea, actions, div, point, prelude::*, px, rgb,
 };
+use serde_json::{Value, json};
 use url::Url;
 
-use crate::composer::{Composer, ComposerEvent};
-use crate::state::{ChatState, ConnectionPhase, PendingMessageDispatch, TranscriptMessage};
+use crate::composer::{Composer, ComposerColors, ComposerEvent, byte_offset};
+use crate::i18n::Locale;
+use crate::state::{
+    ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase, PendingAttachment,
+    PendingMessageDispatch, TranscriptSelection,
+};
+use crate::theme::{ThemeMode, ThemePalette};
 use crate::transport::{
     ClientLaunchConfig, TransportCommand, TransportEvent, TransportHandle, generate_id,
     open_incumbent_url,
 };
-use crate::wire::incumbent_fallback_url;
-use crate::{ACCENT, FONT, NextFocus, PreviousFocus};
+use crate::ui_cards::{estimate_item_height, render_timeline_item, write_clipboard_text};
+use crate::wire::{
+    DispatchMode, ModelSelection, SecretAnswer, TurnItem, build_queue_resume_command,
+    build_queued_promote_to_steer_command, build_queued_run_cancel_command,
+    build_queued_run_edit_command, build_queued_run_start_command,
+    build_runtime_request_respond_command, build_thread_fork_command,
+    build_thread_interaction_mode_set_command, build_thread_model_selection_set_command,
+    build_thread_runtime_mode_set_command, build_user_input_dismiss_command,
+    incumbent_fallback_url,
+};
+use crate::{FONT, NextFocus, PreviousFocus};
 
-const BG_MAIN: u32 = 0x18181b;
-const BG_SIDEBAR: u32 = 0x202024;
-const BG_ACTIVE_ROW: u32 = 0x323237;
-const BG_USER_BUBBLE: u32 = 0x34343b;
-const BG_BANNER_WARN: u32 = 0x3b2f1e;
-const BG_BANNER_ERR: u32 = 0x3f1d24;
-const BORDER_SUBTLE: u32 = 0x333337;
-const BORDER_WARN: u32 = 0x78592b;
-const BORDER_ERR: u32 = 0x7f2d3a;
-const TEXT_PRIMARY: u32 = 0xe8e8eb;
-const TEXT_MUTED: u32 = 0xa1a1aa;
-const TEXT_WARN: u32 = 0xf5d08a;
-const TEXT_ERR: u32 = 0xfca5a5;
-const BTN_SEND_BG: u32 = 0x3b82f6;
-const BTN_STOP_BG: u32 = 0xdc2626;
-const BTN_DISABLED_BG: u32 = 0x2c2c32;
+/// Matches `--workspace-topbar-height: 52px` in `apps/web/src/index.css`
+/// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
+const WORKSPACE_TOPBAR_HEIGHT: f32 = 52.0;
+
+actions!(
+    chat_app,
+    [
+        ToggleTheme,
+        ToggleShortcuts,
+        CopyTranscriptSelection,
+        ClosePopover,
+        QuickOption1,
+        QuickOption2,
+        QuickOption3,
+        QuickOption4,
+        QuickOption5,
+        QuickOption6,
+        QuickOption7,
+        QuickOption8,
+        QuickOption9,
+    ]
+);
+
+pub fn bind_chat_keys(cx: &mut App) {
+    let [toggle_theme, toggle_shortcuts, copy_sel] = if cx.platform_info().is_mac() {
+        ["cmd-shift-l", "cmd-k", "cmd-c"]
+    } else {
+        ["ctrl-shift-l", "ctrl-k", "ctrl-c"]
+    };
+    cx.bind_keys([
+        KeyBinding::new(toggle_theme, ToggleTheme, None),
+        KeyBinding::new(toggle_shortcuts, ToggleShortcuts, None),
+        KeyBinding::new(copy_sel, CopyTranscriptSelection, Some("ChatRoot")),
+        KeyBinding::new("escape", ClosePopover, Some("ChatRoot")),
+        KeyBinding::new("1", QuickOption1, Some("UserInputQuickPick")),
+        KeyBinding::new("2", QuickOption2, Some("UserInputQuickPick")),
+        KeyBinding::new("3", QuickOption3, Some("UserInputQuickPick")),
+        KeyBinding::new("4", QuickOption4, Some("UserInputQuickPick")),
+        KeyBinding::new("5", QuickOption5, Some("UserInputQuickPick")),
+        KeyBinding::new("6", QuickOption6, Some("UserInputQuickPick")),
+        KeyBinding::new("7", QuickOption7, Some("UserInputQuickPick")),
+        KeyBinding::new("8", QuickOption8, Some("UserInputQuickPick")),
+        KeyBinding::new("9", QuickOption9, Some("UserInputQuickPick")),
+    ]);
+}
+
+/// Programmatic UI actions exposed to the WASM loopback test harness and browser file picker.
+#[derive(Debug, Clone)]
+pub enum UiAction {
+    SetTheme(ThemeMode),
+    SetLocale(Locale),
+    SetDraft {
+        text: String,
+        caret_utf16: usize,
+    },
+    SubmitComposer {
+        mode: Option<String>,
+    },
+    UploadAttachment {
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
+    RemoveAttachment(String),
+    ScrollToY(f32),
+    ScrollToBottom,
+    SelectTranscriptRange {
+        start: usize,
+        end: usize,
+    },
+    CopyTranscriptSelection,
+    CopyFirstCodeBlock,
+    ToggleWrapFirstCodeBlock,
+    ExpandItem(String),
+    LoadOlderHistory,
+    RespondApproval {
+        request_id: String,
+        decision: String,
+    },
+    SubmitUserInput {
+        request_id: String,
+        answers: Value,
+    },
+    DismissUserInput {
+        request_id: String,
+    },
+    SubmitSecret {
+        turn_item_id: String,
+        secret: String,
+    },
+    DeclineSecret {
+        turn_item_id: String,
+    },
+    ToggleSecretReveal {
+        turn_item_id: String,
+    },
+    ForkThread {
+        run_id: Option<String>,
+        title: Option<String>,
+    },
+    SetModel {
+        instance_id: String,
+        model: String,
+    },
+    SetRuntimeMode(String),
+    SetInteractionMode(String),
+    EditQueuedRun {
+        run_id: String,
+        new_text: String,
+    },
+    CancelQueuedRun {
+        run_id: String,
+    },
+    SteerQueuedRun {
+        run_id: String,
+    },
+    ResumeQueue,
+    ResumeThread,
+    ForceStopThread,
+    AcceptMention(usize),
+    ToggleShortcuts,
+}
 
 pub struct ChatApp {
     config: ClientLaunchConfig,
     incumbent_base: Option<Url>,
     pub state: ChatState,
-    transport_tx: futures_channel::mpsc::UnboundedSender<TransportCommand>,
+    transport_tx: mpsc::UnboundedSender<TransportCommand>,
+    ui_tx: mpsc::UnboundedSender<UiAction>,
     composer: Entity<Composer>,
     credential_input: Entity<Composer>,
+    custom_answer_input: Entity<Composer>,
+    secret_input: Entity<Composer>,
+    root_focus: FocusHandle,
     sidebar_focus: FocusHandle,
     transcript_scroll: ScrollHandle,
-    last_message_count: usize,
+    last_item_count: usize,
     last_text_len: usize,
+    active_secret_field_index: usize,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -53,43 +184,170 @@ impl ChatApp {
     pub fn new(config: ClientLaunchConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let incumbent_base = config.parsed_incumbent_url();
         let initial_thread = config.thread_id.clone();
-        let mut state = ChatState::new(config.server_label(), initial_thread);
+        let theme_override = config.theme.as_deref().and_then(ThemeMode::parse);
+        let locale_override = config.locale.as_deref().and_then(Locale::parse);
+        let mut state = ChatState::with_options(
+            config.server_label(),
+            initial_thread.clone(),
+            theme_override,
+            locale_override,
+            config.state_dir.clone(),
+        );
         if let Some(env_id) = config.environment_id.clone() {
             state.environment.environment_id = Some(env_id);
         }
 
-        let TransportHandle { tx, mut rx } = crate::transport::spawn(config.clone());
+        let palette = state.theme.palette();
+        let colors = ComposerColors::from_palette(palette);
+        let s = state.locale.strings();
 
+        let TransportHandle { tx, mut rx } = crate::transport::spawn(config.clone());
+        let (ui_tx, mut ui_rx) = mpsc::unbounded::<UiAction>();
+
+        let root_focus = cx.focus_handle();
         let sidebar_focus = cx.focus_handle().tab_index(0).tab_stop(true);
         let composer = cx.new(|cx| {
-            Composer::new(cx.focus_handle().tab_index(1).tab_stop(true)).with_metadata(
-                "Message Sail",
-                "Message Sail",
-                "sail.composer",
-                true,
-            )
+            Composer::new(cx.focus_handle().tab_index(1).tab_stop(true))
+                .with_metadata(
+                    format!("{} Sail", s.message_placeholder_prefix),
+                    "Message Sail",
+                    "sail.composer",
+                    true,
+                )
+                .with_multiline(true)
+                .with_colors(colors)
         });
         let credential_input = cx.new(|cx| {
-            Composer::new(cx.focus_handle().tab_index(2).tab_stop(true)).with_metadata(
-                "Paste pairing credential or token…",
-                "Pairing credential",
-                "sail.pairing.credential",
-                false,
-            )
+            Composer::new(cx.focus_handle().tab_index(2).tab_stop(true))
+                .with_metadata(
+                    "Paste pairing credential or token…",
+                    "Pairing credential",
+                    "sail.pairing.credential",
+                    false,
+                )
+                .with_colors(colors)
         });
+        let custom_answer_input = cx.new(|cx| {
+            Composer::new(cx.focus_handle().tab_index(3).tab_stop(true))
+                .with_metadata(
+                    s.custom_answer_placeholder,
+                    "Custom answer",
+                    "sail.user-input.custom",
+                    false,
+                )
+                .with_colors(colors)
+        });
+        let secret_input = cx.new(|cx| {
+            Composer::new(cx.focus_handle().tab_index(4).tab_stop(true))
+                .with_metadata(
+                    "Enter secret value…",
+                    "Secret value",
+                    "sail.secret.input",
+                    false,
+                )
+                .with_secret(true)
+                .with_colors(colors)
+        });
+
+        // Apply deep-link draft or persisted draft for the initial thread.
+        if let Some(draft_text) = config.draft.clone() {
+            let caret = config
+                .caret
+                .unwrap_or_else(|| draft_text.encode_utf16().count());
+            composer.update(cx, |c, cx| {
+                c.set_text_and_caret(draft_text.clone(), caret, window, cx);
+            });
+            if let Some(tid) = initial_thread.as_deref() {
+                state.save_draft(tid, draft_text, caret);
+            }
+        } else if let Some(tid) = initial_thread.as_deref()
+            && let Some(stored) = state.persisted.draft_for(tid).cloned()
+        {
+            composer.update(cx, |c, cx| {
+                c.set_text_and_caret(stored.text, stored.caret_utf16, window, cx);
+            });
+        }
 
         let composer_focus = composer.read(cx).focus.clone();
         composer_focus.focus(window, cx);
 
-        let sub_composer = cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            let ComposerEvent::Submit(text) = event;
-            this.submit_message(text.clone(), window, cx);
-        });
+        let sub_composer =
+            cx.subscribe_in(
+                &composer,
+                window,
+                |this, _, event, window, cx| match event.clone() {
+                    ComposerEvent::Submit(text) => {
+                        if this.state.mention_query.is_some()
+                            && !this.state.mention_results.is_empty()
+                        {
+                            let idx = this.state.mention_selected_index;
+                            this.accept_mention(idx, window, cx);
+                        } else {
+                            this.submit_message(text, None, window, cx);
+                        }
+                    }
+                    ComposerEvent::SubmitAlternate(text) => {
+                        let mode = if this.state.active_run_id().is_some() {
+                            Some("steer")
+                        } else {
+                            None
+                        };
+                        this.submit_message(text, mode, window, cx);
+                    }
+                    ComposerEvent::Changed { text, caret_utf16 } => {
+                        this.on_composer_changed(text, caret_utf16, cx);
+                    }
+                    ComposerEvent::NavigateUp => {
+                        if !this.state.mention_results.is_empty() {
+                            this.state.mention_selected_index =
+                                this.state.mention_selected_index.saturating_sub(1);
+                            cx.notify();
+                        }
+                    }
+                    ComposerEvent::NavigateDown => {
+                        if !this.state.mention_results.is_empty() {
+                            this.state.mention_selected_index = (this.state.mention_selected_index
+                                + 1)
+                            .min(this.state.mention_results.len() - 1);
+                            cx.notify();
+                        }
+                    }
+                    ComposerEvent::AcceptCompletion => {
+                        if this.state.mention_query.is_some()
+                            && !this.state.mention_results.is_empty()
+                        {
+                            let idx = this.state.mention_selected_index;
+                            this.accept_mention(idx, window, cx);
+                        }
+                    }
+                    ComposerEvent::Escape => {
+                        this.close_overlays(cx);
+                    }
+                },
+            );
+
         let sub_credential =
             cx.subscribe_in(&credential_input, window, |this, _, event, window, cx| {
-                let ComposerEvent::Submit(credential) = event;
-                this.submit_credential(credential.clone(), window, cx);
+                if let ComposerEvent::Submit(credential) = event {
+                    this.submit_credential(credential.clone(), window, cx);
+                }
             });
+
+        let sub_custom = cx.subscribe_in(
+            &custom_answer_input,
+            window,
+            |this, _, event, window, cx| {
+                if let ComposerEvent::Submit(text) = event {
+                    this.submit_current_custom_answer(text.clone(), window, cx);
+                }
+            },
+        );
+
+        let sub_secret = cx.subscribe_in(&secret_input, window, |this, _, event, window, cx| {
+            if let ComposerEvent::Submit(_) = event {
+                this.submit_active_secret(window, cx);
+            }
+        });
 
         cx.spawn(async move |this: WeakEntity<Self>, cx| {
             while let Some(event) = rx.next().await {
@@ -103,23 +361,328 @@ impl ChatApp {
         })
         .detach();
 
-        Self {
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            while let Some(action) = ui_rx.next().await {
+                let updated = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |app, cx| {
+                        app.handle_ui_action(action, window, cx);
+                    });
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let app = Self {
             config,
             incumbent_base,
             state,
             transport_tx: tx,
+            ui_tx,
             composer,
             credential_input,
+            custom_answer_input,
+            secret_input,
+            root_focus,
             sidebar_focus,
             transcript_scroll: ScrollHandle::new(),
-            last_message_count: 0,
+            last_item_count: 0,
             last_text_len: 0,
-            _subscriptions: vec![sub_composer, sub_credential],
+            active_secret_field_index: 0,
+            _subscriptions: vec![sub_composer, sub_credential, sub_custom, sub_secret],
+        };
+        app.publish_dom_state();
+        app
+    }
+
+    pub fn command_sender(&self) -> mpsc::UnboundedSender<TransportCommand> {
+        self.transport_tx.clone()
+    }
+
+    pub fn ui_sender(&self) -> mpsc::UnboundedSender<UiAction> {
+        self.ui_tx.clone()
+    }
+
+    fn sync_composer_theme_and_labels(&self, cx: &mut Context<Self>) {
+        let palette = self.state.theme.palette();
+        let colors = ComposerColors::from_palette(palette);
+        let s = self.state.locale.strings();
+        let title = self.state.active_thread_title();
+        let placeholder = if self.state.is_read_only() {
+            s.read_only_placeholder.to_owned()
+        } else {
+            format!("{} {title}", s.message_placeholder_prefix)
+        };
+        self.composer.update(cx, |c, cx| {
+            c.set_colors(colors, cx);
+            c.set_placeholder_and_label(placeholder.clone(), placeholder, cx);
+        });
+        self.credential_input.update(cx, |c, cx| {
+            c.set_colors(colors, cx);
+        });
+        self.custom_answer_input.update(cx, |c, cx| {
+            c.set_colors(colors, cx);
+            c.set_placeholder_and_label(s.custom_answer_placeholder, "Custom answer", cx);
+        });
+        self.secret_input.update(cx, |c, cx| {
+            c.set_colors(colors, cx);
+        });
+    }
+
+    fn on_composer_changed(&mut self, text: String, caret_utf16: usize, cx: &mut Context<Self>) {
+        if self.state.editing_queued_run_id.is_none()
+            && let Some(tid) = self.state.selected_thread_id.clone()
+        {
+            self.state.save_draft(&tid, text.clone(), caret_utf16);
+        }
+
+        if let Some((at_idx, query)) = detect_mention_query(&text, caret_utf16) {
+            let changed = self
+                .state
+                .mention_query
+                .as_ref()
+                .is_none_or(|(prev_i, prev_q)| *prev_i != at_idx || *prev_q != query);
+            self.state.mention_query = Some((at_idx, query.clone()));
+            if changed {
+                self.state.mention_query_id = self.state.mention_query_id.saturating_add(1);
+                let qid = self.state.mention_query_id;
+                if let Some(cwd) = self.state.active_project_cwd() {
+                    let _ =
+                        self.transport_tx
+                            .unbounded_send(TransportCommand::SearchProjectEntries {
+                                query_id: qid,
+                                cwd,
+                                query,
+                                limit: 12,
+                            });
+                }
+            }
+        } else if self.state.mention_query.is_some() {
+            self.state.mention_query = None;
+            self.state.mention_results.clear();
+            self.state.mention_selected_index = 0;
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn accept_mention(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some((at_byte, _)) = self.state.mention_query.take() else {
+            return;
+        };
+        let Some(entry) = self.state.mention_results.get(index).cloned() else {
+            self.state.mention_results.clear();
+            return;
+        };
+        let current_text = self.composer.read(cx).text().to_owned();
+        let current_caret_u16 = self.composer.read(cx).caret_utf16();
+        let caret_byte = byte_offset(&current_text, current_caret_u16);
+        let replace_start = at_byte.min(current_text.len());
+        let replace_end = caret_byte.max(replace_start).min(current_text.len());
+        let insertion = format!("@{} ", entry.path);
+        let mut updated = String::with_capacity(current_text.len() + insertion.len());
+        updated.push_str(&current_text[..replace_start]);
+        updated.push_str(&insertion);
+        updated.push_str(&current_text[replace_end..]);
+        let next_caret_u16 = (updated[..replace_start + insertion.len()])
+            .encode_utf16()
+            .count();
+
+        self.state.mention_results.clear();
+        self.state.mention_selected_index = 0;
+        self.composer.update(cx, |c, cx| {
+            c.set_text_and_caret(updated.clone(), next_caret_u16, window, cx);
+        });
+        if let Some(tid) = self.state.selected_thread_id.clone() {
+            self.state.save_draft(&tid, updated, next_caret_u16);
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn handle_ui_action(&mut self, action: UiAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            UiAction::SetTheme(theme) => {
+                self.set_theme(theme, cx);
+            }
+            UiAction::SetLocale(locale) => {
+                self.set_locale(locale, cx);
+            }
+            UiAction::SetDraft { text, caret_utf16 } => {
+                self.composer.update(cx, |c, cx| {
+                    c.set_text_and_caret(text.clone(), caret_utf16, window, cx);
+                });
+                self.on_composer_changed(text, caret_utf16, cx);
+            }
+            UiAction::SubmitComposer { mode } => {
+                let text = self.composer.read(cx).text().to_owned();
+                self.submit_message(text, mode.as_deref(), window, cx);
+            }
+            UiAction::UploadAttachment {
+                name,
+                mime_type,
+                bytes,
+            } => {
+                self.start_attachment_upload(name, mime_type, bytes, cx);
+            }
+            UiAction::RemoveAttachment(local_id) => {
+                self.remove_attachment(&local_id, cx);
+            }
+            UiAction::ScrollToY(y) => {
+                let max_y = f32::from(self.transcript_scroll.max_offset().y).max(0.0);
+                let (target, next_anchored) = if max_y > 4.0 {
+                    let clamped = y.clamp(0.0, max_y);
+                    (clamped, clamped >= max_y - 32.0)
+                } else {
+                    let target = y.max(0.0);
+                    (target, target <= 0.5)
+                };
+                self.transcript_scroll
+                    .set_offset(point(px(0.), px(-target)));
+                self.state.scroll_anchored_to_bottom = next_anchored;
+                self.publish_scroll_dom_state();
+                cx.notify();
+            }
+            UiAction::ScrollToBottom => {
+                self.jump_to_latest(cx);
+            }
+            UiAction::SelectTranscriptRange { start, end } => {
+                self.state.transcript_selection = Some(TranscriptSelection {
+                    anchor_index: start,
+                    focus_index: end,
+                });
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::CopyTranscriptSelection => {
+                self.copy_selected_transcript(cx);
+            }
+            UiAction::CopyFirstCodeBlock => {
+                if let Some((key, code)) = self.find_first_code_block() {
+                    self.copy_text_to_clipboard(code, Some(key), cx);
+                }
+            }
+            UiAction::ToggleWrapFirstCodeBlock => {
+                if let Some((key, _)) = self.find_first_code_block() {
+                    self.toggle_code_wrap(key, cx);
+                }
+            }
+            UiAction::ExpandItem(item_id) => {
+                let needs_load = self
+                    .state
+                    .thread
+                    .as_ref()
+                    .map(|t| t.visible_timeline_items())
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|i| i.id == item_id)
+                    .is_some_and(|i| i.output_omitted && i.output.is_none());
+                self.state.expanded_items.insert(item_id.clone());
+                if needs_load {
+                    self.request_turn_item_load(item_id, cx);
+                } else {
+                    self.publish_dom_state();
+                    cx.notify();
+                }
+            }
+            UiAction::LoadOlderHistory => {
+                self.load_older_history(cx);
+            }
+            UiAction::RespondApproval {
+                request_id,
+                decision,
+            } => {
+                self.respond_approval(request_id, &decision, cx);
+            }
+            UiAction::SubmitUserInput {
+                request_id,
+                answers,
+            } => {
+                self.dispatch_user_input_response(request_id, answers, cx);
+            }
+            UiAction::DismissUserInput { request_id } => {
+                self.dismiss_user_input(request_id, cx);
+            }
+            UiAction::SubmitSecret {
+                turn_item_id,
+                secret,
+            } => {
+                self.submit_secret_value(turn_item_id, secret, window, cx);
+            }
+            UiAction::DeclineSecret { turn_item_id } => {
+                self.decline_secret(turn_item_id, window, cx);
+            }
+            UiAction::ToggleSecretReveal { turn_item_id } => {
+                self.toggle_secret_reveal(&turn_item_id, cx);
+            }
+            UiAction::ForkThread { run_id, title } => {
+                self.fork_thread_with_title(run_id, title, cx);
+            }
+            UiAction::SetModel { instance_id, model } => {
+                self.set_model_selection(
+                    ModelSelection {
+                        instance_id,
+                        model,
+                        options: None,
+                    },
+                    cx,
+                );
+            }
+            UiAction::SetRuntimeMode(mode) => {
+                self.set_runtime_mode(mode, cx);
+            }
+            UiAction::SetInteractionMode(mode) => {
+                self.set_interaction_mode(mode, cx);
+            }
+            UiAction::EditQueuedRun { run_id, new_text } => {
+                self.dispatch_queued_run_edit(run_id, new_text, cx);
+            }
+            UiAction::CancelQueuedRun { run_id } => {
+                self.cancel_queued_run(run_id, cx);
+            }
+            UiAction::SteerQueuedRun { run_id } => {
+                self.steer_queued_run(run_id, cx);
+            }
+            UiAction::ResumeQueue => {
+                self.resume_queue(cx);
+            }
+            UiAction::ResumeThread => {
+                self.resume_interrupted_thread(cx);
+            }
+            UiAction::ForceStopThread => {
+                self.force_stop_thread(cx);
+            }
+            UiAction::AcceptMention(idx) => {
+                self.accept_mention(idx, window, cx);
+            }
+            UiAction::ToggleShortcuts => {
+                self.toggle_popover(ActivePopover::ShortcutsHelp, cx);
+            }
         }
     }
 
-    pub fn command_sender(&self) -> futures_channel::mpsc::UnboundedSender<TransportCommand> {
-        self.transport_tx.clone()
+    fn find_first_code_block(&self) -> Option<(String, String)> {
+        let items = self
+            .state
+            .thread
+            .as_ref()
+            .map(|t| t.visible_timeline_items())
+            .unwrap_or_default();
+        for (idx, item) in items.iter().enumerate() {
+            if item.item_type != "assistant_message" {
+                continue;
+            }
+            let text = item.text.as_deref().unwrap_or("");
+            for block in crate::markdown::parse_markdown(text) {
+                if let crate::markdown::MarkdownBlock::CodeBlock { code, index, .. } = block {
+                    return Some((format!("a-{idx}-code-{index}"), code));
+                }
+            }
+        }
+        None
     }
 
     fn handle_transport_event(&mut self, event: TransportEvent, cx: &mut Context<Self>) {
@@ -160,39 +723,86 @@ impl ChatApp {
                     .mark_incompatible_protocol(message, required_version);
             }
             TransportEvent::ShellItem(item) => {
-                let prev_selected = self.state.selected_thread_id.clone();
-                self.state.apply_shell_item(item);
-                if prev_selected.is_none()
-                    && let Some(selected) = self.state.selected_thread_id.clone()
-                {
+                if let Some(auto_select_id) = self.state.apply_shell_item(item) {
+                    let after = self.state.selected_thread_cursor();
                     let _ = self
                         .transport_tx
                         .unbounded_send(TransportCommand::SelectThread {
-                            thread_id: selected,
-                            after_sequence: None,
+                            thread_id: auto_select_id,
+                            after_sequence: after,
                         });
                 }
             }
             TransportEvent::ThreadSelected(thread_id) => {
                 if self.state.select_thread(thread_id) {
-                    self.last_message_count = 0;
+                    self.last_item_count = 0;
                     self.last_text_len = 0;
                 }
             }
             TransportEvent::ThreadItem { thread_id, item } => {
                 self.state.apply_thread_item(&thread_id, item);
-                let msgs = self
+                let items = self
                     .state
                     .thread
                     .as_ref()
-                    .map(|t| t.ordered_messages())
+                    .map(|t| t.visible_timeline_items())
                     .unwrap_or_default();
-                let total_len: usize = msgs.iter().map(|m| m.text.len()).sum();
-                if msgs.len() != self.last_message_count || total_len != self.last_text_len {
-                    self.last_message_count = msgs.len();
+                let total_len: usize = items
+                    .iter()
+                    .map(|m| m.text.as_deref().map_or(0, str::len))
+                    .sum();
+                if items.len() != self.last_item_count || total_len != self.last_text_len {
+                    self.last_item_count = items.len();
                     self.last_text_len = total_len;
-                    self.transcript_scroll.scroll_to_bottom();
+                    if self.state.scroll_anchored_to_bottom {
+                        self.transcript_scroll.scroll_to_bottom();
+                    }
                 }
+            }
+            TransportEvent::TurnItemLoaded { thread_id, item } => {
+                self.state.apply_loaded_turn_item(&thread_id, *item);
+            }
+            TransportEvent::OlderHistoryLoaded {
+                thread_id,
+                projection,
+                history_cursor,
+                has_more_history,
+            } => {
+                self.state.apply_older_history(
+                    &thread_id,
+                    *projection,
+                    history_cursor,
+                    has_more_history,
+                );
+            }
+            TransportEvent::ProjectSearchResults { query_id, entries } => {
+                self.state.apply_project_search_results(query_id, entries);
+            }
+            TransportEvent::AttachmentUploadUrlReady { .. } => {}
+            TransportEvent::AttachmentUploaded {
+                local_id,
+                attachment,
+            } => {
+                self.state.apply_attachment_uploaded(&local_id, attachment);
+            }
+            TransportEvent::AttachmentUploadFailed { local_id, message } => {
+                self.state.apply_attachment_failed(&local_id, message);
+            }
+            TransportEvent::AttachmentDeleted { .. } => {}
+            TransportEvent::SecretRequestAnswered {
+                thread_id,
+                turn_item_id,
+                saved,
+            } => {
+                self.state
+                    .apply_secret_answered(&thread_id, &turn_item_id, saved);
+            }
+            TransportEvent::SecretRequestFailed {
+                turn_item_id,
+                message,
+                ..
+            } => {
+                self.state.apply_secret_failed(&turn_item_id, message);
             }
             TransportEvent::CommandAccepted {
                 command_id,
@@ -211,19 +821,75 @@ impl ChatApp {
             }
         }
 
-        let title = self.state.active_thread_title();
-        let label = format!("Message {title}");
-        self.composer.update(cx, |composer, cx| {
-            composer.set_placeholder_and_label(label.clone(), label, cx);
-        });
+        self.sync_composer_theme_and_labels(cx);
         self.publish_dom_state();
         cx.notify();
     }
 
-    fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+    pub fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
+        self.state.set_theme(theme);
+        self.sync_composer_theme_and_labels(cx);
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn set_locale(&mut self, locale: Locale, cx: &mut Context<Self>) {
+        self.state.set_locale(locale);
+        self.state.active_popover = ActivePopover::None;
+        self.sync_composer_theme_and_labels(cx);
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn toggle_popover(&mut self, target: ActivePopover, cx: &mut Context<Self>) {
+        self.state.active_popover = if self.state.active_popover == target {
+            ActivePopover::None
+        } else {
+            target
+        };
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if self.state.active_popover != ActivePopover::None {
+            self.state.active_popover = ActivePopover::None;
+            changed = true;
+        }
+        if self.state.mention_query.is_some() {
+            self.state.mention_query = None;
+            self.state.mention_results.clear();
+            changed = true;
+        }
+        if self.state.editing_queued_run_id.is_some() {
+            self.state.editing_queued_run_id = None;
+            changed = true;
+        }
+        if self.state.transcript_selection.is_some() {
+            self.state.transcript_selection = None;
+            changed = true;
+        }
+        if changed {
+            self.publish_dom_state();
+            cx.notify();
+        }
+    }
+
+    fn select_thread(&mut self, thread_id: String, window: &Window, cx: &mut Context<Self>) {
         if self.state.select_thread(thread_id.clone()) {
-            self.last_message_count = 0;
+            self.last_item_count = 0;
             self.last_text_len = 0;
+            self.active_secret_field_index = 0;
+            self.secret_input.update(cx, |s, cx| s.clear(window, cx));
+            // Restore persisted draft & caret for the newly selected thread.
+            if let Some(stored) = self.state.persisted.draft_for(&thread_id).cloned() {
+                self.composer.update(cx, |c, cx| {
+                    c.set_text_and_caret(stored.text, stored.caret_utf16, window, cx);
+                });
+            } else {
+                self.composer.update(cx, |c, cx| c.clear(window, cx));
+            }
             let after_sequence = self.state.selected_thread_cursor();
             let _ = self
                 .transport_tx
@@ -231,25 +897,28 @@ impl ChatApp {
                     thread_id,
                     after_sequence,
                 });
-            let title = self.state.active_thread_title();
-            let label = format!("Message {title}");
-            self.composer.update(cx, |composer, cx| {
-                composer.set_placeholder_and_label(label.clone(), label, cx);
-            });
+            self.sync_composer_theme_and_labels(cx);
             self.publish_dom_state();
             cx.notify();
         }
     }
 
-    fn submit_message(&mut self, raw_text: String, window: &Window, cx: &mut Context<Self>) {
+    fn submit_message(
+        &mut self,
+        raw_text: String,
+        explicit_mode: Option<&str>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let trimmed = raw_text.trim();
-        if trimmed.is_empty() {
+        let ready_attachments = self.state.ready_attachments();
+        if trimmed.is_empty() && ready_attachments.is_empty() {
             return;
         }
-        // In read-only or disconnected state, preserve draft and focus without dispatching.
         if !self.state.can_send() {
             if self.state.is_read_only() {
-                self.state.error_banner = Some("This connection cannot change threads.".to_owned());
+                self.state.error_banner =
+                    Some(self.state.locale.strings().read_only_error.to_owned());
                 self.publish_dom_state();
                 cx.notify();
             }
@@ -259,9 +928,28 @@ impl ChatApp {
             return;
         };
 
+        // If editing a queued run, dispatch `queued-run.edit` instead of sending a new turn.
+        if let Some(edit_run_id) = self.state.editing_queued_run_id.take() {
+            let text = trimmed.to_owned();
+            self.composer.update(cx, |c, cx| c.clear(window, cx));
+            self.dispatch_queued_run_edit(edit_run_id, text, cx);
+            return;
+        }
+
+        let dispatch_mode = match (explicit_mode, self.state.active_run_id()) {
+            (Some("steer"), Some(active_id)) => DispatchMode::SteerActive {
+                target_run_id: active_id.to_owned(),
+            },
+            (Some("queue"), _) => DispatchMode::QueueAfterActive,
+            (None, Some(_)) => DispatchMode::QueueAfterActive,
+            _ => DispatchMode::StartImmediately,
+        };
+
         let command_id = generate_id("cmd");
         let message_id = generate_id("msg");
         let text = trimmed.to_owned();
+        let model_selection = self.state.active_model_selection();
+
         self.state.pending_dispatch = Some(PendingMessageDispatch {
             command_id: command_id.clone(),
             thread_id: thread_id.clone(),
@@ -270,16 +958,140 @@ impl ChatApp {
             sent_on_wire: true,
         });
         self.state.error_banner = None;
+        self.state.pending_attachments.clear();
+        self.state.mention_query = None;
+        self.state.mention_results.clear();
+        self.state.scroll_anchored_to_bottom = true;
+        self.state.clear_draft(&thread_id);
         self.composer.update(cx, |composer, cx| {
             composer.clear(window, cx);
         });
         let _ = self
             .transport_tx
-            .unbounded_send(TransportCommand::SendMessage {
+            .unbounded_send(TransportCommand::SendMessageFull {
                 command_id,
                 thread_id,
                 message_id,
                 text,
+                attachments: ready_attachments,
+                model_selection,
+                dispatch_mode,
+                manual_continuation_of_run_id: None,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn dispatch_queued_run_edit(&mut self, run_id: String, text: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let command_id = generate_id("qedit");
+        let payload = build_queued_run_edit_command(&command_id, &thread_id, &run_id, &text, None);
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn cancel_queued_run(&mut self, run_id: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        if self.state.editing_queued_run_id.as_deref() == Some(run_id.as_str()) {
+            self.state.editing_queued_run_id = None;
+        }
+        let command_id = generate_id("qcancel");
+        let payload = build_queued_run_cancel_command(&command_id, &thread_id, &run_id);
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn steer_queued_run(&mut self, run_id: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let command_id = generate_id("qsteer");
+        let payload = if let Some(active_id) = self.state.active_run_id() {
+            build_queued_promote_to_steer_command(&command_id, &thread_id, &run_id, active_id)
+        } else {
+            build_queued_run_start_command(&command_id, &thread_id, &run_id)
+        };
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn resume_queue(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let command_id = generate_id("qresume");
+        let payload = build_queue_resume_command(&command_id, &thread_id);
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn resume_interrupted_thread(&mut self, cx: &mut Context<Self>) {
+        if !self.state.can_send() {
+            return;
+        }
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        if self
+            .state
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.is_queue_held())
+        {
+            self.resume_queue(cx);
+            return;
+        }
+        let Some(resumable_id) = self
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.resumable_run())
+            .map(|r| r.id.clone())
+        else {
+            return;
+        };
+        let command_id = generate_id("resume");
+        let message_id = generate_id("msg");
+        let model_selection = self.state.active_model_selection();
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::SendMessageFull {
+                command_id,
+                thread_id,
+                message_id,
+                text: "Continue from where you stopped.".to_owned(),
+                attachments: Vec::new(),
+                model_selection,
+                dispatch_mode: DispatchMode::StartImmediately,
+                manual_continuation_of_run_id: Some(resumable_id),
             });
         self.publish_dom_state();
         cx.notify();
@@ -306,6 +1118,676 @@ impl ChatApp {
                 active_run_id,
                 supports_thread_stop: self.state.environment.supports_thread_stop,
             });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn force_stop_thread(&mut self, cx: &mut Context<Self>) {
+        if !self.state.can_operate() || !self.state.connection.is_live() {
+            return;
+        }
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        self.state.stop_in_flight = true;
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::ForceStopThread { thread_id });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn fork_thread(&mut self, source_run_id: Option<String>, cx: &mut Context<Self>) {
+        self.fork_thread_with_title(source_run_id, None, cx);
+    }
+
+    fn fork_thread_with_title(
+        &mut self,
+        source_run_id: Option<String>,
+        title: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.state.can_operate() || !self.state.connection.is_live() {
+            return;
+        }
+        let Some(source_thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let target_thread_id = generate_id("thread");
+        let command_id = generate_id("fork");
+        let default_title = title.or_else(|| {
+            let base = self.state.active_thread_title();
+            Some(format!("{base} (fork)"))
+        });
+        let payload = build_thread_fork_command(
+            &command_id,
+            &source_thread_id,
+            &target_thread_id,
+            source_run_id.as_deref(),
+            default_title.as_deref(),
+            "web",
+        );
+        self.state.pending_fork_target_id = Some(target_thread_id);
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn set_model_selection(&mut self, selection: ModelSelection, cx: &mut Context<Self>) {
+        self.state.persisted.selected_model = Some(selection.clone());
+        self.state.persist_preferences();
+        self.state.active_popover = ActivePopover::None;
+        if self.state.can_operate()
+            && self.state.connection.is_live()
+            && let Some(thread_id) = self.state.selected_thread_id.clone()
+        {
+            let command_id = generate_id("model");
+            let payload =
+                build_thread_model_selection_set_command(&command_id, &thread_id, &selection);
+            let _ = self
+                .transport_tx
+                .unbounded_send(TransportCommand::DispatchCommand {
+                    command_id,
+                    payload,
+                });
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn set_runtime_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+        self.state.persisted.runtime_mode = Some(mode.clone());
+        self.state.persist_preferences();
+        self.state.active_popover = ActivePopover::None;
+        if self.state.can_operate()
+            && self.state.connection.is_live()
+            && let Some(thread_id) = self.state.selected_thread_id.clone()
+        {
+            let command_id = generate_id("rtmode");
+            let payload = build_thread_runtime_mode_set_command(&command_id, &thread_id, &mode);
+            let _ = self
+                .transport_tx
+                .unbounded_send(TransportCommand::DispatchCommand {
+                    command_id,
+                    payload,
+                });
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn set_interaction_mode(&mut self, mode: String, cx: &mut Context<Self>) {
+        self.state.persisted.interaction_mode = Some(mode.clone());
+        self.state.persist_preferences();
+        if self.state.can_operate()
+            && self.state.connection.is_live()
+            && let Some(thread_id) = self.state.selected_thread_id.clone()
+        {
+            let command_id = generate_id("imode");
+            let payload = build_thread_interaction_mode_set_command(&command_id, &thread_id, &mode);
+            let _ = self
+                .transport_tx
+                .unbounded_send(TransportCommand::DispatchCommand {
+                    command_id,
+                    payload,
+                });
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn start_attachment_upload(
+        &mut self,
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+        cx: &mut Context<Self>,
+    ) {
+        let local_id = generate_id("att");
+        let size_bytes = bytes.len() as u64;
+        self.state.pending_attachments.push(PendingAttachment {
+            local_id: local_id.clone(),
+            name: name.clone(),
+            mime_type: mime_type.clone(),
+            size_bytes,
+            status: AttachmentUploadStatus::Uploading,
+        });
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::UploadAttachment {
+                local_id,
+                name,
+                mime_type,
+                bytes,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn remove_attachment(&mut self, local_id: &str, cx: &mut Context<Self>) {
+        if let Some(pos) = self
+            .state
+            .pending_attachments
+            .iter()
+            .position(|a| a.local_id == local_id)
+        {
+            let removed = self.state.pending_attachments.remove(pos);
+            if let AttachmentUploadStatus::Ready(att) = removed.status {
+                let _ = self
+                    .transport_tx
+                    .unbounded_send(TransportCommand::DeleteAttachment {
+                        attachment_id: att.id,
+                    });
+            }
+            self.publish_dom_state();
+            cx.notify();
+        }
+    }
+
+    fn pick_attachment(&mut self, cx: &mut Context<Self>) {
+        if !self.state.can_operate() || !self.state.connection.is_live() {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if let Ok(path) = std::env::var("SAIL_ATTACH_FILE_PATH")
+                && !path.is_empty()
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let name = std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("attachment.bin")
+                    .to_owned();
+                let mime = guess_mime_type(&name);
+                self.start_attachment_upload(name, mime, bytes, cx);
+                return;
+            }
+            let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some("Select a file to attach".into()),
+            });
+            cx.spawn(async move |this: WeakEntity<Self>, cx| {
+                if let Ok(Ok(Some(paths))) = receiver.await
+                    && let Some(path) = paths.into_iter().next()
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    let name = path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("attachment.bin")
+                        .to_owned();
+                    let mime = guess_mime_type(&name);
+                    let _ = this.update(cx, |app, cx| {
+                        app.start_attachment_upload(name, mime, bytes, cx);
+                    });
+                }
+            })
+            .detach();
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let ui_tx = self.ui_tx.clone();
+            crate::web::open_browser_file_picker(ui_tx);
+            let _ = cx;
+        }
+    }
+
+    pub fn toggle_item_expanded(
+        &mut self,
+        item_id: String,
+        needs_load: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.state.expanded_items.contains(&item_id) {
+            self.state.expanded_items.remove(&item_id);
+        } else {
+            self.state.expanded_items.insert(item_id.clone());
+            if needs_load {
+                self.request_turn_item_load(item_id, cx);
+                return;
+            }
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn request_turn_item_load(&mut self, item_id: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        if self.state.loading_turn_items.insert(item_id.clone()) {
+            let _ = self
+                .transport_tx
+                .unbounded_send(TransportCommand::LoadTurnItem { thread_id, item_id });
+            cx.notify();
+        }
+    }
+
+    fn load_older_history(&mut self, cx: &mut Context<Self>) {
+        if self.state.loading_older_history {
+            return;
+        }
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let Some(cursor) = self
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.history_cursor.clone())
+        else {
+            return;
+        };
+        self.state.loading_older_history = true;
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::LoadOlderHistory {
+                thread_id,
+                before_cursor: cursor,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn toggle_code_wrap(&mut self, block_key: String, cx: &mut Context<Self>) {
+        if !self.state.wrapped_code_blocks.remove(&block_key) {
+            self.state.wrapped_code_blocks.insert(block_key);
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn copy_text_to_clipboard(
+        &mut self,
+        text: String,
+        code_block_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        write_clipboard_text(text.clone(), cx);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::copy_text_to_browser_clipboard(&text);
+        self.state.copied_code_block = code_block_key;
+        self.state.status_toast = Some(self.state.locale.strings().copied.to_owned());
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn toggle_transcript_selection(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.state.transcript_selection
+            == Some(TranscriptSelection {
+                anchor_index: index,
+                focus_index: index,
+            })
+        {
+            self.state.transcript_selection = None;
+        } else {
+            self.state.transcript_selection = Some(TranscriptSelection {
+                anchor_index: index,
+                focus_index: index,
+            });
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    pub fn extend_transcript_selection(&mut self, index: usize, cx: &mut Context<Self>) {
+        let anchor = self
+            .state
+            .transcript_selection
+            .map_or(index, |sel| sel.anchor_index);
+        self.state.transcript_selection = Some(TranscriptSelection {
+            anchor_index: anchor,
+            focus_index: index,
+        });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn copy_selected_transcript(&mut self, cx: &mut Context<Self>) {
+        let Some(sel) = self.state.transcript_selection else {
+            return;
+        };
+        let items = self
+            .state
+            .thread
+            .as_ref()
+            .map(|t| t.visible_timeline_items())
+            .unwrap_or_default();
+        let text = sel.selected_plain_text(&items);
+        if !text.is_empty() {
+            self.copy_text_to_clipboard(text, None, cx);
+        }
+    }
+
+    fn respond_approval(&mut self, request_id: String, decision: &str, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let command_id = generate_id("approve");
+        let payload = build_runtime_request_respond_command(
+            &command_id,
+            &thread_id,
+            &request_id,
+            Some(decision),
+            None,
+            None,
+        );
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn select_user_input_option(
+        &mut self,
+        request_id: String,
+        question_id: String,
+        option_val: String,
+        multi_select: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.state.user_input_drafts.entry(request_id).or_default();
+        let selected = draft.selected_options.entry(question_id).or_default();
+        if multi_select {
+            if let Some(pos) = selected.iter().position(|v| v == &option_val) {
+                selected.remove(pos);
+            } else {
+                selected.push(option_val);
+            }
+        } else {
+            selected.clear();
+            selected.push(option_val);
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn handle_quick_option_key(&mut self, one_based_idx: usize, cx: &mut Context<Self>) {
+        let pending_item = self
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.pending_user_inputs().into_iter().next())
+            .cloned();
+        let Some(item) = pending_item else {
+            return;
+        };
+        let request_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let step = self
+            .state
+            .user_input_drafts
+            .get(&request_id)
+            .map_or(0, |d| d.step_index);
+        let Some(question) = item.questions.get(step) else {
+            return;
+        };
+        let Some(option) = question.options.get(one_based_idx.saturating_sub(1)) else {
+            return;
+        };
+        let val = option.value.clone().unwrap_or_else(|| option.label.clone());
+        self.select_user_input_option(
+            request_id,
+            question.id.clone(),
+            val,
+            question.multi_select,
+            cx,
+        );
+    }
+
+    fn submit_current_custom_answer(
+        &mut self,
+        text: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = text.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let pending_item = self
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.pending_user_inputs().into_iter().next())
+            .cloned();
+        let Some(item) = pending_item else {
+            return;
+        };
+        let request_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let draft = self
+            .state
+            .user_input_drafts
+            .entry(request_id.clone())
+            .or_default();
+        if let Some(q) = item.questions.get(draft.step_index) {
+            draft.custom_answers.insert(q.id.clone(), trimmed);
+            self.custom_answer_input
+                .update(cx, |c, cx| c.clear(window, cx));
+            if draft.step_index + 1 < item.questions.len() {
+                draft.step_index += 1;
+            }
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn submit_pending_user_input(
+        &mut self,
+        item: &TurnItem,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let custom_live = self.custom_answer_input.read(cx).text().trim().to_owned();
+        let draft = self
+            .state
+            .user_input_drafts
+            .entry(request_id.clone())
+            .or_default();
+        if !custom_live.is_empty()
+            && let Some(q) = item.questions.get(draft.step_index)
+        {
+            draft.custom_answers.insert(q.id.clone(), custom_live);
+        }
+        let mut answers_map = serde_json::Map::new();
+        for q in &item.questions {
+            if let Some(custom) = draft.custom_answers.get(&q.id).filter(|s| !s.is_empty()) {
+                answers_map.insert(q.id.clone(), json!(custom));
+            } else if let Some(opts) = draft.selected_options.get(&q.id) {
+                if q.multi_select {
+                    answers_map.insert(q.id.clone(), json!(opts));
+                } else if let Some(first) = opts.first() {
+                    answers_map.insert(q.id.clone(), json!(first));
+                }
+            }
+        }
+        self.custom_answer_input
+            .update(cx, |c, cx| c.clear(window, cx));
+        self.state.user_input_drafts.remove(&request_id);
+        self.dispatch_user_input_response(request_id, Value::Object(answers_map), cx);
+    }
+
+    fn dispatch_user_input_response(
+        &mut self,
+        request_id: String,
+        answers: Value,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let command_id = generate_id("uinput");
+        let payload = build_runtime_request_respond_command(
+            &command_id,
+            &thread_id,
+            &request_id,
+            None,
+            None,
+            Some(&answers),
+        );
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn dismiss_user_input(&mut self, request_id: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        self.state.user_input_drafts.remove(&request_id);
+        let command_id = generate_id("udismiss");
+        let payload = build_user_input_dismiss_command(&command_id, &thread_id, &request_id);
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::DispatchCommand {
+                command_id,
+                payload,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn toggle_secret_reveal(&mut self, turn_item_id: &str, cx: &mut Context<Self>) {
+        let draft = self
+            .state
+            .secret_drafts
+            .entry(turn_item_id.to_owned())
+            .or_default();
+        draft.revealed = !draft.revealed;
+        let masked = !draft.revealed;
+        self.secret_input
+            .update(cx, |c, cx| c.set_masked(masked, cx));
+        cx.notify();
+    }
+
+    fn submit_active_secret(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let pending_item = self
+            .state
+            .thread
+            .as_ref()
+            .and_then(|t| t.pending_secret_requests().into_iter().next())
+            .cloned();
+        let Some(item) = pending_item else {
+            return;
+        };
+        let live_val = self.secret_input.read(cx).text().to_owned();
+        if item.fields.is_empty() {
+            if live_val.trim().is_empty() {
+                return;
+            }
+            self.submit_secret_value(item.id, live_val, window, cx);
+        } else {
+            let draft = self.state.secret_drafts.entry(item.id.clone()).or_default();
+            if let Some(field) = item.fields.get(self.active_secret_field_index)
+                && !live_val.is_empty()
+            {
+                draft.field_values.insert(field.name.clone(), live_val);
+            }
+            let values = draft.field_values.clone();
+            if values.is_empty() {
+                return;
+            }
+            let Some(thread_id) = self.state.selected_thread_id.clone() else {
+                return;
+            };
+            draft.submitting = true;
+            draft.error = None;
+            self.secret_input.update(cx, |c, cx| c.clear(window, cx));
+            let _ = self
+                .transport_tx
+                .unbounded_send(TransportCommand::AnswerSecretRequest {
+                    thread_id,
+                    turn_item_id: item.id,
+                    answer: SecretAnswer::SaveFields { values },
+                });
+            self.publish_dom_state();
+            cx.notify();
+        }
+    }
+
+    fn submit_secret_value(
+        &mut self,
+        turn_item_id: String,
+        secret: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        let draft = self
+            .state
+            .secret_drafts
+            .entry(turn_item_id.clone())
+            .or_default();
+        draft.submitting = true;
+        draft.error = None;
+        // Clear & zero UI input immediately before dispatching.
+        self.secret_input.update(cx, |c, cx| c.clear(window, cx));
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                answer: SecretAnswer::SaveSingle { secret },
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn decline_secret(&mut self, turn_item_id: String, window: &Window, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            return;
+        };
+        if let Some(mut draft) = self.state.secret_drafts.remove(&turn_item_id) {
+            draft.clear_and_zero();
+        }
+        self.secret_input.update(cx, |c, cx| c.clear(window, cx));
+        let _ = self
+            .transport_tx
+            .unbounded_send(TransportCommand::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                answer: SecretAnswer::Decline,
+            });
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn on_transcript_scroll(&mut self, event: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        let delta_y = f32::from(event.delta.pixel_delta(px(24.)).y);
+        let offset_y = f32::from(self.transcript_scroll.offset().y);
+        let max_y = f32::from(self.transcript_scroll.max_offset().y).max(0.0);
+        let scrolled_from_top = (-offset_y - delta_y).clamp(0.0, max_y);
+        let at_bottom = max_y <= 4.0 || scrolled_from_top >= max_y - 36.0;
+        let next_anchored = if delta_y > 0.5 { false } else { at_bottom };
+        if self.state.scroll_anchored_to_bottom != next_anchored {
+            self.state.scroll_anchored_to_bottom = next_anchored;
+            self.publish_scroll_dom_state();
+            cx.notify();
+        }
+    }
+
+    fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.state.scroll_anchored_to_bottom = true;
+        self.transcript_scroll.scroll_to_bottom();
         self.publish_dom_state();
         cx.notify();
     }
@@ -361,6 +1843,24 @@ impl ChatApp {
         cx.notify();
     }
 
+    fn publish_scroll_dom_state(&self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let scroll_y = (-f32::from(self.transcript_scroll.offset().y)).max(0.0);
+            let scroll_max_y = f32::from(self.transcript_scroll.max_offset().y).max(0.0);
+            crate::web::attribute(
+                "scroll-anchored",
+                if self.state.scroll_anchored_to_bottom {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            crate::web::attribute("scroll-y", &format!("{scroll_y:.0}"));
+            crate::web::attribute("scroll-max-y", &format!("{scroll_max_y:.0}"));
+        }
+    }
+
     fn publish_dom_state(&self) {
         let messages = self
             .state
@@ -368,6 +1868,11 @@ impl ChatApp {
             .as_ref()
             .map(|t| t.ordered_messages())
             .unwrap_or_default();
+        let timeline_count = self
+            .state
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.visible_timeline_items().len());
         let thread_seq = self.state.thread.as_ref().map_or(0, |t| t.sequence);
         let run_status = self
             .state
@@ -375,6 +1880,31 @@ impl ChatApp {
             .as_ref()
             .and_then(|t| t.latest_run_status())
             .unwrap_or("idle");
+        let queued_count = self
+            .state
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.queued_runs().len());
+        let pending_approvals = self
+            .state
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.pending_approvals().len());
+        let pending_questions = self
+            .state
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.pending_user_inputs().len());
+        let pending_secrets = self
+            .state
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.pending_secret_requests().len());
+        let has_more_history = self
+            .state
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.has_more_history);
         let user_messages = messages.iter().filter(|m| m.role == "user").count();
         let assistant_messages = messages.iter().filter(|m| m.role != "user").count();
         let assistant_chars: usize = messages
@@ -396,9 +1926,22 @@ impl ChatApp {
             .or(self.config.environment_id.as_deref())
             .unwrap_or("");
         let fallback_url = self.fallback_url(None);
-
+        let active_model = self
+            .state
+            .active_model_selection()
+            .map(|m| format!("{}:{}", m.instance_id, m.model))
+            .unwrap_or_default();
+        let runtime_mode = self.state.active_runtime_mode();
+        let interaction_mode = self.state.active_interaction_mode();
         #[cfg(target_arch = "wasm32")]
         {
+            let scroll_y = (-f32::from(self.transcript_scroll.offset().y)).max(0.0);
+            let scroll_max_y = f32::from(self.transcript_scroll.max_offset().y).max(0.0);
+            let selection_range = self
+                .state
+                .transcript_selection
+                .map(|s| format!("{}-{}", s.range().start(), s.range().end()))
+                .unwrap_or_default();
             crate::web::attribute("mode", "chat");
             crate::web::attribute("connection", self.state.connection.status_slug());
             crate::web::attribute(
@@ -442,6 +1985,7 @@ impl ChatApp {
             crate::web::attribute("shell-seq", &self.state.shell.snapshot_sequence.to_string());
             crate::web::attribute("thread-seq", &thread_seq.to_string());
             crate::web::attribute("messages", &messages.len().to_string());
+            crate::web::attribute("timeline-count", &timeline_count.to_string());
             crate::web::attribute("user-messages", &user_messages.to_string());
             crate::web::attribute("assistant-messages", &assistant_messages.to_string());
             crate::web::attribute("assistant-chars", &assistant_chars.to_string());
@@ -451,6 +1995,104 @@ impl ChatApp {
             );
             crate::web::attribute("run-status", run_status);
             crate::web::attribute("active-run", self.state.active_run_id().unwrap_or(""));
+            crate::web::attribute("threads", &self.state.shell.threads.len().to_string());
+            crate::web::attribute("queued-count", &queued_count.to_string());
+            crate::web::attribute(
+                "first-queued-run",
+                self.state
+                    .thread
+                    .as_ref()
+                    .and_then(|t| t.queued_runs().first().map(|r| r.id.as_str()))
+                    .unwrap_or(""),
+            );
+            crate::web::attribute(
+                "first-approval-id",
+                self.state
+                    .thread
+                    .as_ref()
+                    .and_then(|t| {
+                        t.pending_approvals()
+                            .first()
+                            .and_then(|i| i.request_id.as_deref())
+                    })
+                    .unwrap_or(""),
+            );
+            crate::web::attribute(
+                "first-question-req-id",
+                self.state
+                    .thread
+                    .as_ref()
+                    .and_then(|t| {
+                        t.pending_user_inputs()
+                            .first()
+                            .and_then(|i| i.request_id.as_deref())
+                    })
+                    .unwrap_or(""),
+            );
+            crate::web::attribute(
+                "first-question-id",
+                self.state
+                    .thread
+                    .as_ref()
+                    .and_then(|t| {
+                        t.pending_user_inputs()
+                            .first()
+                            .and_then(|i| i.questions.first().map(|q| q.id.as_str()))
+                    })
+                    .unwrap_or(""),
+            );
+            crate::web::attribute(
+                "first-attachment-id",
+                self.state
+                    .pending_attachments
+                    .first()
+                    .map(|a| a.local_id.as_str())
+                    .unwrap_or(""),
+            );
+            crate::web::attribute("pending-approvals", &pending_approvals.to_string());
+            crate::web::attribute("pending-questions", &pending_questions.to_string());
+            crate::web::attribute("pending-secrets", &pending_secrets.to_string());
+            crate::web::attribute(
+                "attachments",
+                &self.state.pending_attachments.len().to_string(),
+            );
+            crate::web::attribute(
+                "ready-attachments",
+                &self.state.ready_attachments().len().to_string(),
+            );
+            crate::web::attribute("theme", self.state.theme.slug());
+            crate::web::attribute("locale", self.state.locale.code());
+            crate::web::attribute("model", &active_model);
+            crate::web::attribute("runtime-mode", &runtime_mode);
+            crate::web::attribute("interaction-mode", &interaction_mode);
+            crate::web::attribute(
+                "scroll-anchored",
+                if self.state.scroll_anchored_to_bottom {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            crate::web::attribute("scroll-y", &format!("{scroll_y:.0}"));
+            crate::web::attribute("scroll-max-y", &format!("{scroll_max_y:.0}"));
+            crate::web::attribute(
+                "has-more-history",
+                if has_more_history { "true" } else { "false" },
+            );
+            crate::web::attribute(
+                "mention-count",
+                &self.state.mention_results.len().to_string(),
+            );
+            crate::web::attribute(
+                "wrapped-codes",
+                &self.state.wrapped_code_blocks.len().to_string(),
+            );
+            crate::web::attribute(
+                "copied-code",
+                self.state.copied_code_block.as_deref().unwrap_or(""),
+            );
+            crate::web::attribute("selection-range", &selection_range);
+            crate::web::attribute("toast", self.state.status_toast.as_deref().unwrap_or(""));
             crate::web::attribute(
                 "receipt",
                 &self
@@ -477,7 +2119,7 @@ impl ChatApp {
             let ts_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as u64);
-            let record = serde_json::json!({
+            let record = json!({
                 "tsMs": ts_ms,
                 "connection": self.state.connection.status_slug(),
                 "offline": self.state.connection.is_offline(),
@@ -490,12 +2132,24 @@ impl ChatApp {
                 "shellSeq": self.state.shell.snapshot_sequence,
                 "threadSeq": thread_seq,
                 "messages": messages.len(),
+                "timelineCount": timeline_count,
                 "userMessages": user_messages,
                 "assistantMessages": assistant_messages,
                 "assistantChars": assistant_chars,
                 "lastAssistant": last_assistant.chars().take(240).collect::<String>(),
                 "runStatus": run_status,
                 "activeRun": self.state.active_run_id(),
+                "queuedCount": queued_count,
+                "pendingApprovals": pending_approvals,
+                "pendingQuestions": pending_questions,
+                "pendingSecrets": pending_secrets,
+                "theme": self.state.theme.slug(),
+                "locale": self.state.locale.code(),
+                "model": active_model,
+                "runtimeMode": runtime_mode,
+                "interactionMode": interaction_mode,
+                "scrollAnchored": self.state.scroll_anchored_to_bottom,
+                "hasMoreHistory": has_more_history,
                 "receipt": self.state.last_receipt_sequence,
                 "errorBanner": self.state.error_banner,
                 "fallbackUrl": fallback_url.as_ref().map(Url::as_str),
@@ -510,7 +2164,17 @@ impl ChatApp {
         }
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    // -----------------------------------------------------------------------
+    // Sidebar
+    // -----------------------------------------------------------------------
+
+    fn render_sidebar(
+        &self,
+        window: &Window,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let s = self.state.locale.strings();
         let projects_by_id: HashMap<&str, &str> = self
             .state
             .shell
@@ -521,71 +2185,102 @@ impl ChatApp {
         let active_threads = self.state.shell.active_threads();
         let selected_id = self.state.selected_thread_id.clone();
 
-        let mut list = div().flex_1().min_h_0().flex().flex_col().gap_1();
+        let mut list = div()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .gap_1();
+
         if active_threads.is_empty() {
             list = list.child(
                 div()
-                    .px_2()
+                    .px_2p5()
                     .py_2()
                     .text_size(px(12.))
-                    .text_color(rgb(TEXT_MUTED))
+                    .text_color(rgb(palette.fg_muted))
                     .child(if self.state.shell.has_snapshot {
-                        "No threads yet"
+                        s.no_threads
                     } else {
-                        "Loading threads…"
+                        s.loading_threads
                     }),
             );
         } else {
+            let mut last_project: Option<&str> = None;
             for (index, thread) in active_threads.iter().enumerate() {
-                let is_selected = selected_id.as_deref() == Some(thread.id.as_str());
-                let tid = thread.id.clone();
                 let project_title = projects_by_id
                     .get(thread.project_id.as_str())
                     .copied()
                     .unwrap_or("");
+                if !project_title.is_empty() && last_project != Some(project_title) {
+                    last_project = Some(project_title);
+                    list = list.child(
+                        div()
+                            .px_2p5()
+                            .pt_2()
+                            .pb_0p5()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.fg_muted))
+                            .child(project_title.to_owned()),
+                    );
+                }
+                let is_selected = selected_id.as_deref() == Some(thread.id.as_str());
+                let tid = thread.id.clone();
+                let is_fork = thread.forked_from.is_some();
                 let row = div()
                     .id(("thread-row", index))
                     .role(Role::Button)
                     .aria_label(thread.title.clone())
                     .when(index == 0, |el| el.track_focus(&self.sidebar_focus))
-                    .px_2()
-                    .py_2()
-                    .rounded_md()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded_lg()
                     .border_1()
                     .border_color(if is_selected {
-                        rgb(0x4a4a55)
+                        rgb(palette.border_subtle)
                     } else {
-                        rgb(BG_SIDEBAR)
+                        rgb(palette.bg_sidebar)
                     })
                     .bg(if is_selected {
-                        rgb(BG_ACTIVE_ROW)
+                        rgb(palette.bg_row_selected)
                     } else {
-                        rgb(BG_SIDEBAR)
+                        rgb(palette.bg_sidebar)
                     })
-                    .focus(|style| style.border_color(rgb(ACCENT)))
+                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                    .focus(|style| style.border_color(rgb(palette.accent_ring)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_thread(tid.clone(), cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_thread(tid.clone(), window, cx);
                     }))
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
                     .child(
                         div()
+                            .min_w_0()
+                            .flex_1()
+                            .text_size(px(13.))
                             .font_weight(if is_selected {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(rgb(TEXT_PRIMARY))
+                            .text_color(rgb(if is_selected {
+                                palette.fg_primary
+                            } else {
+                                palette.fg_secondary
+                            }))
                             .child(thread.title.clone()),
                     )
-                    .when(!project_title.is_empty(), |el| {
+                    .when(is_fork, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
-                                .text_color(rgb(TEXT_MUTED))
-                                .child(project_title.to_owned()),
+                                .text_size(px(10.))
+                                .text_color(rgb(palette.fg_muted))
+                                .child("fork"),
                         )
                     });
                 list = list.child(row);
@@ -597,70 +2292,180 @@ impl ChatApp {
         } else {
             self.state.server_label.clone()
         };
+        let conn_dot = match &self.state.connection {
+            ConnectionPhase::Live => palette.success_fg,
+            ConnectionPhase::Reconnecting { offline: true, .. } => palette.error_fg,
+            _ => palette.warning_fg,
+        };
+
+        let macos_traffic_light_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
 
         div()
-            .w(px(236.))
+            .w(px(248.))
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_3()
             .border_r_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(BG_SIDEBAR))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_sidebar))
             .child(
                 div()
-                    .px_2()
-                    .py_1()
+                    .h(px(WORKSPACE_TOPBAR_HEIGHT))
+                    .flex_shrink_0()
+                    .pl(if macos_traffic_light_inset {
+                        px(82.)
+                    } else {
+                        px(16.)
+                    })
+                    .pr_3()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        }
+                    })
                     .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(host_label),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(conn_dot)))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(14.))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(host_label),
+                            ),
                     )
                     .child(
                         div()
+                            .id("shortcuts-btn")
+                            .role(Role::Button)
+                            .aria_label(s.shortcuts)
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_subtle))
+                            .bg(rgb(palette.bg_chip))
                             .text_size(px(11.))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("GPUI"),
+                            .text_color(rgb(palette.fg_muted))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_popover(ActivePopover::ShortcutsHelp, cx);
+                            }))
+                            .child("?"),
                     ),
             )
-            .child(list)
             .child(
                 div()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(BORDER_SUBTLE))
+                    .flex_1()
+                    .min_h_0()
+                    .px_3()
+                    .pb_3()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap_3()
+                    .child(list)
                     .child(
                         div()
-                            .px_2()
-                            .text_size(px(11.))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("More in Sail"),
-                    )
-                    .child(
-                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(rgb(palette.border_subtle))
                             .flex()
-                            .gap_1()
-                            .child(self.fallback_chip("diff-fallback", "Diff", Some("diff"), cx))
-                            .child(self.fallback_chip(
-                                "terminal-fallback",
-                                "Terminal",
-                                Some("terminal"),
-                                cx,
-                            ))
-                            .child(self.fallback_chip(
-                                "settings-fallback",
-                                "Settings",
-                                Some("settings"),
-                                cx,
-                            )),
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(
+                                        div()
+                                            .id("theme-toggle")
+                                            .role(Role::Button)
+                                            .aria_label("Toggle theme")
+                                            .flex_1()
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(rgb(palette.border_subtle))
+                                            .bg(rgb(palette.bg_chip))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let next = this.state.theme.toggle();
+                                                this.set_theme(next, cx);
+                                            }))
+                                            .child(match self.state.theme {
+                                                ThemeMode::Dark => s.theme_dark,
+                                                ThemeMode::Light => s.theme_light,
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("locale-picker-btn")
+                                            .role(Role::Button)
+                                            .aria_label("Select language")
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(rgb(palette.border_subtle))
+                                            .bg(rgb(palette.bg_chip))
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.toggle_popover(
+                                                    ActivePopover::LocalePicker,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(self.state.locale.code().to_uppercase()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_1()
+                                    .text_size(px(10.5))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(s.more_in_sail),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1()
+                                    .child(self.fallback_chip(
+                                        "diff-fallback",
+                                        "Diff",
+                                        Some("diff"),
+                                        palette,
+                                        cx,
+                                    ))
+                                    .child(self.fallback_chip(
+                                        "terminal-fallback",
+                                        "Terminal",
+                                        Some("terminal"),
+                                        palette,
+                                        cx,
+                                    ))
+                                    .child(self.fallback_chip(
+                                        "settings-fallback",
+                                        "Settings",
+                                        Some("settings"),
+                                        palette,
+                                        cx,
+                                    )),
+                            ),
                     ),
             )
     }
@@ -670,6 +2475,7 @@ impl ChatApp {
         id: &'static str,
         label: &'static str,
         feature: Option<&'static str>,
+        palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
@@ -680,30 +2486,38 @@ impl ChatApp {
             .py_1()
             .rounded_md()
             .border_1()
-            .border_color(rgb(BORDER_SUBTLE))
-            .bg(rgb(0x28282e))
-            .text_size(px(12.))
-            .text_color(rgb(TEXT_PRIMARY))
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_chip))
+            .text_size(px(11.5))
+            .text_color(rgb(palette.fg_secondary))
             .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_incumbent(feature, cx);
             }))
             .child(label)
     }
 
-    fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    // -----------------------------------------------------------------------
+    // Banners & Status
+    // -----------------------------------------------------------------------
+
+    fn render_banner(&self, palette: ThemePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let s = self.state.locale.strings();
         match &self.state.connection {
             ConnectionPhase::IncompatibleProtocol { message, .. } => {
                 return Some(
                     div()
-                        .mx_5()
+                        .w_full()
+                        .max_w(px(736.))
+                        .mx_auto()
                         .mt_3()
                         .px_3()
                         .py_2()
-                        .rounded_md()
+                        .rounded_lg()
                         .border_1()
-                        .border_color(rgb(BORDER_ERR))
-                        .bg(rgb(BG_BANNER_ERR))
+                        .border_color(rgb(palette.error_border))
+                        .bg(rgb(palette.error_bg))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -711,15 +2525,17 @@ impl ChatApp {
                         .child(
                             div()
                                 .text_size(px(13.))
-                                .text_color(rgb(TEXT_ERR))
+                                .text_color(rgb(palette.error_fg))
                                 .child(message.clone()),
                         )
                         .child(self.fallback_chip(
                             "incompatible-fallback",
-                            "Open in Sail",
+                            s.open_in_sail,
                             None,
+                            palette,
                             cx,
-                        )),
+                        ))
+                        .into_any_element(),
                 );
             }
             ConnectionPhase::Reconnecting {
@@ -745,14 +2561,16 @@ impl ChatApp {
                 };
                 return Some(
                     div()
-                        .mx_5()
+                        .w_full()
+                        .max_w(px(736.))
+                        .mx_auto()
                         .mt_3()
                         .px_3()
                         .py_2()
-                        .rounded_md()
+                        .rounded_lg()
                         .border_1()
-                        .border_color(rgb(BORDER_WARN))
-                        .bg(rgb(BG_BANNER_WARN))
+                        .border_color(rgb(palette.warning_border))
+                        .bg(rgb(palette.warning_bg))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -760,26 +2578,27 @@ impl ChatApp {
                         .child(
                             div()
                                 .text_size(px(13.))
-                                .text_color(rgb(TEXT_WARN))
+                                .text_color(rgb(palette.warning_fg))
                                 .child(headline),
                         )
                         .child(
                             div()
                                 .id("retry-now")
                                 .role(Role::Button)
-                                .aria_label("Retry now")
-                                .px_2()
+                                .aria_label(s.retry_now)
+                                .px_2p5()
                                 .py_1()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(BORDER_WARN))
-                                .bg(rgb(0x4c3a20))
+                                .border_color(rgb(palette.warning_border))
+                                .bg(rgb(palette.bg_chip))
                                 .text_size(px(12.))
-                                .text_color(rgb(TEXT_PRIMARY))
+                                .text_color(rgb(palette.fg_primary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.retry_now(cx)))
-                                .child("Retry now"),
-                        ),
+                                .child(s.retry_now),
+                        )
+                        .into_any_element(),
                 );
             }
             _ => {}
@@ -788,14 +2607,16 @@ impl ChatApp {
         if let Some(error) = &self.state.error_banner {
             return Some(
                 div()
-                    .mx_5()
+                    .w_full()
+                    .max_w(px(736.))
+                    .mx_auto()
                     .mt_3()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .rounded_lg()
                     .border_1()
-                    .border_color(rgb(BORDER_ERR))
-                    .bg(rgb(BG_BANNER_ERR))
+                    .border_color(rgb(palette.error_border))
+                    .bg(rgb(palette.error_bg))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -803,334 +2624,2032 @@ impl ChatApp {
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(rgb(TEXT_ERR))
+                            .text_color(rgb(palette.error_fg))
                             .child(error.clone()),
                     )
                     .child(
                         div()
                             .id("dismiss-error")
                             .role(Role::Button)
-                            .aria_label("Dismiss")
+                            .aria_label(s.dismiss)
                             .px_2()
                             .py_1()
                             .rounded_md()
                             .text_size(px(12.))
-                            .text_color(rgb(TEXT_MUTED))
+                            .text_color(rgb(palette.fg_muted))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.state.error_banner = None;
                                 this.publish_dom_state();
                                 cx.notify();
                             }))
-                            .child("Dismiss"),
-                    ),
+                            .child(s.dismiss),
+                    )
+                    .into_any_element(),
             );
         }
 
-        if self
-            .state
-            .thread
-            .as_ref()
-            .and_then(|t| t.latest_run_status())
-            == Some("interrupted")
-        {
+        if let Some(resumable) = self.state.thread.as_ref().and_then(|t| t.resumable_run()) {
+            let status_label = if resumable.status == "interrupted" {
+                s.turn_stopped.to_owned()
+            } else {
+                format!("Turn {}.", resumable.status)
+            };
             return Some(
                 div()
-                    .mx_5()
+                    .w_full()
+                    .max_w(px(736.))
+                    .mx_auto()
                     .mt_3()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .rounded_lg()
                     .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(0x27272d))
+                    .border_color(rgb(palette.border_subtle))
+                    .bg(rgb(palette.bg_card))
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_3()
                     .child(
                         div()
                             .text_size(px(13.))
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("Turn stopped."),
-                    ),
+                            .text_color(rgb(palette.fg_secondary))
+                            .child(status_label),
+                    )
+                    .when(self.state.can_send(), |el| {
+                        el.child(
+                            div()
+                                .id("resume-banner-btn")
+                                .role(Role::Button)
+                                .aria_label(s.resume)
+                                .px_2p5()
+                                .py_1()
+                                .rounded_md()
+                                .bg(rgb(palette.primary))
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.primary_fg))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.resume_interrupted_thread(cx);
+                                }))
+                                .child(s.resume),
+                        )
+                    })
+                    .into_any_element(),
             );
         }
 
         None
     }
 
-    fn render_transcript(&self) -> impl IntoElement {
-        let mut container = div()
+    // -----------------------------------------------------------------------
+    // Transcript (windowed for long threads + scroll anchoring)
+    // -----------------------------------------------------------------------
+
+    fn render_transcript(&self, palette: ThemePalette, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = self.state.locale.strings();
+        let mut scroller = div()
             .id("transcript-scroll")
             .track_scroll(&self.transcript_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
+                this.on_transcript_scroll(event, cx);
+            }));
+
+        let mut column = div()
+            .w_full()
+            .max_w(px(736.))
+            .mx_auto()
+            .px_5()
+            .py_5()
             .flex()
             .flex_col()
-            .gap_4()
-            .px_5()
-            .py_5();
+            .gap_4();
 
         let Some(thread) = &self.state.thread else {
-            return container.child(
-                div()
-                    .py_6()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Select a thread to begin."),
+            return scroller.child(
+                column.child(
+                    div()
+                        .py_6()
+                        .text_color(rgb(palette.fg_muted))
+                        .child(s.select_thread),
+                ),
             );
         };
 
         if thread.projection.is_none() {
-            return container.child(
-                div()
-                    .py_6()
-                    .text_color(rgb(TEXT_MUTED))
-                    .child("Loading transcript…"),
+            return scroller.child(
+                column.child(
+                    div()
+                        .py_6()
+                        .text_color(rgb(palette.fg_muted))
+                        .child(s.loading_transcript),
+                ),
             );
         }
 
-        let messages = thread.ordered_messages();
-        if messages.is_empty() {
+        // Load earlier history button at top of transcript.
+        if thread.has_more_history {
+            let loading = self.state.loading_older_history;
+            column = column.child(
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .id("load-earlier-history")
+                        .role(Role::Button)
+                        .aria_label(s.load_earlier)
+                        .px_3()
+                        .py_1p5()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(palette.border_input))
+                        .bg(rgb(palette.bg_card))
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.fg_secondary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.load_older_history(cx);
+                        }))
+                        .child(if loading {
+                            "Loading…"
+                        } else {
+                            s.load_earlier
+                        }),
+                ),
+            );
+        }
+
+        let items = thread.visible_timeline_items();
+        if items.is_empty() {
             let title = self.state.active_thread_title();
-            return container.child(
+            return scroller.child(
+                column.child(
+                    div()
+                        .py_8()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.fg_primary))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_color(rgb(palette.fg_muted))
+                                .child(s.empty_thread_hint),
+                        ),
+                ),
+            );
+        }
+
+        // Windowed rendering when a transcript has many items (> 24) to keep p95 scroll frame times minimal.
+        if items.len() > 24 {
+            let heights: Vec<f32> = items
+                .iter()
+                .map(|it| {
+                    estimate_item_height(it, self.state.expanded_items.contains(&it.id)) + 16.0
+                })
+                .collect();
+            let total_y: f32 = heights.iter().sum();
+            let raw_scroll_top = (-f32::from(self.transcript_scroll.offset().y)).max(0.0);
+            let scroll_top = if raw_scroll_top.is_finite() {
+                raw_scroll_top.min(total_y)
+            } else {
+                total_y
+            };
+            let win_top = (scroll_top - 900.0).max(0.0);
+            let win_bottom = scroll_top + 1800.0;
+
+            let mut acc = 0.0f32;
+            let mut start_idx = 0usize;
+            let mut end_idx = items.len();
+            let mut top_spacer = 0.0f32;
+            let mut found_start = false;
+            for (idx, h) in heights.iter().enumerate() {
+                if !found_start && acc + h >= win_top {
+                    start_idx = idx;
+                    top_spacer = acc;
+                    found_start = true;
+                }
+                acc += h;
+                if found_start && acc > win_bottom {
+                    end_idx = (idx + 1).min(items.len());
+                    break;
+                }
+            }
+            let rendered_end_y: f32 = heights[..end_idx].iter().sum();
+            let bottom_spacer = (total_y - rendered_end_y).max(0.0);
+
+            if top_spacer > 0.0 {
+                column = column.child(div().w_full().h(px(top_spacer)).flex_shrink_0());
+            }
+            for (idx, item) in items[start_idx..end_idx].iter().enumerate() {
+                let real_idx = start_idx + idx;
+                column = column.child(render_timeline_item(self, real_idx, item, palette, cx));
+            }
+            if bottom_spacer > 0.0 {
+                column = column.child(div().w_full().h(px(bottom_spacer)).flex_shrink_0());
+            }
+        } else {
+            for (idx, item) in items.iter().enumerate() {
+                column = column.child(render_timeline_item(self, idx, item, palette, cx));
+            }
+        }
+
+        if self.state.active_run_id().is_some() {
+            column = column.child(
                 div()
-                    .py_8()
                     .flex()
-                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(12.5))
+                    .text_color(rgb(palette.primary))
+                    .child(
+                        div()
+                            .w(px(6.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(rgb(palette.primary)),
+                    )
+                    .child(if self.state.stop_in_flight {
+                        s.stopping
+                    } else {
+                        s.working
+                    }),
+            );
+        }
+
+        scroller = scroller.child(column);
+        scroller
+    }
+
+    // -----------------------------------------------------------------------
+    // Docked Interactive Deck (Approvals, User Input, Secrets, Queued Runs)
+    // -----------------------------------------------------------------------
+
+    fn render_interactive_deck(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let thread = self.state.thread.as_ref()?;
+        let approvals = thread.pending_approvals();
+        let questions = thread.pending_user_inputs();
+        let secrets = thread.pending_secret_requests();
+        let queued = thread.queued_runs();
+        let show_jump = !self.state.scroll_anchored_to_bottom;
+
+        if approvals.is_empty()
+            && questions.is_empty()
+            && secrets.is_empty()
+            && queued.is_empty()
+            && !show_jump
+        {
+            return None;
+        }
+
+        let s = self.state.locale.strings();
+        let mut deck = div()
+            .w_full()
+            .max_w(px(736.))
+            .mx_auto()
+            .px_5()
+            .pb_2()
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        if show_jump {
+            deck = deck.child(
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .id("jump-to-latest")
+                        .role(Role::Button)
+                        .aria_label(s.jump_to_latest)
+                        .px_3()
+                        .py_1()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(rgb(palette.border_input))
+                        .bg(rgb(palette.bg_elevated))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.fg_primary))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
+                        .child(format!("↓ {}", s.jump_to_latest)),
+                ),
+            );
+        }
+
+        for item in approvals {
+            deck = deck.child(self.render_approval_card(item, palette, cx));
+        }
+        if let Some(item) = questions.first() {
+            deck = deck.child(self.render_user_input_card(item, palette, cx));
+        }
+        if let Some(item) = secrets.first() {
+            deck = deck.child(self.render_secret_request_card(item, palette, cx));
+        }
+        if !queued.is_empty() {
+            deck = deck.child(self.render_queued_panel(thread, &queued, palette, cx));
+        }
+
+        Some(deck.into_any_element())
+    }
+
+    fn render_approval_card(
+        &self,
+        item: &TurnItem,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = self.state.locale.strings();
+        let req_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let prompt = item
+            .prompt
+            .clone()
+            .or_else(|| item.title.clone())
+            .unwrap_or_else(|| s.approval_needed.to_owned());
+        let req_accept = req_id.clone();
+        let req_session = req_id.clone();
+        let req_always = req_id.clone();
+        let req_decline = req_id.clone();
+
+        div()
+            .w_full()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(palette.warning_border))
+            .bg(rgb(palette.warning_bg))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.warning_fg))
+                            .child(s.approval_needed),
+                    )
+                    .when_some(item.request_kind.clone(), |el, kind| {
+                        el.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.fg_secondary))
+                                .child(kind),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(palette.fg_primary))
+                    .child(prompt),
+            )
+            .when_some(item.reason.clone(), |el, reason| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.fg_muted))
+                        .child(reason),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
                     .gap_2()
                     .child(
                         div()
+                            .id(SharedString::from(format!("approve-{req_id}")))
+                            .role(Role::Button)
+                            .aria_label(s.approve)
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(palette.primary))
+                            .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(TEXT_PRIMARY))
-                            .child(title),
+                            .text_color(rgb(palette.primary_fg))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.respond_approval(req_accept.clone(), "accept", cx);
+                            }))
+                            .child(s.approve),
                     )
                     .child(
                         div()
-                            .text_color(rgb(TEXT_MUTED))
-                            .child("No messages yet. Send a prompt below to start a turn."),
+                            .id(SharedString::from(format!("allow-session-{req_id}")))
+                            .role(Role::Button)
+                            .aria_label(s.allow_session)
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_input))
+                            .bg(rgb(palette.bg_card))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.respond_approval(req_session.clone(), "acceptForSession", cx);
+                            }))
+                            .child(s.allow_session),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("allow-always-{req_id}")))
+                            .role(Role::Button)
+                            .aria_label(s.allow_always)
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_input))
+                            .bg(rgb(palette.bg_card))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.respond_approval(req_always.clone(), "acceptAlways", cx);
+                            }))
+                            .child(s.allow_always),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("decline-{req_id}")))
+                            .role(Role::Button)
+                            .aria_label(s.decline)
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.error_border))
+                            .bg(rgb(palette.error_bg))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.error_fg))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.respond_approval(req_decline.clone(), "decline", cx);
+                            }))
+                            .child(s.decline),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_user_input_card(
+        &self,
+        item: &TurnItem,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = self.state.locale.strings();
+        let req_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let draft = self.state.user_input_drafts.get(&req_id);
+        let total = item.questions.len().max(1);
+        let step = draft.map_or(0, |d| d.step_index).min(total - 1);
+        let question = item.questions.get(step);
+        let item_clone = item.clone();
+        let dismiss_req_id = req_id.clone();
+        let prev_req_id = req_id.clone();
+        let next_req_id = req_id.clone();
+
+        let mut card = div()
+            .w_full()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(palette.info_border))
+            .bg(rgb(palette.bg_card))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.info_fg))
+                            .child(if total > 1 {
+                                format!("{} ({} / {})", s.question_needed, step + 1, total)
+                            } else {
+                                s.question_needed.to_owned()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("dismiss-user-input")
+                            .role(Role::Button)
+                            .aria_label(s.dismiss)
+                            .px_2()
+                            .py_0p5()
+                            .rounded_sm()
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.fg_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.dismiss_user_input(dismiss_req_id.clone(), cx);
+                            }))
+                            .child(s.dismiss),
+                    ),
+            );
+
+        if let Some(q) = question {
+            if !q.header.is_empty() {
+                card = card.child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.fg_muted))
+                        .child(q.header.clone()),
+                );
+            }
+            card = card.child(
+                div()
+                    .text_size(px(13.5))
+                    .text_color(rgb(palette.fg_primary))
+                    .child(q.question.clone()),
+            );
+            let selected = draft
+                .and_then(|d| d.selected_options.get(&q.id))
+                .cloned()
+                .unwrap_or_default();
+            let mut opts = div().flex().flex_col().gap_1p5();
+            for (o_idx, opt) in q.options.iter().enumerate() {
+                let val = opt.value.clone().unwrap_or_else(|| opt.label.clone());
+                let is_sel = selected.iter().any(|v| v == &val);
+                let r_id = req_id.clone();
+                let q_id = q.id.clone();
+                let multi = q.multi_select;
+                opts = opts.child(
+                    div()
+                        .id(("uinput-opt", o_idx))
+                        .role(Role::Button)
+                        .aria_label(opt.label.clone())
+                        .px_2p5()
+                        .py_1p5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(if is_sel {
+                            palette.primary
+                        } else {
+                            palette.border_subtle
+                        }))
+                        .bg(rgb(if is_sel {
+                            palette.info_bg
+                        } else {
+                            palette.bg_elevated
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_user_input_option(
+                                r_id.clone(),
+                                q_id.clone(),
+                                val.clone(),
+                                multi,
+                                cx,
+                            );
+                        }))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(format!("{}", o_idx + 1)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .font_weight(if is_sel {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(rgb(palette.fg_primary))
+                                        .child(opt.label.clone()),
+                                )
+                                .when(!opt.description.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(rgb(palette.fg_muted))
+                                            .child(opt.description.clone()),
+                                    )
+                                }),
+                        ),
+                );
+            }
+            card = card.child(opts);
+
+            if q.allow_custom_answer.unwrap_or(true) {
+                card = card.child(self.custom_answer_input.clone());
+            }
+        }
+
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .gap_1p5()
+                        .when(step > 0, |el| {
+                            el.child(
+                                div()
+                                    .id("uinput-prev")
+                                    .role(Role::Button)
+                                    .aria_label("Previous question")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_input))
+                                    .bg(rgb(palette.bg_chip))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let d = this
+                                            .state
+                                            .user_input_drafts
+                                            .entry(prev_req_id.clone())
+                                            .or_default();
+                                        d.step_index = d.step_index.saturating_sub(1);
+                                        cx.notify();
+                                    }))
+                                    .child("← Back"),
+                            )
+                        })
+                        .when(step + 1 < total, |el| {
+                            el.child(
+                                div()
+                                    .id("uinput-next")
+                                    .role(Role::Button)
+                                    .aria_label("Next question")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(rgb(palette.border_input))
+                                    .bg(rgb(palette.bg_chip))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let d = this
+                                            .state
+                                            .user_input_drafts
+                                            .entry(next_req_id.clone())
+                                            .or_default();
+                                        d.step_index = (d.step_index + 1).min(total - 1);
+                                        cx.notify();
+                                    }))
+                                    .child("Next →"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .id("uinput-submit")
+                        .role(Role::Button)
+                        .aria_label(s.submit_answer)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(palette.primary))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.primary_fg))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.submit_pending_user_input(&item_clone, window, cx);
+                        }))
+                        .child(s.submit_answer),
+                ),
+        );
+
+        card.into_any_element()
+    }
+
+    fn render_secret_request_card(
+        &self,
+        item: &TurnItem,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = self.state.locale.strings();
+        let item_id = item.id.clone();
+        let draft = self.state.secret_drafts.get(&item_id);
+        let revealed = draft.is_some_and(|d| d.revealed);
+        let submitting = draft.is_some_and(|d| d.submitting);
+        let error = draft.and_then(|d| d.error.clone());
+        let label = item
+            .label
+            .clone()
+            .or_else(|| item.title.clone())
+            .unwrap_or_else(|| s.secret_needed.to_owned());
+        let reveal_id = item_id.clone();
+        let decline_id = item_id.clone();
+
+        div()
+            .w_full()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(palette.warning_border))
+            .bg(rgb(palette.bg_card))
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.warning_fg))
+                            .child(format!("🔒 {}", s.secret_needed)),
+                    )
+                    .when_some(item.url.clone(), |el, url| {
+                        el.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(url),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(rgb(palette.fg_primary))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(rgb(palette.fg_muted))
+                    .child(s.secret_never_saved_hint),
+            )
+            .when_some(error, |el, err| {
+                el.child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.error_fg))
+                        .child(err),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(self.secret_input.clone()))
+                    .child(
+                        div()
+                            .id("secret-toggle-reveal")
+                            .role(Role::Button)
+                            .aria_label(if revealed { s.hide } else { s.show })
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_input))
+                            .bg(rgb(palette.bg_chip))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_secret_reveal(&reveal_id, cx);
+                            }))
+                            .child(if revealed { s.hide } else { s.show }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("secret-decline")
+                            .role(Role::Button)
+                            .aria_label(s.decline)
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(palette.border_input))
+                            .bg(rgb(palette.bg_chip))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_secondary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.decline_secret(decline_id.clone(), window, cx);
+                            }))
+                            .child(s.decline),
+                    )
+                    .child(
+                        div()
+                            .id("secret-save")
+                            .role(Role::Button)
+                            .aria_label(s.save_secret)
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(palette.primary))
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(palette.primary_fg))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if !submitting {
+                                    this.submit_active_secret(window, cx);
+                                }
+                            }))
+                            .child(if submitting {
+                                "Saving…"
+                            } else {
+                                s.save_secret
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_queued_panel(
+        &self,
+        thread: &crate::state::ThreadState,
+        queued: &[&crate::wire::OrchestrationRun],
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = self.state.locale.strings();
+        let held = thread.is_queue_held();
+        let mut panel = div()
+            .w_full()
+            .rounded_xl()
+            .border_1()
+            .border_color(rgb(palette.border_subtle))
+            .bg(rgb(palette.bg_card))
+            .p_2p5()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette.fg_muted))
+                                    .child(format!("{} ({})", s.queued_header, queued.len())),
+                            )
+                            .when(held, |el| {
+                                el.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(palette.warning_bg))
+                                        .text_size(px(10.5))
+                                        .text_color(rgb(palette.warning_fg))
+                                        .child(s.queue_held),
+                                )
+                            }),
+                    )
+                    .when(held, |el| {
+                        el.child(
+                            div()
+                                .id("resume-queue-btn")
+                                .role(Role::Button)
+                                .aria_label(s.resume_queue)
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .bg(rgb(palette.primary))
+                                .text_size(px(11.))
+                                .text_color(rgb(palette.primary_fg))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| this.resume_queue(cx)))
+                                .child(s.resume_queue),
+                        )
+                    }),
+            );
+
+        for (idx, run) in queued.iter().enumerate() {
+            let text = thread
+                .message_for_run(run)
+                .map(|m| m.text.clone())
+                .unwrap_or_else(|| format!("Queued message #{}", idx + 1));
+            let preview: String = text.chars().take(84).collect();
+            let run_edit = run.id.clone();
+            let edit_text = text.clone();
+            let run_steer = run.id.clone();
+            let run_cancel = run.id.clone();
+
+            panel = panel.child(
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .rounded_lg()
+                    .bg(rgb(palette.bg_elevated))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.5))
+                            .text_color(rgb(palette.fg_primary))
+                            .child(preview),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(("q-edit", idx))
+                                    .role(Role::Button)
+                                    .aria_label(s.edit)
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(palette.bg_chip))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.fg_secondary))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        let caret = edit_text.encode_utf16().count();
+                                        this.state.editing_queued_run_id = Some(run_edit.clone());
+                                        this.composer.update(cx, |c, cx| {
+                                            c.set_text_and_caret(
+                                                edit_text.clone(),
+                                                caret,
+                                                window,
+                                                cx,
+                                            );
+                                            c.focus.focus(window, cx);
+                                        });
+                                        this.publish_dom_state();
+                                        cx.notify();
+                                    }))
+                                    .child(s.edit),
+                            )
+                            .child(
+                                div()
+                                    .id(("q-steer", idx))
+                                    .role(Role::Button)
+                                    .aria_label(s.steer)
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(palette.info_bg))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.info_fg))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.steer_queued_run(run_steer.clone(), cx);
+                                    }))
+                                    .child(s.steer),
+                            )
+                            .child(
+                                div()
+                                    .id(("q-cancel", idx))
+                                    .role(Role::Button)
+                                    .aria_label(s.cancel)
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(palette.bg_chip))
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.error_fg))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.cancel_queued_run(run_cancel.clone(), cx);
+                                    }))
+                                    .child(s.cancel),
+                            ),
                     ),
             );
         }
 
-        for msg in messages {
-            container = container.child(render_message_bubble(msg));
-        }
-
-        if self.state.active_run_id().is_some() {
-            container = container.child(div().text_size(px(12.)).text_color(rgb(ACCENT)).child(
-                if self.state.stop_in_flight {
-                    "Stopping…"
-                } else {
-                    "Working…"
-                },
-            ));
-        }
-
-        container
+        panel.into_any_element()
     }
 
-    fn render_relink_screen(&self, reason: String, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
+    // -----------------------------------------------------------------------
+    // Composer Dock + @ Mentions + Pickers
+    // -----------------------------------------------------------------------
+
+    fn render_composer_dock(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let s = self.state.locale.strings();
+        let is_running = self.state.active_run_id().is_some();
+        let unresponsive_stop = self
+            .state
+            .thread
+            .as_ref()
+            .is_some_and(|t| t.is_stop_unresponsive());
+        let can_send = self.state.can_send();
+        let editing_queued = self.state.editing_queued_run_id.is_some();
+
+        let active_model_label = self
+            .state
+            .active_model_selection()
+            .map(|m| m.model)
+            .unwrap_or_else(|| "Model".to_owned());
+        let runtime_mode = self.state.active_runtime_mode();
+        let runtime_label = match runtime_mode.as_str() {
+            "approval-required" => s.perm_approval,
+            "auto-accept-edits" => s.perm_auto_edits,
+            "auto" => s.perm_auto,
+            _ => s.perm_full_access,
+        };
+        let is_plan_mode = self.state.active_interaction_mode() == "plan";
+
+        let mut wrapper = div()
+            .w_full()
+            .max_w(px(736.))
+            .mx_auto()
+            .px_5()
+            .pb_4()
+            .pt_1()
             .flex()
-            .items_center()
-            .justify_center()
-            .font_family(FONT)
-            .text_size(px(14.))
-            .text_color(rgb(TEXT_PRIMARY))
-            .bg(rgb(BG_MAIN))
-            .child(
+            .flex_col()
+            .gap_1p5();
+
+        // Active popover (Model / Permission / Locale / Shortcuts) rendered cleanly above composer.
+        if let Some(popover) = self.render_active_popover(palette, cx) {
+            wrapper = wrapper.child(popover);
+        }
+
+        // `@` File Mention Popup.
+        if self.state.mention_query.is_some() && !self.state.mention_results.is_empty() {
+            let mut popup = div()
+                .w_full()
+                .rounded_xl()
+                .border_1()
+                .border_color(rgb(palette.border_input))
+                .bg(rgb(palette.bg_popover))
+                .p_1p5()
+                .flex()
+                .flex_col()
+                .gap_0p5();
+            for (idx, entry) in self.state.mention_results.iter().take(8).enumerate() {
+                let active = idx == self.state.mention_selected_index;
+                popup = popup.child(
+                    div()
+                        .id(("mention-item", idx))
+                        .role(Role::Button)
+                        .aria_label(entry.path.clone())
+                        .px_2p5()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(if active {
+                            palette.bg_row_selected
+                        } else {
+                            palette.bg_popover
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.accept_mention(idx, window, cx);
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(rgb(palette.fg_primary))
+                                .child(entry.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(entry.kind.clone()),
+                        ),
+                );
+            }
+            wrapper = wrapper.child(popup);
+        }
+
+        // Main Sail composer card.
+        let mut card = div()
+            .w_full()
+            .rounded_2xl()
+            .border_1()
+            .border_color(rgb(palette.border_input))
+            .bg(rgb(palette.bg_card))
+            .p_2p5()
+            .flex()
+            .flex_col()
+            .gap_2();
+
+        // Editing queued run notice bar.
+        if editing_queued {
+            card = card.child(
                 div()
-                    .w(px(440.))
-                    .p_6()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(BORDER_SUBTLE))
-                    .bg(rgb(BG_SIDEBAR))
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(palette.info_bg))
                     .flex()
-                    .flex_col()
-                    .gap_4()
+                    .items_center()
+                    .justify_between()
                     .child(
                         div()
-                            .id("pair-heading")
-                            .role(Role::Heading)
-                            .aria_label("Sign in again")
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Sign in again"),
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.info_fg))
+                            .child("Editing queued message"),
                     )
-                    .child(div().text_color(rgb(TEXT_MUTED)).child(reason))
-                    .when_some(self.state.error_banner.clone(), |el, err| {
-                        el.child(
+                    .child(
+                        div()
+                            .id("cancel-edit-queued")
+                            .role(Role::Button)
+                            .aria_label(s.cancel)
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.fg_muted))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.state.editing_queued_run_id = None;
+                                this.composer.update(cx, |c, cx| c.clear(window, cx));
+                                this.publish_dom_state();
+                                cx.notify();
+                            }))
+                            .child(s.cancel),
+                    ),
+            );
+        }
+
+        // Pending attachment chips strip.
+        if !self.state.pending_attachments.is_empty() {
+            let mut strip = div().flex().flex_wrap().gap_1p5();
+            for (idx, att) in self.state.pending_attachments.iter().enumerate() {
+                let remove_id = att.local_id.clone();
+                let (status_text, status_color) = match &att.status {
+                    AttachmentUploadStatus::Uploading => ("uploading…", palette.warning_fg),
+                    AttachmentUploadStatus::Ready(_) => ("ready", palette.success_fg),
+                    AttachmentUploadStatus::Failed(_) => ("failed", palette.error_fg),
+                };
+                strip = strip.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(rgb(palette.border_subtle))
+                        .bg(rgb(palette.bg_chip))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
                             div()
-                                .px_3()
-                                .py_2()
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_primary))
+                                .child(att.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(rgb(status_color))
+                                .child(status_text),
+                        )
+                        .child(
+                            div()
+                                .id(("remove-att", idx))
+                                .role(Role::Button)
+                                .aria_label(format!("{} {}", s.remove, att.name))
+                                .px_1()
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_muted))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_attachment(&remove_id, cx);
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+            card = card.child(strip);
+        }
+
+        // Composer text input.
+        card = card.child(self.composer.clone());
+
+        // Composer bottom toolbar (Attach, Model, Permissions, Plan | Stop/Force-stop, Queue/Send).
+        let send_label = if editing_queued {
+            s.save_edit
+        } else if self.state.pending_dispatch.is_some() {
+            s.sending
+        } else if is_running {
+            s.queue_send
+        } else {
+            s.send
+        };
+
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .id("attach-btn")
+                                .role(Role::Button)
+                                .aria_label(s.attach)
+                                .px_2()
+                                .py_1()
                                 .rounded_md()
                                 .border_1()
-                                .border_color(rgb(BORDER_ERR))
-                                .bg(rgb(BG_BANNER_ERR))
-                                .text_size(px(13.))
-                                .text_color(rgb(TEXT_ERR))
-                                .child(err),
+                                .border_color(rgb(palette.border_subtle))
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_secondary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick_attachment(cx);
+                                }))
+                                .child(format!("+ {}", s.attach)),
                         )
-                    })
-                    .child(self.credential_input.clone())
+                        .child(
+                            div()
+                                .id("model-picker-btn")
+                                .role(Role::Button)
+                                .aria_label("Select model")
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(palette.border_subtle))
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_popover(ActivePopover::ModelPicker, cx);
+                                }))
+                                .child(format!("{active_model_label} ▾")),
+                        )
+                        .child(
+                            div()
+                                .id("permission-picker-btn")
+                                .role(Role::Button)
+                                .aria_label("Permission mode")
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(palette.border_subtle))
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_secondary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_popover(ActivePopover::PermissionPicker, cx);
+                                }))
+                                .child(format!("{runtime_label} ▾")),
+                        )
+                        .child(
+                            div()
+                                .id("plan-mode-toggle")
+                                .role(Role::Button)
+                                .aria_label(s.plan_mode)
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(if is_plan_mode {
+                                    palette.primary
+                                } else {
+                                    palette.border_subtle
+                                }))
+                                .bg(rgb(if is_plan_mode {
+                                    palette.info_bg
+                                } else {
+                                    palette.bg_chip
+                                }))
+                                .text_size(px(11.5))
+                                .text_color(rgb(if is_plan_mode {
+                                    palette.info_fg
+                                } else {
+                                    palette.fg_secondary
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let next = if is_plan_mode { "default" } else { "plan" };
+                                    this.set_interaction_mode(next.to_owned(), cx);
+                                }))
+                                .child(if is_plan_mode {
+                                    s.plan_mode
+                                } else {
+                                    s.default_mode
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when(is_running && self.state.can_operate(), |bar| {
+                            if unresponsive_stop && self.state.environment.supports_force_stop {
+                                bar.child(
+                                    div()
+                                        .id("force-stop-button")
+                                        .role(Role::Button)
+                                        .aria_label(s.force_stop)
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_lg()
+                                        .bg(rgb(palette.error_fg))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(12.))
+                                        .text_color(rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.force_stop_thread(cx);
+                                        }))
+                                        .child(s.force_stop),
+                                )
+                            } else {
+                                bar.child(
+                                    div()
+                                        .id("stop-button")
+                                        .role(Role::Button)
+                                        .aria_label(s.stop)
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_lg()
+                                        .bg(rgb(0xdc2626))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(12.))
+                                        .text_color(rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.stop_active_run(cx);
+                                        }))
+                                        .child(if self.state.stop_in_flight {
+                                            s.stopping
+                                        } else {
+                                            s.stop
+                                        }),
+                                )
+                            }
+                        })
+                        .child(
+                            div()
+                                .id("send-button")
+                                .role(Role::Button)
+                                .aria_label(send_label)
+                                .px_3p5()
+                                .py_1()
+                                .rounded_lg()
+                                .bg(rgb(if can_send {
+                                    palette.primary
+                                } else {
+                                    palette.bg_chip
+                                }))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_size(px(12.5))
+                                .text_color(rgb(if can_send {
+                                    palette.primary_fg
+                                } else {
+                                    palette.fg_muted
+                                }))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let text = this.composer.read(cx).text().to_owned();
+                                    this.submit_message(text, None, window, cx);
+                                }))
+                                .child(send_label),
+                        ),
+                ),
+        );
+
+        wrapper = wrapper.child(card);
+        wrapper
+    }
+
+    fn render_active_popover(
+        &self,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = self.state.locale.strings();
+        match self.state.active_popover {
+            ActivePopover::None => None,
+            ActivePopover::ModelPicker => {
+                let current = self.state.active_model_selection();
+                let mut panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_2p5()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5();
+                if self.state.environment.providers.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_muted))
+                            .child("No models reported by server."),
+                    );
+                } else {
+                    let mut opt_idx = 0usize;
+                    for prov in &self.state.environment.providers {
+                        if !prov.enabled {
+                            continue;
+                        }
+                        panel = panel.child(
+                            div()
+                                .px_2()
+                                .pt_1()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.fg_muted))
+                                .child(prov.display_name.clone()),
+                        );
+                        for model in &prov.models {
+                            let is_cur = current.as_ref().is_some_and(|c| {
+                                c.instance_id == prov.instance_id && c.model == model.slug
+                            });
+                            let sel = ModelSelection {
+                                instance_id: prov.instance_id.clone(),
+                                model: model.slug.clone(),
+                                options: None,
+                            };
+                            panel = panel.child(
+                                div()
+                                    .id(("model-opt", opt_idx))
+                                    .role(Role::Button)
+                                    .aria_label(model.name.clone())
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(rgb(if is_cur {
+                                        palette.bg_row_selected
+                                    } else {
+                                        palette.bg_popover
+                                    }))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.set_model_selection(sel.clone(), cx);
+                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(model.name.clone()),
+                                    )
+                                    .when(is_cur, |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(rgb(palette.primary))
+                                                .child("✓"),
+                                        )
+                                    }),
+                            );
+                            opt_idx += 1;
+                        }
+                    }
+                }
+                Some(panel.into_any_element())
+            }
+            ActivePopover::PermissionPicker => {
+                let current = self.state.active_runtime_mode();
+                let modes = [
+                    ("approval-required", s.perm_approval),
+                    ("auto-accept-edits", s.perm_auto_edits),
+                    ("auto", s.perm_auto),
+                    ("full-access", s.perm_full_access),
+                ];
+                let mut panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1();
+                for (idx, (slug, label)) in modes.into_iter().enumerate() {
+                    let is_cur = current == slug;
+                    let slug_owned = slug.to_owned();
+                    panel = panel.child(
+                        div()
+                            .id(("perm-opt", idx))
+                            .role(Role::Button)
+                            .aria_label(label)
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .bg(rgb(if is_cur {
+                                palette.bg_row_selected
+                            } else {
+                                palette.bg_popover
+                            }))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_runtime_mode(slug_owned.clone(), cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(label),
+                            )
+                            .when(is_cur, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(rgb(palette.primary))
+                                        .child("✓"),
+                                )
+                            }),
+                    );
+                }
+                Some(panel.into_any_element())
+            }
+            ActivePopover::LocalePicker => {
+                let mut panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_2()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1p5();
+                for (idx, loc) in Locale::ALL.iter().copied().enumerate() {
+                    let is_cur = self.state.locale == loc;
+                    panel = panel.child(
+                        div()
+                            .id(("loc-opt", idx))
+                            .role(Role::Button)
+                            .aria_label(loc.native_name())
+                            .px_2p5()
+                            .py_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(rgb(if is_cur {
+                                palette.primary
+                            } else {
+                                palette.border_subtle
+                            }))
+                            .bg(rgb(if is_cur {
+                                palette.info_bg
+                            } else {
+                                palette.bg_chip
+                            }))
+                            .text_size(px(12.))
+                            .text_color(rgb(palette.fg_primary))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_locale(loc, cx);
+                            }))
+                            .child(format!("{} ({})", loc.native_name(), loc.code())),
+                    );
+                }
+                Some(panel.into_any_element())
+            }
+            ActivePopover::ShortcutsHelp => {
+                let rows = [
+                    ("Enter", "Send or queue message"),
+                    ("Shift + Enter", "Insert newline"),
+                    ("Cmd/Ctrl + Enter", "Steer active run"),
+                    ("Cmd/Ctrl + Shift + L", "Toggle Dark / Light theme"),
+                    ("Cmd/Ctrl + K", "Toggle keyboard shortcuts"),
+                    ("1 – 9", "Select user-input question option"),
+                    ("Shift + Click", "Select across transcript blocks"),
+                    ("Escape", "Close menus / clear selection"),
+                ];
+                let mut panel = div()
+                    .w_full()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_popover))
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap_2()
                             .child(
                                 div()
-                                    .id("submit-pair")
-                                    .role(Role::Button)
-                                    .aria_label("Sign in")
-                                    .px_4()
-                                    .py_2()
-                                    .rounded_md()
-                                    .bg(rgb(BTN_SEND_BG))
+                                    .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xffffff))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let cred = this.credential_input.read(cx).text().to_owned();
-                                        this.submit_credential(cred, window, cx);
-                                    }))
-                                    .child("Sign in"),
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(s.shortcuts),
                             )
-                            .child(self.fallback_chip("relink-fallback", "Open in Sail", None, cx)),
+                            .child(
+                                div()
+                                    .id("close-shortcuts")
+                                    .role(Role::Button)
+                                    .aria_label(s.dismiss)
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(palette.fg_muted))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_overlays(cx);
+                                    }))
+                                    .child("×"),
+                            ),
+                    );
+                for (keys, desc) in rows {
+                    panel = panel.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_size(px(12.))
+                            .child(div().text_color(rgb(palette.fg_secondary)).child(desc))
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(palette.bg_chip))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(keys),
+                            ),
+                    );
+                }
+                Some(panel.into_any_element())
+            }
+        }
+    }
+
+    fn render_relink_screen(
+        &self,
+        reason: String,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let s = self.state.locale.strings();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .font_family(FONT)
+            .text_size(px(14.))
+            .text_color(rgb(palette.fg_primary))
+            .bg(rgb(palette.bg_canvas))
+            .child(
+                div()
+                    .h(px(WORKSPACE_TOPBAR_HEIGHT))
+                    .w_full()
+                    .flex_shrink_0()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, |event, window, _| {
+                        if event.click_count == 2 {
+                            window.titlebar_double_click();
+                        }
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(px(440.))
+                            .p_6()
+                            .rounded_2xl()
+                            .border_1()
+                            .border_color(rgb(palette.border_subtle))
+                            .bg(rgb(palette.bg_card))
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .id("pair-heading")
+                                    .role(Role::Heading)
+                                    .aria_label("Sign in again")
+                                    .text_size(px(18.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("Sign in again"),
+                            )
+                            .child(div().text_color(rgb(palette.fg_muted)).child(reason))
+                            .when_some(self.state.error_banner.clone(), |el, err| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_md()
+                                        .border_1()
+                                        .border_color(rgb(palette.error_border))
+                                        .bg(rgb(palette.error_bg))
+                                        .text_size(px(13.))
+                                        .text_color(rgb(palette.error_fg))
+                                        .child(err),
+                                )
+                            })
+                            .child(self.credential_input.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("submit-pair")
+                                            .role(Role::Button)
+                                            .aria_label("Sign in")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_lg()
+                                            .bg(rgb(palette.primary))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(palette.primary_fg))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                let cred = this
+                                                    .credential_input
+                                                    .read(cx)
+                                                    .text()
+                                                    .to_owned();
+                                                this.submit_credential(cred, window, cx);
+                                            }))
+                                            .child("Sign in"),
+                                    )
+                                    .child(self.fallback_chip(
+                                        "relink-fallback",
+                                        s.open_in_sail,
+                                        None,
+                                        palette,
+                                        cx,
+                                    )),
+                            ),
                     ),
             )
     }
-}
 
-fn render_message_bubble(msg: TranscriptMessage) -> impl IntoElement {
-    if msg.role == "user" {
-        div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .child(
+    fn render_window_controls(&self, window: &Window, palette: ThemePalette) -> Option<AnyElement> {
+        if cfg!(target_os = "macos")
+            || cfg!(target_arch = "wasm32")
+            || !matches!(window.window_decorations(), Decorations::Client { .. })
+        {
+            return None;
+        }
+        let controls = window.window_controls();
+        let mut group = div().flex().items_center().gap_1().ml_2();
+        if controls.minimize {
+            group = group.child(
                 div()
-                    .max_w(px(560.))
-                    .rounded_lg()
-                    .px_3()
-                    .py_2()
-                    .bg(rgb(BG_USER_BUBBLE))
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child(msg.text),
-            )
-            .into_any_element()
-    } else {
-        let label = if msg.streaming {
-            format!("{} ▍", msg.text)
-        } else {
-            msg.text
-        };
-        div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
+                    .id("win-min-btn")
+                    .role(Role::Button)
+                    .aria_label("Minimize window")
+                    .window_control_area(WindowControlArea::Min)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(rgb(palette.fg_secondary))
+                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, window, _| window.minimize_window())
+                    .child("−"),
+            );
+        }
+        if controls.maximize {
+            group = group.child(
                 div()
-                    .text_color(rgb(TEXT_PRIMARY))
-                    .child(SharedString::from(label)),
-            )
-            .into_any_element()
+                    .id("win-max-btn")
+                    .role(Role::Button)
+                    .aria_label("Maximize window")
+                    .window_control_area(WindowControlArea::Max)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.))
+                    .text_color(rgb(palette.fg_secondary))
+                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(|_, window, _| window.zoom_window())
+                    .child("□"),
+            );
+        }
+        group = group.child(
+            div()
+                .id("win-close-btn")
+                .role(Role::Button)
+                .aria_label("Close window")
+                .window_control_area(WindowControlArea::Close)
+                .w(px(28.))
+                .h(px(28.))
+                .rounded_md()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(rgb(palette.fg_secondary))
+                .hover(|st| {
+                    st.bg(rgb(palette.error_bg))
+                        .text_color(rgb(palette.error_fg))
+                })
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, window, _| window.remove_window())
+                .child("×"),
+        );
+        Some(group.into_any_element())
     }
 }
 
 impl Render for ChatApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let focus_slug = if self.composer.read(cx).focus.is_focused(window) {
+                "composer"
+            } else {
+                "other"
+            };
+            crate::web::attribute("focus", focus_slug);
+            self.publish_scroll_dom_state();
+        }
+
+        let palette = self.state.theme.palette();
         if let ConnectionPhase::Revoked { reason } = &self.state.connection {
             return self
-                .render_relink_screen(reason.clone(), cx)
+                .render_relink_screen(reason.clone(), palette, cx)
                 .into_any_element();
         }
 
+        let s = self.state.locale.strings();
         let title = self.state.active_thread_title();
-        let active_run = self.state.active_run_id().is_some();
         let read_only = self.state.is_read_only();
-        let can_send = self.state.can_send();
-        let status_badge = match &self.state.connection {
-            ConnectionPhase::Live if read_only => "Read-only",
-            ConnectionPhase::Live if self.state.is_stale() => "Syncing…",
-            ConnectionPhase::Live => "Live",
-            ConnectionPhase::Connecting => "Connecting…",
-            ConnectionPhase::Pairing => "Signing in…",
-            ConnectionPhase::Reconnecting { offline: true, .. } => "Offline",
-            ConnectionPhase::Reconnecting { offline: false, .. } => "Reconnecting…",
-            ConnectionPhase::Revoked { .. } => "Sign in required",
-            ConnectionPhase::IncompatibleProtocol { .. } => "Update required",
-        };
-
-        let action_button = if active_run && self.state.can_operate() {
-            div()
-                .id("stop-button")
-                .accessibility_id("sail.stop")
-                .role(Role::Button)
-                .aria_label("Stop")
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(rgb(BTN_STOP_BG))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
-                .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.stop_active_run(cx)))
-                .child(if self.state.stop_in_flight {
-                    "Stopping…"
-                } else {
-                    "Stop"
-                })
-                .into_any_element()
-        } else {
-            let label = if read_only {
-                "This connection cannot change threads."
-            } else {
-                "Send"
-            };
-            div()
-                .id("send-button")
-                .accessibility_id("sail.send")
-                .role(Role::Button)
-                .aria_label(label)
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(if can_send {
-                    rgb(BTN_SEND_BG)
-                } else {
-                    rgb(BTN_DISABLED_BG)
-                })
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(if can_send {
-                    rgb(0xffffff)
-                } else {
-                    rgb(TEXT_MUTED)
-                })
-                .when(can_send, |el| el.cursor_pointer())
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let draft = this.composer.read(cx).text().to_owned();
-                    this.submit_message(draft, window, cx);
-                }))
-                .child("Send")
-                .into_any_element()
-        };
+        let stale = self.state.is_stale();
+        let is_forked = self
+            .state
+            .active_thread_shell()
+            .is_some_and(|t| t.forked_from.is_some());
+        let branch = self
+            .state
+            .active_thread_shell()
+            .and_then(|t| t.branch.clone());
+        let has_selection = self.state.transcript_selection.is_some();
+        let any_text_input_focused = self.composer.read(cx).focus.is_focused(window)
+            || self.custom_answer_input.read(cx).focus.is_focused(window)
+            || self.secret_input.read(cx).focus.is_focused(window)
+            || self.credential_input.read(cx).focus.is_focused(window);
+        let quick_pick_active = !any_text_input_focused
+            && self
+                .state
+                .thread
+                .as_ref()
+                .is_some_and(|t| !t.pending_user_inputs().is_empty());
 
         div()
+            .id("chat-root")
+            .key_context(if quick_pick_active {
+                "ChatRoot UserInputQuickPick"
+            } else {
+                "ChatRoot"
+            })
+            .track_focus(&self.root_focus)
             .size_full()
             .flex()
             .font_family(FONT)
             .text_size(px(14.))
-            .text_color(rgb(TEXT_PRIMARY))
-            .bg(rgb(BG_MAIN))
+            .text_color(rgb(palette.fg_primary))
+            .bg(rgb(palette.bg_canvas))
             .on_action(|_: &NextFocus, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousFocus, window, cx| window.focus_prev(cx))
-            .child(self.render_sidebar(cx))
+            .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
+                let next = this.state.theme.toggle();
+                this.set_theme(next, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| {
+                this.toggle_popover(ActivePopover::ShortcutsHelp, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CopyTranscriptSelection, _, cx| {
+                this.copy_selected_transcript(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClosePopover, _, cx| {
+                this.close_overlays(cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption1, _, cx| {
+                this.handle_quick_option_key(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption2, _, cx| {
+                this.handle_quick_option_key(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption3, _, cx| {
+                this.handle_quick_option_key(3, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption4, _, cx| {
+                this.handle_quick_option_key(4, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption5, _, cx| {
+                this.handle_quick_option_key(5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption6, _, cx| {
+                this.handle_quick_option_key(6, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption7, _, cx| {
+                this.handle_quick_option_key(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption8, _, cx| {
+                this.handle_quick_option_key(8, cx);
+            }))
+            .on_action(cx.listener(|this, _: &QuickOption9, _, cx| {
+                this.handle_quick_option_key(9, cx);
+            }))
+            .child(self.render_sidebar(window, palette, cx))
             .child(
                 div()
                     .min_w_0()
@@ -1139,73 +4658,283 @@ impl Render for ChatApp {
                     .flex_col()
                     .child(
                         div()
+                            .id("thread-heading")
+                            .role(Role::Heading)
+                            .aria_label(title.clone())
+                            .h(px(WORKSPACE_TOPBAR_HEIGHT))
+                            .flex_shrink_0()
                             .px_5()
-                            .py_3()
                             .border_b_1()
-                            .border_color(rgb(BORDER_SUBTLE))
+                            .border_color(rgb(palette.border_subtle))
+                            .window_control_area(WindowControlArea::Drag)
+                            .on_mouse_down(MouseButton::Left, |event, window, _| {
+                                if event.click_count == 2 {
+                                    window.titlebar_double_click();
+                                }
+                            })
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap_3()
                             .child(
                                 div()
-                                    .id("thread-heading")
-                                    .role(Role::Heading)
-                                    .aria_label(title.clone())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(14.))
+                                            .text_color(rgb(palette.fg_primary))
+                                            .child(title),
+                                    )
+                                    .when_some(branch, |el, br| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(rgb(palette.bg_chip))
+                                                .text_size(px(11.))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child(br),
+                                        )
+                                    })
+                                    .when(is_forked, |el| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(rgb(palette.info_bg))
+                                                .text_size(px(11.))
+                                                .text_color(rgb(palette.info_fg))
+                                                .child(s.forked_from_banner),
+                                        )
+                                    })
+                                    .when(read_only, |el| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .border_1()
+                                                .border_color(rgb(palette.warning_border))
+                                                .bg(rgb(palette.warning_bg))
+                                                .text_size(px(11.))
+                                                .text_color(rgb(palette.warning_fg))
+                                                .child("Read-only"),
+                                        )
+                                    })
+                                    .when(stale, |el| {
+                                        el.child(
+                                            div()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .border_1()
+                                                .border_color(rgb(palette.border_subtle))
+                                                .bg(rgb(palette.bg_chip))
+                                                .text_size(px(11.))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child("Stale"),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(
-                                        div()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .bg(rgb(0x27272e))
-                                            .text_size(px(12.))
-                                            .text_color(rgb(TEXT_MUTED))
-                                            .child(status_badge),
+                                    .gap_1p5()
+                                    .when(has_selection, |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("copy-selection-btn")
+                                                .role(Role::Button)
+                                                .aria_label(s.copy_selection)
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(palette.primary))
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(palette.primary_fg))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.copy_selected_transcript(cx);
+                                                }))
+                                                .child(s.copy_selection),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("clear-selection-btn")
+                                                .role(Role::Button)
+                                                .aria_label(s.clear_selection)
+                                                .px_2()
+                                                .py_1()
+                                                .rounded_md()
+                                                .bg(rgb(palette.bg_chip))
+                                                .text_size(px(11.5))
+                                                .text_color(rgb(palette.fg_muted))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.state.transcript_selection = None;
+                                                    this.publish_dom_state();
+                                                    cx.notify();
+                                                }))
+                                                .child(s.clear_selection),
+                                        )
+                                    })
+                                    .when(
+                                        self.state.can_operate()
+                                            && self.state.selected_thread_id.is_some(),
+                                        |bar| {
+                                            bar.child(
+                                                div()
+                                                    .id("fork-thread-btn")
+                                                    .role(Role::Button)
+                                                    .aria_label(s.fork)
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_md()
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border_subtle))
+                                                    .bg(rgb(palette.bg_chip))
+                                                    .text_size(px(11.5))
+                                                    .text_color(rgb(palette.fg_primary))
+                                                    .cursor_pointer()
+                                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                        cx.stop_propagation()
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.fork_thread(None, cx);
+                                                    }))
+                                                    .child(s.fork),
+                                            )
+                                        },
                                     )
                                     .child(self.fallback_chip(
-                                        "header-open-sail",
-                                        "Open in Sail",
+                                        "header-fallback",
+                                        s.open_in_sail,
                                         None,
+                                        palette,
                                         cx,
-                                    )),
+                                    ))
+                                    .when_some(
+                                        self.render_window_controls(window, palette),
+                                        |bar, controls| bar.child(controls),
+                                    ),
                             ),
                     )
-                    .children(self.render_banner(cx))
-                    .child(self.render_transcript())
-                    .child(
-                        div()
-                            .px_5()
-                            .pb_5()
-                            .pt_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .when(read_only, |el| {
-                                el.child(
+                    .when_some(self.render_banner(palette, cx), |el, banner| {
+                        el.child(banner)
+                    })
+                    .when_some(self.state.status_toast.clone(), |el, toast| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .max_w(px(736.))
+                                .mx_auto()
+                                .mt_2()
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(palette.success_border))
+                                .bg(rgb(palette.success_bg))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
                                     div()
                                         .text_size(px(12.))
-                                        .text_color(rgb(TEXT_MUTED))
-                                        .child("This connection cannot change threads."),
+                                        .text_color(rgb(palette.success_fg))
+                                        .child(toast),
                                 )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().flex_1().min_w_0().child(self.composer.clone()))
-                                    .child(action_button),
-                            ),
-                    ),
+                                .child(
+                                    div()
+                                        .id("dismiss-toast")
+                                        .role(Role::Button)
+                                        .aria_label(s.dismiss)
+                                        .text_size(px(11.))
+                                        .text_color(rgb(palette.fg_muted))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.state.status_toast = None;
+                                            this.publish_dom_state();
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                    })
+                    .child(self.render_transcript(palette, cx))
+                    .when_some(self.render_interactive_deck(palette, cx), |el, deck| {
+                        el.child(deck)
+                    })
+                    .child(self.render_composer_dock(palette, cx)),
             )
             .into_any_element()
+    }
+}
+
+/// Detects an active `@query` mention token ending at `caret_utf16`.
+/// Returns `(byte_index_of_at_sign, query_string)`.
+pub fn detect_mention_query(text: &str, caret_utf16: usize) -> Option<(usize, String)> {
+    let caret_byte = byte_offset(text, caret_utf16).min(text.len());
+    let before = &text[..caret_byte];
+    let at_pos = before.rfind('@')?;
+    // `@` must be at start or preceded by whitespace.
+    if at_pos > 0
+        && let Some(prev) = before[..at_pos].chars().next_back()
+        && !prev.is_whitespace()
+    {
+        return None;
+    }
+    let query = &before[at_pos + 1..];
+    if query.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((at_pos, query.to_owned()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn guess_mime_type(name: &str) -> String {
+    let ext = name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "md" | "rs" | "ts" | "tsx" | "js" | "json" => "text/plain",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_at_mentions_at_caret_boundaries() {
+        assert_eq!(
+            detect_mention_query("check @src/ma", 13),
+            Some((6, "src/ma".to_owned()))
+        );
+        assert_eq!(detect_mention_query("@", 1), Some((0, String::new())));
+        assert_eq!(detect_mention_query("email@domain.com", 16), None);
+        assert_eq!(detect_mention_query("check @src/math.ts now", 22), None);
     }
 }

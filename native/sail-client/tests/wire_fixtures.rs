@@ -397,13 +397,7 @@ fn stop_commands_and_incumbent_fallback_preserve_thread_and_stop_semantics() {
             id: "thread-42".to_owned(),
             project_id: "proj-1".to_owned(),
             title: "Compatibility stop".to_owned(),
-            updated_at: String::new(),
-            created_at: String::new(),
-            archived_at: None,
-            deleted_at: None,
-            model_selection: None,
-            runtime_mode: None,
-            interaction_mode: None,
+            ..Default::default()
         },
         updated_at: String::new(),
         messages: vec![ConversationMessage {
@@ -412,8 +406,7 @@ fn stop_commands_and_incumbent_fallback_preserve_thread_and_stop_semantics() {
             text: "Give me a short tour".to_owned(),
             streaming: false,
             run_id: Some("run-7".to_owned()),
-            created_at: None,
-            updated_at: None,
+            ..Default::default()
         }],
         runs: vec![OrchestrationRun {
             id: "run-7".to_owned(),
@@ -421,9 +414,9 @@ fn stop_commands_and_incumbent_fallback_preserve_thread_and_stop_semantics() {
             ordinal: 1,
             user_message_id: Some("m1".to_owned()),
             status: "running".to_owned(),
+            ..Default::default()
         }],
-        turn_items: Vec::new(),
-        visible_turn_items: Vec::new(),
+        ..Default::default()
     };
     thread.apply_item(ThreadStreamItem::Snapshot {
         snapshot_sequence: 5,
@@ -474,4 +467,158 @@ fn stop_commands_and_incumbent_fallback_preserve_thread_and_stop_semantics() {
     let mut app = ChatState::new("Local", Some("thread-42".to_owned()));
     app.mark_revoked("revoked".to_owned());
     assert!(matches!(app.connection, ConnectionPhase::Revoked { .. }));
+}
+
+#[test]
+fn parses_p05_rich_timeline_approvals_secrets_queues_and_history_pages() {
+    use sail_client::wire::{
+        DispatchMode, ModelSelection, SecretAnswer, ThreadStreamItem,
+        build_message_dispatch_command_full, build_queued_promote_to_steer_command,
+        build_queued_run_edit_command, build_runtime_request_respond_command,
+        build_secrets_answer_request_payload, build_thread_fork_command, parse_thread_history_page,
+        thread_history_url,
+    };
+
+    let mut thread = ThreadState::new("thread-p05");
+    let snap = ThreadStreamItem::from_value(json!({
+        "kind": "snapshot",
+        "snapshotSequence": 10,
+        "historyCursor": "cursor-older-1",
+        "hasMoreHistory": true,
+        "projection": {
+            "thread": {
+                "id": "thread-p05",
+                "projectId": "proj-1",
+                "title": "Rich parity thread",
+                "updatedAt": "2026-11-28T07:20:00.000Z",
+                "createdAt": "2026-11-28T07:10:00.000Z",
+                "runtimeMode": "approval-required",
+                "interactionMode": "default"
+            },
+            "updatedAt": "2026-11-28T07:20:00.000Z",
+            "messages": [
+                { "id": "m1", "role": "user", "text": "Refactor math.ts", "streaming": false, "runId": "r1" },
+                { "id": "m2", "role": "assistant", "text": "```rust\nfn add(a: i32, b: i32) -> i32 { a + b }\n```", "streaming": false, "runId": "r1" }
+            ],
+            "runs": [
+                { "id": "r1", "threadId": "thread-p05", "ordinal": 1, "userMessageId": "m1", "status": "running" },
+                { "id": "r2", "threadId": "thread-p05", "ordinal": 2, "userMessageId": "m3", "status": "queued", "queuedText": "Then run tests" }
+            ],
+            "visibleTurnItems": [
+                { "position": 0, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-1", "item": { "id": "ti-1", "type": "user_message", "messageId": "m1", "runId": "r1", "ordinal": 1, "text": "Refactor math.ts" } },
+                { "position": 1, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-2", "item": { "id": "ti-2", "type": "file_change", "runId": "r1", "ordinal": 2, "fileName": "src/math.ts", "diffStr": "@@ -1 +1 @@\n-export const sum = 1 + 1;\n+export const sum = (a: number, b: number) => a + b;" } },
+                { "position": 2, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-3", "item": { "id": "ti-3", "type": "secret_request", "runId": "r1", "ordinal": 3, "status": "in_progress", "secretStatus": "pending", "label": "API Token", "reason": "Need token" } },
+                { "position": 3, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-4", "item": { "id": "ti-4", "type": "assistant_message", "messageId": "m2", "runId": "r1", "ordinal": 4, "text": "```rust\nfn add(a: i32, b: i32) -> i32 { a + b }\n```" } },
+                { "position": 4, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-5", "item": { "id": "ti-5", "type": "approval_request", "runId": "r1", "ordinal": 5, "requestId": "req-approve", "requestKind": "command", "prompt": "pnpm test" } },
+                { "position": 5, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-6", "item": { "id": "ti-6", "type": "user_input_request", "runId": "r1", "ordinal": 6, "requestId": "req-ask", "questions": [{ "id": "q1", "header": "Scope", "question": "Which target?", "options": [{ "label": "All", "description": "Run all suites" }] }] } },
+                { "position": 6, "visibility": "local", "sourceThreadId": "thread-p05", "sourceItemId": "ti-7", "item": { "id": "ti-7", "type": "todo_list", "runId": "r1", "ordinal": 7, "title": null, "attachments": null, "steps": [{ "id": "step-1", "text": "Inspect math module", "status": "completed" }, { "id": "step-2", "text": "Run tests", "status": "running" }] } }
+            ],
+            "runtimeRequests": [
+                { "id": "req-approve", "kind": "approval", "status": "pending", "threadId": "thread-p05", "runId": "r1", "command": "pnpm test" },
+                {
+                    "id": "req-ask",
+                    "kind": "user_input",
+                    "status": "pending",
+                    "threadId": "thread-p05",
+                    "runId": "r1",
+                    "questions": [
+                        { "id": "q1", "header": "Scope", "question": "Which target?", "options": [{ "label": "All", "description": "Run all suites" }] }
+                    ]
+                }
+            ]
+        }
+    }))
+    .unwrap();
+    thread.apply_item(snap);
+
+    assert_eq!(thread.visible_timeline_items().len(), 7);
+    assert_eq!(
+        thread.visible_timeline_items()[6].steps[0].step,
+        "Inspect math module"
+    );
+    assert_eq!(thread.queued_runs().len(), 1);
+    assert_eq!(thread.pending_approvals().len(), 1);
+    assert_eq!(thread.pending_user_inputs().len(), 1);
+    assert_eq!(thread.pending_secret_requests().len(), 1);
+    assert!(thread.has_more_history);
+
+    // History page URL + parsing
+    let base = Url::parse("http://127.0.0.1:3773").unwrap();
+    let hist_url = thread_history_url(&base, "thread-p05", "cursor-older-1").unwrap();
+    assert_eq!(
+        hist_url.as_str(),
+        "http://127.0.0.1:3773/api/orchestration/threads/thread-p05/history?cursor=cursor-older-1"
+    );
+    let (older_proj, next_cursor, more) = parse_thread_history_page(json!({
+        "snapshotSequence": 10,
+        "items": [
+            { "item": { "id": "ti-0", "type": "user_message", "ordinal": 0, "text": "Earlier prompt" } }
+        ],
+        "nextCursor": null,
+        "hasMoreHistory": false
+    }));
+    assert_eq!(older_proj.visible_turn_items.len(), 1);
+    assert_eq!(older_proj.visible_turn_items[0].item.id, "ti-0");
+    assert!(next_cursor.is_none());
+    assert!(!more);
+
+    // Verify P05 command shapes match Sail v2 contracts
+    let queued_cmd = build_message_dispatch_command_full(
+        "cmd-q",
+        "thread-p05",
+        "msg-q",
+        "Follow up",
+        "gpui-desktop",
+        &[],
+        Some(&ModelSelection {
+            options: None,
+            instance_id: "inst-1".to_owned(),
+            model: "showcase".to_owned(),
+        }),
+        &DispatchMode::QueueAfterActive,
+        None,
+    );
+    assert_eq!(queued_cmd["dispatchMode"]["type"], "queue_after_active");
+
+    let edit_cmd = build_queued_run_edit_command("cmd-e", "thread-p05", "r2", "Edited text", None);
+    assert_eq!(edit_cmd["type"], "queued-run.edit");
+    assert_eq!(edit_cmd["text"], "Edited text");
+
+    let steer_cmd = build_queued_promote_to_steer_command("cmd-s", "thread-p05", "r2", "r1");
+    assert_eq!(steer_cmd["type"], "queued-message.promote-to-steer");
+    assert_eq!(steer_cmd["queuedRunId"], "r2");
+    assert_eq!(steer_cmd["targetRunId"], "r1");
+
+    let approve_cmd = build_runtime_request_respond_command(
+        "cmd-a",
+        "thread-p05",
+        "req-approve",
+        Some("accept"),
+        None,
+        None,
+    );
+    assert_eq!(approve_cmd["type"], "runtime-request.respond");
+    assert_eq!(approve_cmd["decision"], "accept");
+
+    let secret_payload = build_secrets_answer_request_payload(
+        "thread-p05",
+        "ti-3",
+        &SecretAnswer::SaveSingle {
+            secret: "tok-live-999".to_owned(),
+        },
+    );
+    assert_eq!(secret_payload["turnItemId"], "ti-3");
+    assert_eq!(secret_payload["answer"]["type"], "save");
+
+    let fork_cmd = build_thread_fork_command(
+        "cmd-f",
+        "thread-p05",
+        "thread-fork-1",
+        Some("r1"),
+        Some("Branch A"),
+        "gpui-desktop",
+    );
+    assert_eq!(fork_cmd["type"], "thread.fork");
+    assert_eq!(fork_cmd["sourcePoint"]["type"], "run");
+    assert_eq!(fork_cmd["sourcePoint"]["runId"], "r1");
 }

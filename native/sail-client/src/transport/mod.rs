@@ -16,7 +16,9 @@ use serde_json::Value;
 use url::Url;
 
 use crate::wire::{
-    AuthSessionState, RpcFailure, ServerEnvironmentInfo, ShellStreamItem, ThreadStreamItem,
+    AttachmentUploadUrlResult, AuthSessionState, ChatAttachment, DispatchMode, ModelSelection,
+    ProjectSearchEntry, RpcFailure, SecretAnswer, ServerEnvironmentInfo, ShellStreamItem,
+    ThreadProjection, ThreadStreamItem, TurnItem,
 };
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -42,6 +44,16 @@ pub struct ClientLaunchConfig {
     pub window_width: Option<f32>,
     #[serde(default)]
     pub window_height: Option<f32>,
+    #[serde(default)]
+    pub draft: Option<String>,
+    #[serde(default)]
+    pub caret: Option<usize>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub state_dir: Option<String>,
 }
 
 impl ClientLaunchConfig {
@@ -81,11 +93,56 @@ pub enum TransportCommand {
         message_id: String,
         text: String,
     },
+    SendMessageFull {
+        command_id: String,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: Vec<ChatAttachment>,
+        model_selection: Option<ModelSelection>,
+        dispatch_mode: DispatchMode,
+        manual_continuation_of_run_id: Option<String>,
+    },
+    DispatchCommand {
+        command_id: String,
+        payload: Value,
+    },
     StopThread {
         command_id: String,
         thread_id: String,
         active_run_id: Option<String>,
         supports_thread_stop: bool,
+    },
+    ForceStopThread {
+        thread_id: String,
+    },
+    LoadTurnItem {
+        thread_id: String,
+        item_id: String,
+    },
+    LoadOlderHistory {
+        thread_id: String,
+        before_cursor: String,
+    },
+    SearchProjectEntries {
+        query_id: u64,
+        cwd: String,
+        query: String,
+        limit: usize,
+    },
+    UploadAttachment {
+        local_id: String,
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
+    DeleteAttachment {
+        attachment_id: String,
+    },
+    AnswerSecretRequest {
+        thread_id: String,
+        turn_item_id: String,
+        answer: SecretAnswer,
     },
     SubmitCredential {
         credential: String,
@@ -121,6 +178,46 @@ pub enum TransportEvent {
     ThreadItem {
         thread_id: String,
         item: ThreadStreamItem,
+    },
+    TurnItemLoaded {
+        thread_id: String,
+        item: Box<TurnItem>,
+    },
+    OlderHistoryLoaded {
+        thread_id: String,
+        projection: Box<ThreadProjection>,
+        history_cursor: Option<String>,
+        has_more_history: bool,
+    },
+    ProjectSearchResults {
+        query_id: u64,
+        entries: Vec<ProjectSearchEntry>,
+    },
+    /// Internal step between WS RPC `attachments.createUploadUrl` and HTTP POST upload.
+    AttachmentUploadUrlReady {
+        local_id: String,
+        result: AttachmentUploadUrlResult,
+    },
+    AttachmentUploaded {
+        local_id: String,
+        attachment: ChatAttachment,
+    },
+    AttachmentUploadFailed {
+        local_id: String,
+        message: String,
+    },
+    AttachmentDeleted {
+        attachment_id: String,
+    },
+    SecretRequestAnswered {
+        thread_id: String,
+        turn_item_id: String,
+        saved: bool,
+    },
+    SecretRequestFailed {
+        thread_id: String,
+        turn_item_id: String,
+        message: String,
     },
     CommandAccepted {
         command_id: String,

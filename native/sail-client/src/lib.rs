@@ -1,7 +1,12 @@
 pub mod composer;
+pub mod i18n;
+pub mod markdown;
+pub mod persistence;
 pub mod state;
+pub mod theme;
 pub mod transport;
 pub mod ui;
+pub mod ui_cards;
 pub mod wire;
 
 use std::borrow::Cow;
@@ -9,10 +14,11 @@ use std::borrow::Cow;
 use composer::{Composer, bind_composer_keys};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, FontWeight, KeyBinding, Role, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, actions, div, prelude::*, px, rgb, size,
+    Window, WindowBounds, WindowDecorations, WindowOptions, actions, div, point, prelude::*, px,
+    rgb, size,
 };
 use transport::ClientLaunchConfig;
-use ui::ChatApp;
+use ui::{ChatApp, bind_chat_keys};
 
 const TITLE: &str = "Sail GPUI preview";
 const CHAT_TITLE: &str = "Sail";
@@ -35,6 +41,7 @@ fn init_app_chrome(cx: &mut App) -> gpui::Result<()> {
         Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf")),
     ])?;
     bind_composer_keys(cx);
+    bind_chat_keys(cx);
     cx.bind_keys([
         KeyBinding::new("tab", NextFocus, None),
         KeyBinding::new("shift-tab", PreviousFocus, None),
@@ -72,15 +79,20 @@ fn open_chat(
     cx: &mut App,
 ) -> gpui::Result<gpui::WindowHandle<ChatApp>> {
     init_app_chrome(cx)?;
-    let width = config.window_width.unwrap_or(960.).max(480.);
-    let height = config.window_height.unwrap_or(680.).max(400.);
+    let width = config.window_width.unwrap_or(1180.).max(480.);
+    let height = config.window_height.unwrap_or(760.).max(400.);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+    // Match Sail's Electron custom titlebar (`DesktopWindow.ts`):
+    // hiddenInset + trafficLightPosition { x: 16, y: 19 } inside a 52px topbar on macOS,
+    // and client-side decorations with matching custom window controls on Linux.
     let window = cx.open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
                 title: Some(CHAT_TITLE.into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(19.))),
             }),
+            window_decorations: Some(WindowDecorations::Client),
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("sail-client".into()),
             ..Default::default()
@@ -122,6 +134,15 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
                 .collect::<Vec<_>>()
         })
         .filter(|v| !v.is_empty());
+    let mut draft = std::env::var("SAIL_DRAFT").ok().filter(|s| !s.is_empty());
+    let mut caret = std::env::var("SAIL_CARET")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok());
+    let mut theme = std::env::var("SAIL_THEME").ok().filter(|s| !s.is_empty());
+    let mut locale = std::env::var("SAIL_LOCALE").ok().filter(|s| !s.is_empty());
+    let mut state_dir = std::env::var("SAIL_CLIENT_STATE_DIR")
+        .ok()
+        .filter(|s| !s.is_empty());
     let mut window_width = None;
     let mut window_height = None;
 
@@ -134,6 +155,11 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
             "--environment" => environment_id = args.next(),
             "--token" => token = args.next(),
             "--pair" | "--credential" => credential = args.next(),
+            "--draft" => draft = args.next(),
+            "--caret" => caret = args.next().and_then(|raw| raw.parse::<usize>().ok()),
+            "--theme" => theme = args.next(),
+            "--locale" => locale = args.next(),
+            "--state-dir" => state_dir = args.next(),
             "--scopes" => {
                 scopes = args.next().map(|raw| {
                     raw.split([' ', ','])
@@ -169,6 +195,11 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         scopes,
         window_width,
         window_height,
+        draft,
+        caret,
+        theme,
+        locale,
+        state_dir,
     })
 }
 
@@ -332,12 +363,17 @@ pub mod web {
     use futures_channel::{mpsc, oneshot};
     use gpui::Application;
     use gpui_web::{WebBackendPreference, WebPlatform};
-    use wasm_bindgen::prelude::*;
+    use wasm_bindgen::{JsCast, prelude::*};
 
+    use crate::i18n::Locale;
+    use crate::theme::ThemeMode;
     use crate::transport::{ClientLaunchConfig, TransportCommand};
+    use crate::ui::UiAction;
 
     thread_local! {
         static ACTIVE_TRANSPORT: RefCell<Option<mpsc::UnboundedSender<TransportCommand>>> =
+            const { RefCell::new(None) };
+        static ACTIVE_UI: RefCell<Option<mpsc::UnboundedSender<UiAction>>> =
             const { RefCell::new(None) };
     }
 
@@ -410,6 +446,8 @@ pub mod web {
                         let result = window.update(cx, |app, window, _| {
                             let tx = app.command_sender();
                             ACTIVE_TRANSPORT.with(|slot| *slot.borrow_mut() = Some(tx));
+                            let ui_tx = app.ui_sender();
+                            ACTIVE_UI.with(|slot| *slot.borrow_mut() = Some(ui_tx));
                             window.on_next_frame(move |window, _| {
                                 let _ = complete.send(Ok(window.scale_factor()));
                             });
@@ -445,6 +483,47 @@ pub mod web {
                 let _ = tx.unbounded_send(cmd);
             }
         });
+    }
+
+    fn send_ui_action(action: UiAction) {
+        ACTIVE_UI.with(|slot| {
+            if let Some(tx) = slot.borrow().as_ref() {
+                let _ = tx.unbounded_send(action);
+            }
+        });
+    }
+
+    pub fn copy_text_to_browser_clipboard(text: &str) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        if let Ok(func) = js_sys::Reflect::get(&window, &JsValue::from_str("__sailCopyText"))
+            && let Some(func) = func.dyn_ref::<js_sys::Function>()
+        {
+            let _ = func.call1(&window, &JsValue::from_str(text));
+        }
+    }
+
+    pub fn open_browser_file_picker(ui_tx: mpsc::UnboundedSender<UiAction>) {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let Ok(func) = js_sys::Reflect::get(&window, &JsValue::from_str("__sailPickFile")) else {
+            return;
+        };
+        let Some(func) = func.dyn_ref::<js_sys::Function>() else {
+            return;
+        };
+        let callback = Closure::once_into_js(
+            move |name: String, mime_type: String, bytes: js_sys::Uint8Array| {
+                let _ = ui_tx.unbounded_send(UiAction::UploadAttachment {
+                    name,
+                    mime_type,
+                    bytes: bytes.to_vec(),
+                });
+            },
+        );
+        let _ = func.call1(&window, &callback);
     }
 
     #[wasm_bindgen]
@@ -500,6 +579,185 @@ pub mod web {
             active_run_id,
             supports_thread_stop,
         });
+    }
+
+    #[wasm_bindgen]
+    pub fn set_theme(theme: String) {
+        if let Some(mode) = ThemeMode::parse(&theme) {
+            send_ui_action(UiAction::SetTheme(mode));
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn set_locale(locale: String) {
+        if let Some(parsed) = Locale::parse(&locale) {
+            send_ui_action(UiAction::SetLocale(parsed));
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn set_draft(text: String, caret_utf16: usize) {
+        send_ui_action(UiAction::SetDraft { text, caret_utf16 });
+    }
+
+    #[wasm_bindgen]
+    pub fn submit_composer(mode: Option<String>) {
+        send_ui_action(UiAction::SubmitComposer { mode });
+    }
+
+    #[wasm_bindgen]
+    pub fn upload_attachment(name: String, mime_type: String, bytes: Vec<u8>) {
+        send_ui_action(UiAction::UploadAttachment {
+            name,
+            mime_type,
+            bytes,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn remove_attachment(attachment_id: String) {
+        send_ui_action(UiAction::RemoveAttachment(attachment_id));
+    }
+
+    #[wasm_bindgen]
+    pub fn scroll_to_y(y: f32) {
+        send_ui_action(UiAction::ScrollToY(y));
+    }
+
+    #[wasm_bindgen]
+    pub fn scroll_to_bottom() {
+        send_ui_action(UiAction::ScrollToBottom);
+    }
+
+    #[wasm_bindgen]
+    pub fn select_transcript_range(start: usize, end: usize) {
+        send_ui_action(UiAction::SelectTranscriptRange { start, end });
+    }
+
+    #[wasm_bindgen]
+    pub fn copy_transcript_selection() {
+        send_ui_action(UiAction::CopyTranscriptSelection);
+    }
+
+    #[wasm_bindgen]
+    pub fn copy_first_code_block() {
+        send_ui_action(UiAction::CopyFirstCodeBlock);
+    }
+
+    #[wasm_bindgen]
+    pub fn toggle_wrap_first_code_block() {
+        send_ui_action(UiAction::ToggleWrapFirstCodeBlock);
+    }
+
+    #[wasm_bindgen]
+    pub fn expand_item(item_id: String) {
+        send_ui_action(UiAction::ExpandItem(item_id));
+    }
+
+    #[wasm_bindgen]
+    pub fn load_older_history() {
+        send_ui_action(UiAction::LoadOlderHistory);
+    }
+
+    #[wasm_bindgen]
+    pub fn respond_approval(request_id: String, decision: String) {
+        send_ui_action(UiAction::RespondApproval {
+            request_id,
+            decision,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn submit_user_input(request_id: String, answers_json: String) {
+        if let Ok(answers) = serde_json::from_str(&answers_json) {
+            send_ui_action(UiAction::SubmitUserInput {
+                request_id,
+                answers,
+            });
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn dismiss_user_input(request_id: String) {
+        send_ui_action(UiAction::DismissUserInput { request_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn submit_secret(turn_item_id: String, secret: String) {
+        send_ui_action(UiAction::SubmitSecret {
+            turn_item_id,
+            secret,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn decline_secret(turn_item_id: String) {
+        send_ui_action(UiAction::DeclineSecret { turn_item_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn toggle_secret_reveal(turn_item_id: String) {
+        send_ui_action(UiAction::ToggleSecretReveal { turn_item_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn fork_thread(run_id: Option<String>, title: Option<String>) {
+        send_ui_action(UiAction::ForkThread { run_id, title });
+    }
+
+    #[wasm_bindgen]
+    pub fn set_model(instance_id: String, model: String) {
+        send_ui_action(UiAction::SetModel { instance_id, model });
+    }
+
+    #[wasm_bindgen]
+    pub fn set_runtime_mode(mode: String) {
+        send_ui_action(UiAction::SetRuntimeMode(mode));
+    }
+
+    #[wasm_bindgen]
+    pub fn set_interaction_mode(mode: String) {
+        send_ui_action(UiAction::SetInteractionMode(mode));
+    }
+
+    #[wasm_bindgen]
+    pub fn edit_queued_run(run_id: String, new_text: String) {
+        send_ui_action(UiAction::EditQueuedRun { run_id, new_text });
+    }
+
+    #[wasm_bindgen]
+    pub fn cancel_queued_run(run_id: String) {
+        send_ui_action(UiAction::CancelQueuedRun { run_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn steer_queued_run(run_id: String) {
+        send_ui_action(UiAction::SteerQueuedRun { run_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn resume_queue() {
+        send_ui_action(UiAction::ResumeQueue);
+    }
+
+    #[wasm_bindgen]
+    pub fn resume_thread() {
+        send_ui_action(UiAction::ResumeThread);
+    }
+
+    #[wasm_bindgen]
+    pub fn force_stop_thread() {
+        send_ui_action(UiAction::ForceStopThread);
+    }
+
+    #[wasm_bindgen]
+    pub fn accept_mention(index: usize) {
+        send_ui_action(UiAction::AcceptMention(index));
+    }
+
+    #[wasm_bindgen]
+    pub fn toggle_shortcuts() {
+        send_ui_action(UiAction::ToggleShortcuts);
     }
 
     pub fn attribute(name: &str, value: &str) {

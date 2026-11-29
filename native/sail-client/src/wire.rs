@@ -1,8 +1,18 @@
 //! Typed Sail Orchestration Protocol v2 wire framing, auth payloads, and commands.
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use url::Url;
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 pub const ORCHESTRATION_PROTOCOL_VERSION: u32 = 2;
 pub const ORCHESTRATION_PROTOCOL_QUERY_PARAM: &str = "orchestrationProtocol";
@@ -30,6 +40,12 @@ pub const METHOD_SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
 pub const METHOD_GET_THREAD_PROJECTION: &str = "orchestration.getThreadProjection";
 pub const METHOD_GET_THREAD_TITLES: &str = "orchestration.getThreadTitles";
 pub const METHOD_DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
+pub const METHOD_GET_TURN_ITEM: &str = "orchestration.getTurnItem";
+pub const METHOD_FORCE_STOP_THREAD: &str = "orchestration.forceStopThread";
+pub const METHOD_PROJECTS_SEARCH_ENTRIES: &str = "projects.searchEntries";
+pub const METHOD_ATTACHMENTS_CREATE_UPLOAD_URL: &str = "attachments.createUploadUrl";
+pub const METHOD_ATTACHMENTS_DELETE: &str = "attachments.delete";
+pub const METHOD_SECRETS_ANSWER_REQUEST: &str = "secrets.answerRequest";
 
 // ---------------------------------------------------------------------------
 // Effect RPC WebSocket framing (matching native/sail-boat/src/proxy/upstream.rs)
@@ -458,11 +474,33 @@ pub struct WebSocketTicketResponse {
     pub expires_at: String,
 }
 
+// ---------------------------------------------------------------------------
+// Server environment & provider/model catalog
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerModelInfo {
+    pub slug: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerProviderInfo {
+    pub instance_id: String,
+    pub driver: String,
+    pub display_name: String,
+    pub enabled: bool,
+    pub models: Vec<ServerModelInfo>,
+    pub supported_runtime_modes: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ServerEnvironmentInfo {
     pub environment_id: Option<String>,
     pub label: Option<String>,
     pub supports_thread_stop: bool,
+    pub supports_force_stop: bool,
+    pub providers: Vec<ServerProviderInfo>,
 }
 
 impl ServerEnvironmentInfo {
@@ -476,17 +514,126 @@ impl ServerEnvironmentInfo {
             .get("label")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let supports_thread_stop = env
-            .get("capabilities")
+        let caps = env.get("capabilities");
+        let supports_thread_stop = caps
             .and_then(|c| c.get("threadStop"))
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let supports_force_stop = caps
+            .and_then(|c| c.get("forceStopThread"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+
+        let mut providers = Vec::new();
+        if let Some(arr) = value.get("providers").and_then(Value::as_array) {
+            for p in arr {
+                let Some(instance_id) = p.get("instanceId").and_then(Value::as_str) else {
+                    continue;
+                };
+                let driver = p
+                    .get("driver")
+                    .and_then(Value::as_str)
+                    .unwrap_or("custom")
+                    .to_owned();
+                let display_name = p
+                    .get("displayName")
+                    .and_then(Value::as_str)
+                    .unwrap_or(instance_id)
+                    .to_owned();
+                let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let models = p
+                    .get("models")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|m| {
+                                let slug = m.get("slug").and_then(Value::as_str)?;
+                                let name = m.get("name").and_then(Value::as_str).unwrap_or(slug);
+                                Some(ServerModelInfo {
+                                    slug: slug.to_owned(),
+                                    name: name.to_owned(),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let supported_runtime_modes = p
+                    .get("supportedRuntimeModes")
+                    .and_then(Value::as_array)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .map(ToOwned::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                providers.push(ServerProviderInfo {
+                    instance_id: instance_id.to_owned(),
+                    driver,
+                    display_name,
+                    enabled,
+                    models,
+                    supported_runtime_modes,
+                });
+            }
+        }
+
         Self {
             environment_id,
             label,
             supports_thread_stop,
+            supports_force_stop,
+            providers,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Attachments & Project Search DTOs
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ChatAttachment {
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub attachment_type: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(
+        rename = "mimeType",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub mime_type: String,
+    #[serde(
+        rename = "sizeBytes",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentUploadUrlResult {
+    #[serde(rename = "attachmentId")]
+    pub attachment_id: String,
+    #[serde(rename = "relativeUrl")]
+    pub relative_url: String,
+    #[serde(rename = "expiresAt")]
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSearchEntry {
+    pub path: String,
+    pub kind: String,
+    #[serde(default)]
+    pub ignored: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -506,17 +653,33 @@ pub struct ModelSelection {
     #[serde(rename = "instanceId")]
     pub instance_id: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ThreadShell {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
-    #[serde(rename = "projectId")]
+    #[serde(
+        rename = "projectId",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub project_id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(rename = "updatedAt", default)]
+    #[serde(
+        rename = "updatedAt",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub updated_at: String,
-    #[serde(rename = "createdAt", default)]
+    #[serde(
+        rename = "createdAt",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub created_at: String,
     #[serde(rename = "archivedAt", default)]
     pub archived_at: Option<String>,
@@ -528,6 +691,10 @@ pub struct ThreadShell {
     pub runtime_mode: Option<String>,
     #[serde(rename = "interactionMode", default)]
     pub interaction_mode: Option<String>,
+    #[serde(rename = "forkedFrom", default)]
+    pub forked_from: Option<Value>,
+    #[serde(default)]
+    pub branch: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -583,13 +750,15 @@ pub enum ShellStreamItem {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ConversationMessage {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub role: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub text: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub streaming: bool,
     #[serde(rename = "runId", default)]
     pub run_id: Option<String>,
@@ -597,18 +766,32 @@ pub struct ConversationMessage {
     pub created_at: Option<String>,
     #[serde(rename = "updatedAt", default)]
     pub updated_at: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub attachments: Vec<ChatAttachment>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct OrchestrationRun {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
-    #[serde(rename = "threadId", default)]
+    #[serde(
+        rename = "threadId",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub thread_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub ordinal: u64,
     #[serde(rename = "userMessageId", default)]
     pub user_message_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
+    #[serde(rename = "queuePosition", default)]
+    pub queue_position: Option<u64>,
+    #[serde(rename = "queueHeld", default)]
+    pub queue_held: Option<bool>,
+    #[serde(rename = "modelSelection", default)]
+    pub model_selection: Option<ModelSelection>,
 }
 
 impl OrchestrationRun {
@@ -618,56 +801,335 @@ impl OrchestrationRun {
             "preparing" | "starting" | "running" | "waiting"
         )
     }
+
+    pub fn is_queued(&self) -> bool {
+        self.status == "queued"
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TurnItem {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct RuntimeRequest {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
-    #[serde(rename = "threadId", default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub kind: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub status: String,
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub feedback: Option<String>,
+    #[serde(default)]
+    pub answers: Option<Value>,
+    #[serde(rename = "createdAt", default)]
+    pub created_at: Option<String>,
+    #[serde(rename = "resolvedAt", default)]
+    pub resolved_at: Option<String>,
+}
+
+impl RuntimeRequest {
+    pub fn is_pending(&self) -> bool {
+        self.status == "pending"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UserInputOption {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub label: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub description: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UserInputQuestion {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub header: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub question: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub options: Vec<UserInputOption>,
+    #[serde(
+        rename = "multiSelect",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub multi_select: bool,
+    #[serde(rename = "allowCustomAnswer", default)]
+    pub allow_custom_answer: Option<bool>,
+    #[serde(rename = "initialAnswer", default)]
+    pub initial_answer: Option<String>,
+    #[serde(default)]
+    pub required: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SecretRequestField {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub label: String,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default)]
+    pub secret: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PlanStep {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub id: String,
+    #[serde(
+        rename = "text",
+        alias = "step",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub step: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct FileSearchResult {
+    #[serde(
+        rename = "fileName",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub file_name: String,
+    #[serde(default)]
+    pub line: Option<u64>,
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WebSearchResult {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct TurnItem {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub id: String,
+    #[serde(
+        rename = "threadId",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub thread_id: String,
     #[serde(rename = "runId", default)]
     pub run_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub ordinal: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
-    #[serde(rename = "type")]
+    #[serde(
+        rename = "type",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub item_type: String,
+    #[serde(default)]
+    pub title: Option<String>,
     #[serde(rename = "messageId", default)]
     pub message_id: Option<String>,
     #[serde(default)]
     pub text: Option<String>,
-    #[serde(rename = "textOmitted", default)]
+    #[serde(
+        rename = "textOmitted",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub text_omitted: bool,
     #[serde(default)]
     pub streaming: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub attachments: Vec<ChatAttachment>,
+    // Proposed plan / todo list
+    #[serde(default)]
+    pub markdown: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub steps: Vec<PlanStep>,
+    #[serde(default)]
+    pub explanation: Option<String>,
+    // Command execution / dynamic tool
+    #[serde(default)]
+    pub input: Option<Value>,
+    #[serde(default)]
+    pub output: Option<Value>,
+    #[serde(
+        rename = "outputOmitted",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub output_omitted: bool,
+    #[serde(rename = "exitCode", default)]
+    pub exit_code: Option<i64>,
+    #[serde(rename = "toolName", default)]
+    pub tool_name: Option<String>,
+    // File change
+    #[serde(rename = "fileName", default)]
+    pub file_name: Option<String>,
+    #[serde(default)]
+    pub additions: Option<u64>,
+    #[serde(default)]
+    pub deletions: Option<u64>,
+    #[serde(rename = "diffStr", default)]
+    pub diff_str: Option<String>,
+    #[serde(rename = "oldStr", default)]
+    pub old_str: Option<String>,
+    #[serde(rename = "newStr", default)]
+    pub new_str: Option<String>,
+    // Search
+    #[serde(default)]
+    pub pattern: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub patterns: Vec<String>,
+    #[serde(default)]
+    pub results: Option<Value>,
+    // Approval / user input request
+    #[serde(rename = "requestId", default)]
+    pub request_id: Option<String>,
+    #[serde(rename = "requestKind", default)]
+    pub request_kind: Option<String>,
+    #[serde(default)]
+    pub prompt: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub questions: Vec<UserInputQuestion>,
+    // Secret request (NEVER contains secret values — only metadata & status)
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub placeholder: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub fields: Vec<SecretRequestField>,
+    #[serde(rename = "secretStatus", default)]
+    pub secret_status: Option<String>,
+    // System notice / interrupt / error / fork / compaction
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub level: Option<String>,
+    #[serde(rename = "unresponsiveAt", default)]
+    pub unresponsive_at: Option<String>,
+    #[serde(default)]
+    pub failure: Option<Value>,
+    #[serde(rename = "targetThreadId", default)]
+    pub target_thread_id: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
+impl TurnItem {
+    pub fn command_input_text(&self) -> Option<String> {
+        match self.input.as_ref()? {
+            Value::String(s) => Some(s.clone()),
+            other => {
+                Some(serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()))
+            }
+        }
+    }
+
+    pub fn command_output_text(&self) -> Option<String> {
+        match self.output.as_ref()? {
+            Value::String(s) => Some(s.clone()),
+            Value::Null => None,
+            other => {
+                Some(serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()))
+            }
+        }
+    }
+
+    pub fn failure_message(&self) -> Option<String> {
+        let f = self.failure.as_ref()?;
+        f.get("message")
+            .and_then(Value::as_str)
+            .or_else(|| f.get("detail").and_then(Value::as_str))
+            .map(ToOwned::to_owned)
+    }
+
+    pub fn file_search_results(&self) -> Vec<FileSearchResult> {
+        self.results
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn web_search_results(&self) -> Vec<WebSearchResult> {
+        self.results
+            .as_ref()
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisibleTurnItem {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub position: usize,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub visibility: String,
-    #[serde(rename = "sourceThreadId", default)]
+    #[serde(
+        rename = "sourceThreadId",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub source_thread_id: String,
-    #[serde(rename = "sourceItemId", default)]
+    #[serde(
+        rename = "sourceItemId",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub source_item_id: String,
     pub item: TurnItem,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ThreadProjection {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub thread: ThreadShell,
-    #[serde(rename = "updatedAt", default)]
+    #[serde(
+        rename = "updatedAt",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub updated_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub messages: Vec<ConversationMessage>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub runs: Vec<OrchestrationRun>,
-    #[serde(rename = "turnItems", default)]
+    #[serde(
+        rename = "runtimeRequests",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
+    pub runtime_requests: Vec<RuntimeRequest>,
+    #[serde(
+        rename = "turnItems",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub turn_items: Vec<TurnItem>,
-    #[serde(rename = "visibleTurnItems", default)]
+    #[serde(
+        rename = "visibleTurnItems",
+        default,
+        deserialize_with = "deserialize_null_default"
+    )]
     pub visible_turn_items: Vec<VisibleTurnItem>,
 }
 
@@ -767,7 +1229,6 @@ impl ThreadStreamItem {
                 })
             }
             _ => {
-                // Forward-compatible fallback for unrecognized future stream items.
                 let sequence = value.get("sequence").and_then(Value::as_u64).unwrap_or(0);
                 Ok(Self::UnknownEvent {
                     sequence,
@@ -781,6 +1242,54 @@ impl ThreadStreamItem {
 // ---------------------------------------------------------------------------
 // Subscription & Command payload builders
 // ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DispatchMode {
+    StartImmediately,
+    QueueAfterActive,
+    SteerActive { target_run_id: String },
+    RestartActive { target_run_id: String },
+}
+
+impl DispatchMode {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::StartImmediately => json!({ "type": "start_immediately" }),
+            Self::QueueAfterActive => json!({ "type": "queue_after_active" }),
+            Self::SteerActive { target_run_id } => json!({
+                "type": "steer_active",
+                "targetRunId": target_run_id,
+            }),
+            Self::RestartActive { target_run_id } => json!({
+                "type": "restart_active",
+                "targetRunId": target_run_id,
+            }),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretAnswer {
+    SaveSingle { secret: String },
+    SaveFields { values: HashMap<String, String> },
+    Decline,
+}
+
+impl SecretAnswer {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::SaveSingle { secret } => json!({
+                "type": "save",
+                "secret": secret,
+            }),
+            Self::SaveFields { values } => json!({
+                "type": "save",
+                "values": values,
+            }),
+            Self::Decline => json!({ "type": "decline" }),
+        }
+    }
+}
 
 pub fn subscribe_shell_payload(after_sequence: Option<u64>, http_snapshot_fallback: bool) -> Value {
     let mut map = serde_json::Map::new();
@@ -811,19 +1320,48 @@ pub fn build_message_dispatch_command(
     text: &str,
     creation_source: &str,
 ) -> Value {
-    json!({
-        "type": "message.dispatch",
-        "commandId": command_id,
-        "threadId": thread_id,
-        "createdBy": "user",
-        "creationSource": creation_source,
-        "messageId": message_id,
-        "text": text,
-        "attachments": [],
-        "dispatchMode": {
-            "type": "start_immediately"
-        }
-    })
+    build_message_dispatch_command_full(
+        command_id,
+        thread_id,
+        message_id,
+        text,
+        creation_source,
+        &[],
+        None,
+        &DispatchMode::StartImmediately,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_message_dispatch_command_full(
+    command_id: &str,
+    thread_id: &str,
+    message_id: &str,
+    text: &str,
+    creation_source: &str,
+    attachments: &[ChatAttachment],
+    model_selection: Option<&ModelSelection>,
+    dispatch_mode: &DispatchMode,
+    manual_continuation_of_run_id: Option<&str>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("type".to_owned(), json!("message.dispatch"));
+    map.insert("commandId".to_owned(), json!(command_id));
+    map.insert("threadId".to_owned(), json!(thread_id));
+    map.insert("createdBy".to_owned(), json!("user"));
+    map.insert("creationSource".to_owned(), json!(creation_source));
+    map.insert("messageId".to_owned(), json!(message_id));
+    map.insert("text".to_owned(), json!(text));
+    map.insert("attachments".to_owned(), json!(attachments));
+    map.insert("dispatchMode".to_owned(), dispatch_mode.to_json());
+    if let Some(model) = model_selection {
+        map.insert("modelSelection".to_owned(), json!(model));
+    }
+    if let Some(run_id) = manual_continuation_of_run_id {
+        map.insert("manualContinuationOfRunId".to_owned(), json!(run_id));
+    }
+    Value::Object(map)
 }
 
 pub fn build_thread_stop_command(command_id: &str, thread_id: &str) -> Value {
@@ -844,9 +1382,293 @@ pub fn build_run_interrupt_command(command_id: &str, thread_id: &str, run_id: &s
     })
 }
 
+pub fn build_queued_run_edit_command(
+    command_id: &str,
+    thread_id: &str,
+    run_id: &str,
+    text: &str,
+    attachments: Option<&[ChatAttachment]>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("type".to_owned(), json!("queued-run.edit"));
+    map.insert("commandId".to_owned(), json!(command_id));
+    map.insert("threadId".to_owned(), json!(thread_id));
+    map.insert("runId".to_owned(), json!(run_id));
+    map.insert("text".to_owned(), json!(text));
+    if let Some(atts) = attachments {
+        map.insert("attachments".to_owned(), json!(atts));
+    }
+    Value::Object(map)
+}
+
+pub fn build_queued_run_cancel_command(command_id: &str, thread_id: &str, run_id: &str) -> Value {
+    json!({
+        "type": "queued-run.cancel",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "runId": run_id
+    })
+}
+
+pub fn build_queued_run_start_command(command_id: &str, thread_id: &str, run_id: &str) -> Value {
+    json!({
+        "type": "queued-run.start",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "runId": run_id
+    })
+}
+
+pub fn build_queued_promote_to_steer_command(
+    command_id: &str,
+    thread_id: &str,
+    queued_run_id: &str,
+    target_run_id: &str,
+) -> Value {
+    json!({
+        "type": "queued-message.promote-to-steer",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "queuedRunId": queued_run_id,
+        "targetRunId": target_run_id
+    })
+}
+
+pub fn build_queue_resume_command(command_id: &str, thread_id: &str) -> Value {
+    json!({
+        "type": "queue.resume",
+        "commandId": command_id,
+        "threadId": thread_id
+    })
+}
+
+pub fn build_runtime_request_respond_command(
+    command_id: &str,
+    thread_id: &str,
+    request_id: &str,
+    decision: Option<&str>,
+    feedback: Option<&str>,
+    answers: Option<&Value>,
+) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("type".to_owned(), json!("runtime-request.respond"));
+    map.insert("commandId".to_owned(), json!(command_id));
+    map.insert("threadId".to_owned(), json!(thread_id));
+    map.insert("requestId".to_owned(), json!(request_id));
+    if let Some(d) = decision {
+        map.insert("decision".to_owned(), json!(d));
+    }
+    if let Some(f) = feedback.filter(|s| !s.trim().is_empty()) {
+        map.insert("feedback".to_owned(), json!(f));
+    }
+    if let Some(a) = answers {
+        map.insert("answers".to_owned(), a.clone());
+    }
+    Value::Object(map)
+}
+
+pub fn build_user_input_dismiss_command(
+    command_id: &str,
+    thread_id: &str,
+    request_id: &str,
+) -> Value {
+    json!({
+        "type": "thread.user-input.dismiss",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "requestId": request_id
+    })
+}
+
+pub fn build_thread_fork_command(
+    command_id: &str,
+    source_thread_id: &str,
+    target_thread_id: &str,
+    source_run_id: Option<&str>,
+    title: Option<&str>,
+    creation_source: &str,
+) -> Value {
+    let source_point = match source_run_id {
+        Some(run_id) => json!({ "type": "run", "runId": run_id }),
+        None => json!({ "type": "latest_stable" }),
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("type".to_owned(), json!("thread.fork"));
+    map.insert("commandId".to_owned(), json!(command_id));
+    map.insert("createdBy".to_owned(), json!("user"));
+    map.insert("creationSource".to_owned(), json!(creation_source));
+    map.insert("sourceThreadId".to_owned(), json!(source_thread_id));
+    map.insert("targetThreadId".to_owned(), json!(target_thread_id));
+    map.insert("sourcePoint".to_owned(), source_point);
+    if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+        map.insert("title".to_owned(), json!(t));
+    }
+    Value::Object(map)
+}
+
+pub fn build_thread_model_selection_set_command(
+    command_id: &str,
+    thread_id: &str,
+    model_selection: &ModelSelection,
+) -> Value {
+    json!({
+        "type": "thread.model-selection.set",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "modelSelection": model_selection
+    })
+}
+
+pub fn build_thread_runtime_mode_set_command(
+    command_id: &str,
+    thread_id: &str,
+    runtime_mode: &str,
+) -> Value {
+    json!({
+        "type": "thread.runtime-mode.set",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "runtimeMode": runtime_mode
+    })
+}
+
+pub fn build_thread_interaction_mode_set_command(
+    command_id: &str,
+    thread_id: &str,
+    interaction_mode: &str,
+) -> Value {
+    json!({
+        "type": "thread.interaction-mode.set",
+        "commandId": command_id,
+        "threadId": thread_id,
+        "interactionMode": interaction_mode
+    })
+}
+
+pub fn build_get_turn_item_payload(thread_id: &str, item_id: &str) -> Value {
+    json!({
+        "threadId": thread_id,
+        "itemId": item_id
+    })
+}
+
+pub fn build_force_stop_thread_payload(thread_id: &str) -> Value {
+    json!({ "threadId": thread_id })
+}
+
+pub fn build_get_thread_projection_payload(thread_id: &str, before_cursor: Option<&str>) -> Value {
+    let mut map = serde_json::Map::new();
+    map.insert("threadId".to_owned(), json!(thread_id));
+    if let Some(cursor) = before_cursor {
+        map.insert("beforeCursor".to_owned(), json!(cursor));
+    }
+    Value::Object(map)
+}
+
+pub fn build_projects_search_entries_payload(cwd: &str, query: &str, limit: usize) -> Value {
+    json!({
+        "cwd": cwd,
+        "query": query,
+        "limit": limit.max(1)
+    })
+}
+
+pub fn build_attachments_create_upload_url_payload(
+    name: &str,
+    mime_type: &str,
+    size_bytes: u64,
+) -> Value {
+    let is_supported_image = matches!(
+        mime_type.to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    );
+    json!({
+        "type": if is_supported_image { "image" } else { "file" },
+        "name": name,
+        "mimeType": mime_type,
+        "sizeBytes": size_bytes.max(1)
+    })
+}
+
+pub fn build_attachments_delete_payload(attachment_id: &str) -> Value {
+    json!({ "attachmentId": attachment_id })
+}
+
+pub fn build_secrets_answer_request_payload(
+    thread_id: &str,
+    turn_item_id: &str,
+    answer: &SecretAnswer,
+) -> Value {
+    json!({
+        "threadId": thread_id,
+        "turnItemId": turn_item_id,
+        "answer": answer.to_json()
+    })
+}
+
 // ---------------------------------------------------------------------------
 // URL builders (v2 RPC socket & incumbent fallback handoff)
 // ---------------------------------------------------------------------------
+
+pub fn thread_history_url(base: &Url, thread_id: &str, cursor: &str) -> anyhow::Result<Url> {
+    let mut url = base.clone();
+    url.set_query(None);
+    url.set_fragment(None);
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("Server URL cannot be a base"))?;
+        segments.clear();
+        segments.push("api");
+        segments.push("orchestration");
+        segments.push("threads");
+        segments.push(thread_id);
+        segments.push("history");
+    }
+    url.query_pairs_mut().append_pair("cursor", cursor);
+    Ok(url)
+}
+
+/// Parses an `OrchestrationV2ThreadHistoryPage` JSON payload returned by
+/// `GET /api/orchestration/threads/:threadId/history?cursor=...`.
+pub fn parse_thread_history_page(value: Value) -> (ThreadProjection, Option<String>, bool) {
+    let mut visible_items = Vec::new();
+    let mut turn_items = Vec::new();
+    if let Some(arr) = value.get("items").and_then(Value::as_array) {
+        for (idx, entry) in arr.iter().enumerate() {
+            if let Ok(vti) = serde_json::from_value::<VisibleTurnItem>(entry.clone()) {
+                turn_items.push(vti.item.clone());
+                visible_items.push(vti);
+            } else if let Ok(item) =
+                serde_json::from_value::<TurnItem>(entry.get("item").unwrap_or(entry).clone())
+            {
+                let id = item.id.clone();
+                turn_items.push(item.clone());
+                visible_items.push(VisibleTurnItem {
+                    position: idx,
+                    visibility: "local".to_owned(),
+                    source_thread_id: String::new(),
+                    source_item_id: id,
+                    item,
+                });
+            }
+        }
+    }
+    let next_cursor = value
+        .get("nextCursor")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned);
+    let has_more_history = value
+        .get("hasMoreHistory")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let projection = ThreadProjection {
+        turn_items,
+        visible_turn_items: visible_items,
+        ..Default::default()
+    };
+    (projection, next_cursor, has_more_history)
+}
 
 pub fn endpoint_url(base: &Url, path: &str) -> anyhow::Result<Url> {
     let mut url = base.clone();
@@ -979,5 +1801,58 @@ mod tests {
             diff_url.as_str(),
             "https://sail.example.test/env-1/thread-9?panel=diff"
         );
+    }
+
+    #[test]
+    fn builds_p05_commands_matching_v2_contracts() {
+        let att = ChatAttachment {
+            attachment_type: "file".to_owned(),
+            id: "att_1".to_owned(),
+            name: "notes.txt".to_owned(),
+            mime_type: "text/plain".to_owned(),
+            size_bytes: 12,
+        };
+        let dispatch = build_message_dispatch_command_full(
+            "cmd-1",
+            "t-1",
+            "msg-1",
+            "Queued prompt",
+            "web",
+            &[att],
+            Some(&ModelSelection {
+                instance_id: "openai".to_owned(),
+                model: "gpt-6.2-sol".to_owned(),
+                options: None,
+            }),
+            &DispatchMode::QueueAfterActive,
+            None,
+        );
+        assert_eq!(dispatch["type"], "message.dispatch");
+        assert_eq!(dispatch["dispatchMode"]["type"], "queue_after_active");
+        assert_eq!(dispatch["attachments"][0]["id"], "att_1");
+        assert_eq!(dispatch["modelSelection"]["model"], "gpt-6.2-sol");
+
+        let fork = build_thread_fork_command(
+            "cmd-f",
+            "t-src",
+            "t-dst",
+            Some("run-2"),
+            Some("Forked"),
+            "web",
+        );
+        assert_eq!(fork["type"], "thread.fork");
+        assert_eq!(fork["sourcePoint"]["type"], "run");
+        assert_eq!(fork["sourcePoint"]["runId"], "run-2");
+
+        let secret = build_secrets_answer_request_payload(
+            "t-1",
+            "item-secret",
+            &SecretAnswer::SaveSingle {
+                secret: "top-secret-value".to_owned(),
+            },
+        );
+        assert_eq!(secret["threadId"], "t-1");
+        assert_eq!(secret["turnItemId"], "item-secret");
+        assert_eq!(secret["answer"]["type"], "save");
     }
 }

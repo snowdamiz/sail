@@ -5,11 +5,16 @@
 //! `packages/client-runtime/src/state/orchestrationV2Projection.ts`.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::RangeInclusive;
 
 use serde_json::Value;
 
+use crate::i18n::Locale;
+use crate::persistence::{PersistedClientState, load_state, save_state};
+use crate::theme::ThemeMode;
 use crate::wire::{
-    AuthSessionState, ConversationMessage, DomainEvent, OrchestrationRun, ProjectShell, RpcFailure,
+    AuthSessionState, ChatAttachment, ConversationMessage, DomainEvent, ModelSelection,
+    OrchestrationRun, ProjectSearchEntry, ProjectShell, RpcFailure, RuntimeRequest,
     ServerEnvironmentInfo, ShellSnapshot, ShellStreamItem, ThreadProjection, ThreadShell,
     ThreadStreamItem, TurnItem, VisibleTurnItem,
 };
@@ -200,6 +205,10 @@ impl ShellState {
             .filter(|t| t.archived_at.is_none() && t.deleted_at.is_none())
             .collect()
     }
+
+    pub fn project_by_id(&self, project_id: &str) -> Option<&ProjectShell> {
+        self.projects.iter().find(|p| p.id == project_id)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -287,6 +296,100 @@ impl ThreadState {
         }
     }
 
+    /// Hydrates a single turn item whose output/text was omitted in the initial projection.
+    pub fn apply_loaded_turn_item(&mut self, item: TurnItem) {
+        let Some(projection) = self.projection.as_mut() else {
+            return;
+        };
+        upsert_by_id(&mut projection.turn_items, item.clone(), |t| t.id.as_str());
+        if let Some(existing) = projection
+            .visible_turn_items
+            .iter_mut()
+            .find(|r| r.source_item_id == item.id || r.item.id == item.id)
+        {
+            existing.item = item;
+        } else {
+            upsert_visible_turn_item(&mut projection.visible_turn_items, item);
+        }
+    }
+
+    /// Prepends an older page of history loaded via `orchestration.getThreadProjection`.
+    pub fn prepend_older_history(
+        &mut self,
+        older: ThreadProjection,
+        next_cursor: Option<String>,
+        has_more: bool,
+    ) {
+        let Some(projection) = self.projection.as_mut() else {
+            self.projection = Some(older);
+            self.history_cursor = if has_more { next_cursor } else { None };
+            self.has_more_history = has_more;
+            return;
+        };
+
+        let existing_msg_ids: HashSet<String> =
+            projection.messages.iter().map(|m| m.id.clone()).collect();
+        let mut new_msgs: Vec<ConversationMessage> = older
+            .messages
+            .into_iter()
+            .filter(|m| !existing_msg_ids.contains(&m.id))
+            .collect();
+        new_msgs.append(&mut projection.messages);
+        projection.messages = new_msgs;
+
+        let existing_run_ids: HashSet<String> =
+            projection.runs.iter().map(|r| r.id.clone()).collect();
+        let mut new_runs: Vec<OrchestrationRun> = older
+            .runs
+            .into_iter()
+            .filter(|r| !existing_run_ids.contains(&r.id))
+            .collect();
+        new_runs.append(&mut projection.runs);
+        projection.runs = new_runs;
+
+        let existing_req_ids: HashSet<String> = projection
+            .runtime_requests
+            .iter()
+            .map(|r| r.id.clone())
+            .collect();
+        let mut new_reqs: Vec<RuntimeRequest> = older
+            .runtime_requests
+            .into_iter()
+            .filter(|r| !existing_req_ids.contains(&r.id))
+            .collect();
+        new_reqs.append(&mut projection.runtime_requests);
+        projection.runtime_requests = new_reqs;
+
+        let existing_item_ids: HashSet<String> =
+            projection.turn_items.iter().map(|i| i.id.clone()).collect();
+        let mut new_items: Vec<TurnItem> = older
+            .turn_items
+            .into_iter()
+            .filter(|i| !existing_item_ids.contains(&i.id))
+            .collect();
+        new_items.append(&mut projection.turn_items);
+        projection.turn_items = new_items;
+
+        let existing_vis_ids: HashSet<String> = projection
+            .visible_turn_items
+            .iter()
+            .map(|v| v.source_item_id.clone())
+            .collect();
+        let mut new_vis: Vec<VisibleTurnItem> = older
+            .visible_turn_items
+            .into_iter()
+            .filter(|v| !existing_vis_ids.contains(&v.source_item_id))
+            .collect();
+        new_vis.append(&mut projection.visible_turn_items);
+        for (idx, row) in new_vis.iter_mut().enumerate() {
+            row.position = idx;
+        }
+        projection.visible_turn_items = new_vis;
+
+        self.has_more_history = has_more;
+        self.history_cursor = if has_more { next_cursor } else { None };
+    }
+
     pub fn title(&self) -> Option<&str> {
         self.projection.as_ref().map(|p| p.thread.title.as_str())
     }
@@ -300,12 +403,116 @@ impl ThreadState {
             .find(|run| run.is_active())
     }
 
+    pub fn queued_runs(&self) -> Vec<&OrchestrationRun> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        let mut queued: Vec<&OrchestrationRun> = projection
+            .runs
+            .iter()
+            .filter(|run| run.is_queued())
+            .collect();
+        queued.sort_by_key(|r| (r.queue_position.unwrap_or(r.ordinal), r.ordinal));
+        queued
+    }
+
+    pub fn is_queue_held(&self) -> bool {
+        self.queued_runs()
+            .iter()
+            .any(|run| run.queue_held == Some(true))
+    }
+
+    pub fn message_for_run(&self, run: &OrchestrationRun) -> Option<&ConversationMessage> {
+        let mid = run.user_message_id.as_deref()?;
+        self.projection
+            .as_ref()?
+            .messages
+            .iter()
+            .find(|m| m.id == mid)
+    }
+
     pub fn latest_run(&self) -> Option<&OrchestrationRun> {
         self.projection.as_ref()?.runs.last()
     }
 
     pub fn latest_run_status(&self) -> Option<&str> {
         self.latest_run().map(|run| run.status.as_str())
+    }
+
+    pub fn resumable_run(&self) -> Option<&OrchestrationRun> {
+        if self.active_run().is_some() {
+            return None;
+        }
+        let latest = self.latest_run()?;
+        if matches!(
+            latest.status.as_str(),
+            "interrupted" | "stopped" | "failed" | "cancelled" | "aborted"
+        ) {
+            Some(latest)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_stop_unresponsive(&self) -> bool {
+        let Some(active) = self.active_run() else {
+            return false;
+        };
+        let Some(projection) = &self.projection else {
+            return false;
+        };
+        projection.visible_turn_items.iter().any(|row| {
+            row.item.item_type == "run_interrupt_request"
+                && row.item.unresponsive_at.is_some()
+                && row.item.status != "completed"
+                && row
+                    .item
+                    .run_id
+                    .as_deref()
+                    .is_none_or(|rid| rid == active.id)
+        })
+    }
+
+    pub fn pending_approvals(&self) -> Vec<&TurnItem> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        projection
+            .visible_turn_items
+            .iter()
+            .map(|r| &r.item)
+            .filter(|item| item.item_type == "approval_request")
+            .filter(|item| is_runtime_request_pending(projection, item))
+            .collect()
+    }
+
+    pub fn pending_user_inputs(&self) -> Vec<&TurnItem> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        projection
+            .visible_turn_items
+            .iter()
+            .map(|r| &r.item)
+            .filter(|item| item.item_type == "user_input_request")
+            .filter(|item| is_runtime_request_pending(projection, item))
+            .collect()
+    }
+
+    pub fn pending_secret_requests(&self) -> Vec<&TurnItem> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        projection
+            .visible_turn_items
+            .iter()
+            .map(|r| &r.item)
+            .filter(|item| item.item_type == "secret_request")
+            .filter(|item| {
+                matches!(item.secret_status.as_deref(), None | Some("pending"))
+                    && !matches!(item.status.as_str(), "completed" | "cancelled" | "failed")
+            })
+            .collect()
     }
 
     pub fn contains_message_id(&self, message_id: &str) -> bool {
@@ -359,6 +566,99 @@ impl ThreadState {
         }
         out
     }
+
+    /// Canonical ordered rich timeline items combining `visible_turn_items` with
+    /// live streaming message text and any fallback `messages` not yet in `visible_turn_items`.
+    pub fn visible_timeline_items(&self) -> Vec<TurnItem> {
+        let Some(projection) = &self.projection else {
+            return Vec::new();
+        };
+        let msg_by_id: HashMap<&str, &ConversationMessage> = projection
+            .messages
+            .iter()
+            .map(|m| (m.id.as_str(), m))
+            .collect();
+
+        let mut out = Vec::with_capacity(
+            projection
+                .visible_turn_items
+                .len()
+                .max(projection.messages.len()),
+        );
+        let mut represented_msg_ids: HashSet<String> = HashSet::new();
+
+        for row in &projection.visible_turn_items {
+            let mut item = row.item.clone();
+            if matches!(
+                item.item_type.as_str(),
+                "user_message" | "assistant_message"
+            ) {
+                let mid = item.message_id.clone().unwrap_or_else(|| item.id.clone());
+                represented_msg_ids.insert(mid.clone());
+                if let Some(msg) = msg_by_id.get(mid.as_str()) {
+                    if item.text.as_deref().unwrap_or("").is_empty()
+                        || item.text_omitted
+                        || msg.text.len() > item.text.as_deref().unwrap_or("").len()
+                    {
+                        item.text = Some(msg.text.clone());
+                        item.text_omitted = false;
+                    }
+                    item.streaming = Some(msg.streaming);
+                    if item.attachments.is_empty() && !msg.attachments.is_empty() {
+                        item.attachments = msg.attachments.clone();
+                    }
+                }
+            }
+            out.push(item);
+        }
+
+        // Synthesize items for messages not represented in `visible_turn_items`.
+        let queued_msg_ids: HashSet<&str> = projection
+            .runs
+            .iter()
+            .filter(|r| r.is_queued())
+            .filter_map(|r| r.user_message_id.as_deref())
+            .collect();
+
+        for (idx, msg) in projection.messages.iter().enumerate() {
+            if represented_msg_ids.contains(&msg.id) || queued_msg_ids.contains(msg.id.as_str()) {
+                continue;
+            }
+            let item_type = match msg.role.as_str() {
+                "user" => "user_message",
+                "assistant" => "assistant_message",
+                _ => "system_notice",
+            };
+            out.push(TurnItem {
+                id: format!("msg-{}", msg.id),
+                thread_id: projection.thread.id.clone(),
+                run_id: msg.run_id.clone(),
+                ordinal: (out.len() + idx) as u64,
+                status: if msg.streaming {
+                    "in_progress".to_owned()
+                } else {
+                    "completed".to_owned()
+                },
+                item_type: item_type.to_owned(),
+                message_id: Some(msg.id.clone()),
+                text: Some(msg.text.clone()),
+                streaming: Some(msg.streaming),
+                attachments: msg.attachments.clone(),
+                ..Default::default()
+            });
+        }
+
+        out
+    }
+}
+
+fn is_runtime_request_pending(projection: &ThreadProjection, item: &TurnItem) -> bool {
+    if let Some(req_id) = item.request_id.as_deref()
+        && let Some(req) = projection.runtime_requests.iter().find(|r| r.id == req_id)
+    {
+        return req.is_pending();
+    }
+    matches!(item.status.as_str(), "pending" | "in_progress" | "")
 }
 
 fn apply_domain_event(projection: &mut ThreadProjection, event: &DomainEvent) {
@@ -405,6 +705,11 @@ fn apply_domain_event(projection: &mut ThreadProjection, event: &DomainEvent) {
                 upsert_by_id(&mut projection.runs, run, |r| r.id.as_str());
             }
         }
+        "runtime-request.updated" => {
+            if let Ok(req) = serde_json::from_value::<RuntimeRequest>(event.payload.clone()) {
+                upsert_by_id(&mut projection.runtime_requests, req, |r| r.id.as_str());
+            }
+        }
         "message.updated" => {
             if let Ok(message) =
                 serde_json::from_value::<ConversationMessage>(event.payload.clone())
@@ -414,13 +719,17 @@ fn apply_domain_event(projection: &mut ThreadProjection, event: &DomainEvent) {
         }
         "turn-item.updated" => {
             if let Ok(mut item) = serde_json::from_value::<TurnItem>(event.payload.clone()) {
-                // Restore deduped message body if the server omitted text on a turn item.
-                if (item.text.is_none() || item.text_omitted || item.text.as_deref() == Some(""))
-                    && let Some(mid) = &item.message_id
+                if let Some(mid) = &item.message_id
                     && let Some(msg) = projection.messages.iter().rev().find(|m| &m.id == mid)
                 {
-                    item.text = Some(msg.text.clone());
-                    item.text_omitted = false;
+                    if item.text.is_none() || item.text_omitted || item.text.as_deref() == Some("")
+                    {
+                        item.text = Some(msg.text.clone());
+                        item.text_omitted = false;
+                    }
+                    if item.attachments.is_empty() && !msg.attachments.is_empty() {
+                        item.attachments = msg.attachments.clone();
+                    }
                 }
                 upsert_by_id(&mut projection.turn_items, item.clone(), |t| t.id.as_str());
                 upsert_visible_turn_item(&mut projection.visible_turn_items, item);
@@ -481,6 +790,145 @@ pub struct PendingMessageDispatch {
     pub sent_on_wire: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachmentUploadStatus {
+    Uploading,
+    Ready(ChatAttachment),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingAttachment {
+    pub local_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub status: AttachmentUploadStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActivePopover {
+    #[default]
+    None,
+    ModelPicker,
+    PermissionPicker,
+    LocalePicker,
+    ShortcutsHelp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UserInputDraft {
+    pub step_index: usize,
+    pub selected_options: HashMap<String, Vec<String>>,
+    pub custom_answers: HashMap<String, String>,
+}
+
+/// Ephemeral in-memory secret input state.
+/// NEVER serialized, NEVER persisted, NEVER logged.
+#[derive(Clone, Default)]
+pub struct SecretDraft {
+    pub single_value: String,
+    pub field_values: HashMap<String, String>,
+    pub revealed: bool,
+    pub submitting: bool,
+    pub error: Option<String>,
+}
+
+impl std::fmt::Debug for SecretDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretDraft")
+            .field("has_single_value", &!self.single_value.is_empty())
+            .field("field_count", &self.field_values.len())
+            .field("revealed", &self.revealed)
+            .field("submitting", &self.submitting)
+            .field("error", &self.error)
+            .finish()
+    }
+}
+
+impl SecretDraft {
+    pub fn clear_and_zero(&mut self) {
+        // Overwrite backing buffers before clearing to minimize lifetime in memory.
+        unsafe {
+            for b in self.single_value.as_bytes_mut() {
+                *b = 0;
+            }
+            for val in self.field_values.values_mut() {
+                for b in val.as_bytes_mut() {
+                    *b = 0;
+                }
+            }
+        }
+        self.single_value.clear();
+        self.field_values.clear();
+        self.revealed = false;
+        self.submitting = false;
+        self.error = None;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TranscriptSelection {
+    pub anchor_index: usize,
+    pub focus_index: usize,
+}
+
+impl TranscriptSelection {
+    pub fn range(&self) -> RangeInclusive<usize> {
+        self.anchor_index.min(self.focus_index)..=self.anchor_index.max(self.focus_index)
+    }
+
+    pub fn selected_plain_text(&self, items: &[TurnItem]) -> String {
+        let range = self.range();
+        let mut parts = Vec::new();
+        for (idx, item) in items.iter().enumerate() {
+            if !range.contains(&idx) {
+                continue;
+            }
+            if let Some(text) = turn_item_copyable_text(item)
+                && !text.trim().is_empty()
+            {
+                parts.push(text);
+            }
+        }
+        parts.join("\n\n")
+    }
+}
+
+/// Extracts plain copyable text for a timeline item (never including secrets).
+pub fn turn_item_copyable_text(item: &TurnItem) -> Option<String> {
+    match item.item_type.as_str() {
+        "user_message" | "assistant_message" | "reasoning" => item.text.clone(),
+        "proposed_plan" => item.markdown.clone().or_else(|| item.text.clone()),
+        "command_execution" => {
+            let mut out = String::new();
+            if let Some(cmd) = item.command_input_text() {
+                out.push_str("$ ");
+                out.push_str(&cmd);
+            }
+            if let Some(output) = item.command_output_text() {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&output);
+            }
+            (!out.is_empty()).then_some(out)
+        }
+        "file_change" => item.diff_str.clone().or_else(|| item.file_name.clone()),
+        "system_notice" | "error" => item
+            .message
+            .clone()
+            .or_else(|| item.failure_message())
+            .or_else(|| item.text.clone()),
+        "secret_request" => item.label.clone().or_else(|| item.title.clone()),
+        _ => item
+            .text
+            .clone()
+            .or_else(|| item.summary.clone())
+            .or_else(|| item.title.clone()),
+    }
+}
+
 /// Complete shared state of the Sail GPUI chat client.
 #[derive(Debug, Clone)]
 pub struct ChatState {
@@ -496,11 +944,49 @@ pub struct ChatState {
     pub stop_in_flight: bool,
     pub last_receipt_sequence: Option<u64>,
     pub error_banner: Option<String>,
+    pub status_toast: Option<String>,
     pub fallback_notice: Option<String>,
+    // P05 preferences & persistence
+    pub theme: ThemeMode,
+    pub locale: Locale,
+    pub state_dir: Option<String>,
+    pub persisted: PersistedClientState,
+    // P05 composer & attachments
+    pub pending_attachments: Vec<PendingAttachment>,
+    pub editing_queued_run_id: Option<String>,
+    pub mention_query: Option<(usize, String)>,
+    pub mention_query_id: u64,
+    pub mention_results: Vec<ProjectSearchEntry>,
+    pub mention_selected_index: usize,
+    // P05 transcript & cards
+    pub expanded_items: HashSet<String>,
+    pub loading_turn_items: HashSet<String>,
+    pub loading_older_history: bool,
+    pub wrapped_code_blocks: HashSet<String>,
+    pub copied_code_block: Option<String>,
+    pub transcript_selection: Option<TranscriptSelection>,
+    pub user_input_drafts: HashMap<String, UserInputDraft>,
+    pub secret_drafts: HashMap<String, SecretDraft>,
+    pub active_popover: ActivePopover,
+    pub pending_fork_target_id: Option<String>,
+    pub scroll_anchored_to_bottom: bool,
 }
 
 impl ChatState {
     pub fn new(server_label: impl Into<String>, initial_thread_id: Option<String>) -> Self {
+        Self::with_options(server_label, initial_thread_id, None, None, None)
+    }
+
+    pub fn with_options(
+        server_label: impl Into<String>,
+        initial_thread_id: Option<String>,
+        theme_override: Option<ThemeMode>,
+        locale_override: Option<Locale>,
+        state_dir: Option<String>,
+    ) -> Self {
+        let persisted = load_state(state_dir.as_deref());
+        let theme = theme_override.unwrap_or(persisted.theme);
+        let locale = locale_override.unwrap_or(persisted.locale);
         let thread = initial_thread_id.as_deref().map(ThreadState::new);
         Self {
             server_label: server_label.into(),
@@ -515,8 +1001,56 @@ impl ChatState {
             stop_in_flight: false,
             last_receipt_sequence: None,
             error_banner: None,
+            status_toast: None,
             fallback_notice: None,
+            theme,
+            locale,
+            state_dir,
+            persisted,
+            pending_attachments: Vec::new(),
+            editing_queued_run_id: None,
+            mention_query: None,
+            mention_query_id: 0,
+            mention_results: Vec::new(),
+            mention_selected_index: 0,
+            expanded_items: HashSet::new(),
+            loading_turn_items: HashSet::new(),
+            loading_older_history: false,
+            wrapped_code_blocks: HashSet::new(),
+            copied_code_block: None,
+            transcript_selection: None,
+            user_input_drafts: HashMap::new(),
+            secret_drafts: HashMap::new(),
+            active_popover: ActivePopover::None,
+            pending_fork_target_id: None,
+            scroll_anchored_to_bottom: true,
         }
+    }
+
+    pub fn persist_preferences(&mut self) {
+        self.persisted.theme = self.theme;
+        self.persisted.locale = self.locale;
+        save_state(&self.persisted, self.state_dir.as_deref());
+    }
+
+    pub fn set_theme(&mut self, theme: ThemeMode) {
+        self.theme = theme;
+        self.persist_preferences();
+    }
+
+    pub fn set_locale(&mut self, locale: Locale) {
+        self.locale = locale;
+        self.persist_preferences();
+    }
+
+    pub fn save_draft(&mut self, thread_id: &str, text: String, caret_utf16: usize) {
+        self.persisted.set_draft(thread_id, text, caret_utf16);
+        save_state(&self.persisted, self.state_dir.as_deref());
+    }
+
+    pub fn clear_draft(&mut self, thread_id: &str) {
+        self.persisted.clear_draft(thread_id);
+        save_state(&self.persisted, self.state_dir.as_deref());
     }
 
     pub fn can_operate(&self) -> bool {
@@ -532,6 +1066,23 @@ impl ChatState {
             && self.session.can_operate()
             && self.selected_thread_id.is_some()
             && self.pending_dispatch.is_none()
+            && !self.has_uploading_attachments()
+    }
+
+    pub fn has_uploading_attachments(&self) -> bool {
+        self.pending_attachments
+            .iter()
+            .any(|a| matches!(a.status, AttachmentUploadStatus::Uploading))
+    }
+
+    pub fn ready_attachments(&self) -> Vec<ChatAttachment> {
+        self.pending_attachments
+            .iter()
+            .filter_map(|a| match &a.status {
+                AttachmentUploadStatus::Ready(att) => Some(att.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn is_stale(&self) -> bool {
@@ -543,6 +1094,57 @@ impl ChatState {
             .as_ref()
             .and_then(|t| t.active_run())
             .map(|r| r.id.as_str())
+    }
+
+    pub fn active_thread_shell(&self) -> Option<&ThreadShell> {
+        if let Some(proj) = self.thread.as_ref().and_then(|t| t.projection.as_ref()) {
+            return Some(&proj.thread);
+        }
+        let id = self.selected_thread_id.as_deref()?;
+        self.shell.threads.iter().find(|t| t.id == id)
+    }
+
+    pub fn active_project_cwd(&self) -> Option<String> {
+        let project_id = self.active_thread_shell()?.project_id.as_str();
+        self.shell
+            .project_by_id(project_id)
+            .map(|p| p.workspace_root.clone())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn active_model_selection(&self) -> Option<ModelSelection> {
+        if let Some(ms) = self
+            .active_thread_shell()
+            .and_then(|t| t.model_selection.clone())
+        {
+            return Some(ms);
+        }
+        if let Some(ms) = self.persisted.selected_model.clone() {
+            return Some(ms);
+        }
+        self.environment
+            .providers
+            .iter()
+            .find(|p| p.enabled && !p.models.is_empty())
+            .map(|p| ModelSelection {
+                instance_id: p.instance_id.clone(),
+                model: p.models[0].slug.clone(),
+                options: None,
+            })
+    }
+
+    pub fn active_runtime_mode(&self) -> String {
+        self.active_thread_shell()
+            .and_then(|t| t.runtime_mode.clone())
+            .or_else(|| self.persisted.runtime_mode.clone())
+            .unwrap_or_else(|| "full-access".to_owned())
+    }
+
+    pub fn active_interaction_mode(&self) -> String {
+        self.active_thread_shell()
+            .and_then(|t| t.interaction_mode.clone())
+            .or_else(|| self.persisted.interaction_mode.clone())
+            .unwrap_or_else(|| "default".to_owned())
     }
 
     pub fn active_thread_title(&self) -> String {
@@ -564,6 +1166,13 @@ impl ChatState {
             .map(|t| t.sequence)
     }
 
+    pub fn clear_all_secret_drafts(&mut self) {
+        for draft in self.secret_drafts.values_mut() {
+            draft.clear_and_zero();
+        }
+        self.secret_drafts.clear();
+    }
+
     pub fn select_thread(&mut self, thread_id: String) -> bool {
         if self.selected_thread_id.as_deref() == Some(thread_id.as_str()) {
             return false;
@@ -581,6 +1190,16 @@ impl ChatState {
         self.thread = Some(next);
         self.stop_in_flight = false;
         self.error_banner = None;
+        self.pending_attachments.clear();
+        self.editing_queued_run_id = None;
+        self.mention_query = None;
+        self.mention_results.clear();
+        self.mention_selected_index = 0;
+        self.transcript_selection = None;
+        self.active_popover = ActivePopover::None;
+        self.loading_older_history = false;
+        self.scroll_anchored_to_bottom = true;
+        self.clear_all_secret_drafts();
         true
     }
 
@@ -588,6 +1207,7 @@ impl ChatState {
         let was_authenticated = self.session.authenticated;
         self.session = session;
         if !self.session.authenticated {
+            self.clear_all_secret_drafts();
             self.connection = ConnectionPhase::Revoked {
                 reason: if was_authenticated {
                     "This device's sign-in expired or was revoked. Sign in again with a pairing credential."
@@ -622,6 +1242,7 @@ impl ChatState {
             cached.mark_disconnected();
         }
         self.stop_in_flight = false;
+        self.loading_older_history = false;
         self.connection = ConnectionPhase::Reconnecting {
             attempt,
             reason,
@@ -640,6 +1261,8 @@ impl ChatState {
         }
         self.pending_dispatch = None;
         self.stop_in_flight = false;
+        self.loading_older_history = false;
+        self.clear_all_secret_drafts();
         self.connection = ConnectionPhase::Revoked { reason };
     }
 
@@ -650,14 +1273,23 @@ impl ChatState {
         };
     }
 
-    pub fn apply_shell_item(&mut self, item: ShellStreamItem) {
+    pub fn apply_shell_item(&mut self, item: ShellStreamItem) -> Option<String> {
         self.shell.apply_item(item);
+        if let Some(fork_target) = self.pending_fork_target_id.clone()
+            && self.shell.threads.iter().any(|t| t.id == fork_target)
+        {
+            self.pending_fork_target_id = None;
+            return Some(fork_target);
+        }
         if self.selected_thread_id.is_none()
             && let Some(first) = self.shell.active_threads().first()
         {
-            self.selected_thread_id = Some(first.id.clone());
-            self.thread = Some(ThreadState::new(first.id.clone()));
+            let first_id = first.id.clone();
+            self.selected_thread_id = Some(first_id.clone());
+            self.thread = Some(ThreadState::new(first_id.clone()));
+            return Some(first_id);
         }
+        None
     }
 
     pub fn apply_thread_item(&mut self, thread_id: &str, item: ThreadStreamItem) {
@@ -669,8 +1301,6 @@ impl ChatState {
             .get_or_insert_with(|| ThreadState::new(thread_id.to_owned()));
         thread.apply_item(item);
 
-        // If a pending message is already reflected in the resumed/live thread projection,
-        // settle the pending dispatch immediately so reconnect never sends a duplicate turn.
         if let Some(pending) = &self.pending_dispatch
             && pending.thread_id == thread_id
             && thread.contains_message_id(&pending.message_id)
@@ -679,6 +1309,95 @@ impl ChatState {
         }
         if thread.active_run().is_none() {
             self.stop_in_flight = false;
+        }
+    }
+
+    pub fn apply_loaded_turn_item(&mut self, thread_id: &str, item: TurnItem) {
+        self.loading_turn_items.remove(&item.id);
+        if self.selected_thread_id.as_deref() == Some(thread_id)
+            && let Some(thread) = self.thread.as_mut()
+        {
+            thread.apply_loaded_turn_item(item);
+        }
+    }
+
+    pub fn apply_older_history(
+        &mut self,
+        thread_id: &str,
+        projection: ThreadProjection,
+        history_cursor: Option<String>,
+        has_more_history: bool,
+    ) {
+        self.loading_older_history = false;
+        if self.selected_thread_id.as_deref() == Some(thread_id)
+            && let Some(thread) = self.thread.as_mut()
+        {
+            thread.prepend_older_history(projection, history_cursor, has_more_history);
+        }
+    }
+
+    pub fn apply_project_search_results(
+        &mut self,
+        query_id: u64,
+        entries: Vec<ProjectSearchEntry>,
+    ) {
+        if query_id != self.mention_query_id || self.mention_query.is_none() {
+            return;
+        }
+        self.mention_results = entries;
+        if self.mention_selected_index >= self.mention_results.len() {
+            self.mention_selected_index = 0;
+        }
+    }
+
+    pub fn apply_attachment_uploaded(&mut self, local_id: &str, attachment: ChatAttachment) {
+        if let Some(entry) = self
+            .pending_attachments
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+        {
+            entry.status = AttachmentUploadStatus::Ready(attachment);
+        }
+    }
+
+    pub fn apply_attachment_failed(&mut self, local_id: &str, message: String) {
+        if let Some(entry) = self
+            .pending_attachments
+            .iter_mut()
+            .find(|a| a.local_id == local_id)
+        {
+            entry.status = AttachmentUploadStatus::Failed(message);
+        }
+    }
+
+    pub fn apply_secret_answered(&mut self, thread_id: &str, turn_item_id: &str, saved: bool) {
+        if let Some(mut draft) = self.secret_drafts.remove(turn_item_id) {
+            draft.clear_and_zero();
+        }
+        if self.selected_thread_id.as_deref() == Some(thread_id)
+            && let Some(thread) = self.thread.as_mut()
+            && let Some(proj) = thread.projection.as_mut()
+        {
+            let next_status = if saved { "saved" } else { "declined" };
+            for row in &mut proj.visible_turn_items {
+                if row.item.id == turn_item_id {
+                    row.item.secret_status = Some(next_status.to_owned());
+                    row.item.status = "completed".to_owned();
+                }
+            }
+        }
+        let s = self.locale.strings();
+        self.status_toast = Some(if saved {
+            s.secret_saved_badge.to_owned()
+        } else {
+            s.secret_declined_badge.to_owned()
+        });
+    }
+
+    pub fn apply_secret_failed(&mut self, turn_item_id: &str, message: String) {
+        if let Some(draft) = self.secret_drafts.get_mut(turn_item_id) {
+            draft.submitting = false;
+            draft.error = Some(message);
         }
     }
 
@@ -723,17 +1442,12 @@ mod tests {
                 title: title.to_owned(),
                 updated_at: "2026-11-28T00:00:00.000Z".to_owned(),
                 created_at: "2026-11-28T00:00:00.000Z".to_owned(),
-                archived_at: None,
-                deleted_at: None,
-                model_selection: None,
                 runtime_mode: Some("full-access".to_owned()),
                 interaction_mode: Some("default".to_owned()),
+                ..Default::default()
             },
             updated_at: "2026-11-28T00:00:00.000Z".to_owned(),
-            messages: Vec::new(),
-            runs: Vec::new(),
-            turn_items: Vec::new(),
-            visible_turn_items: Vec::new(),
+            ..Default::default()
         }
     }
 
@@ -749,7 +1463,6 @@ mod tests {
         assert_eq!(thread.sequence, 10);
         assert!(!thread.stale);
 
-        // Stale sequence (<= 10) must be ignored.
         let stale_event = ThreadStreamItem::Event {
             sequence: 10,
             event: DomainEvent {
@@ -769,7 +1482,6 @@ mod tests {
         assert!(!thread.apply_item(stale_event));
         assert!(thread.ordered_messages().is_empty());
 
-        // Monotonic event advances cursor and updates messages.
         let live_event = ThreadStreamItem::Event {
             sequence: 11,
             event: DomainEvent {
@@ -791,14 +1503,12 @@ mod tests {
         assert_eq!(thread.ordered_messages().len(), 1);
         assert!(thread.ordered_messages()[0].streaming);
 
-        // Unknown event advances cursor without corrupting state.
         assert!(thread.apply_item(ThreadStreamItem::UnknownEvent {
             sequence: 12,
             event_type: "future.event".to_owned(),
         }));
         assert_eq!(thread.sequence, 12);
 
-        // Disconnect marks cached projection stale, then synchronized clears stale.
         thread.mark_disconnected();
         assert!(thread.stale);
         assert!(!thread.synchronized);
@@ -837,7 +1547,6 @@ mod tests {
         assert!(!state.is_stale());
         assert!(!state.connection.is_offline());
 
-        // Dispatch started, then connection drops offline before Exit returns.
         state.pending_dispatch = Some(PendingMessageDispatch {
             command_id: "cmd-1".to_owned(),
             thread_id: "t-1".to_owned(),
@@ -850,8 +1559,6 @@ mod tests {
         assert!(state.is_stale());
         assert!(!state.can_send());
 
-        // Reconnect resumes with message already committed on the server:
-        // pending dispatch settles cleanly with zero duplicate send!
         state.mark_disconnected(2, "resuming stream".to_owned(), false);
         assert!(!state.connection.is_offline());
         assert!(state.is_stale());
@@ -862,8 +1569,7 @@ mod tests {
             text: "Give me a short tour".to_owned(),
             streaming: false,
             run_id: Some("run-1".to_owned()),
-            created_at: None,
-            updated_at: None,
+            ..Default::default()
         });
         resumed.runs.push(OrchestrationRun {
             id: "run-1".to_owned(),
@@ -871,6 +1577,7 @@ mod tests {
             ordinal: 1,
             user_message_id: Some("msg-1".to_owned()),
             status: "running".to_owned(),
+            ..Default::default()
         });
         state.apply_thread_item(
             "t-1",
@@ -935,18 +1642,13 @@ mod tests {
                     title: "Existing thread".to_owned(),
                     updated_at: "2026-11-28T00:00:00Z".to_owned(),
                     created_at: "2026-11-28T00:00:00Z".to_owned(),
-                    archived_at: None,
-                    deleted_at: None,
-                    model_selection: None,
-                    runtime_mode: None,
-                    interaction_mode: None,
+                    ..Default::default()
                 }],
                 archived_threads: vec![],
             },
             resolved_repository_identity_roots: None,
         });
 
-        // Enrichment refresh carries only a subset of projects and an empty threads array.
         shell.apply_item(ShellStreamItem::Snapshot {
             snapshot: ShellSnapshot {
                 schema_version: 2,
@@ -987,9 +1689,58 @@ mod tests {
         assert!(state.select_thread("t-2".to_owned()));
         assert_eq!(state.selected_thread_cursor(), None);
 
-        // Switching back to t-1 restores its cached projection & cursor immediately.
         assert!(state.select_thread("t-1".to_owned()));
         assert_eq!(state.selected_thread_cursor(), Some(7));
         assert_eq!(state.active_thread_title(), "Thread One");
+    }
+
+    #[test]
+    fn secret_drafts_are_zeroed_on_answer_and_never_formatted_in_debug() {
+        let mut state = ChatState::new("Local Sail", Some("t-1".to_owned()));
+        state.secret_drafts.insert(
+            "item-sec".to_owned(),
+            SecretDraft {
+                single_value: "super-secret-token-123".to_owned(),
+                ..Default::default()
+            },
+        );
+        let dbg = format!("{:?}", state.secret_drafts);
+        assert!(!dbg.contains("super-secret-token-123"));
+
+        state.apply_secret_answered("t-1", "item-sec", true);
+        assert!(state.secret_drafts.is_empty());
+    }
+
+    #[test]
+    fn cross_block_selection_copies_plain_text_and_excludes_secrets() {
+        let items = vec![
+            TurnItem {
+                id: "i1".to_owned(),
+                item_type: "user_message".to_owned(),
+                text: Some("Check src/math.ts".to_owned()),
+                ..Default::default()
+            },
+            TurnItem {
+                id: "i2".to_owned(),
+                item_type: "command_execution".to_owned(),
+                input: Some(json!("npm test")),
+                output: Some(json!("12 passed")),
+                ..Default::default()
+            },
+            TurnItem {
+                id: "i3".to_owned(),
+                item_type: "assistant_message".to_owned(),
+                text: Some("All green.".to_owned()),
+                ..Default::default()
+            },
+        ];
+        let sel = TranscriptSelection {
+            anchor_index: 2,
+            focus_index: 0,
+        };
+        let copied = sel.selected_plain_text(&items);
+        assert!(copied.contains("Check src/math.ts"));
+        assert!(copied.contains("$ npm test\n12 passed"));
+        assert!(copied.contains("All green."));
     }
 }
