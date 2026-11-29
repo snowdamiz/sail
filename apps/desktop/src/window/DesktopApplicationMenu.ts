@@ -13,6 +13,7 @@ import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronDialog from "../electron/ElectronDialog.ts";
 import * as ElectronMenu from "../electron/ElectronMenu.ts";
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as DesktopGpuiClient from "../app/DesktopGpuiClient.ts";
 import { applyLanguage, m, onLocaleChange } from "../i18n/messages.ts";
 import * as DesktopClientSettings from "../settings/DesktopClientSettings.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
@@ -187,6 +188,7 @@ export const make = Effect.gen(function* () {
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const electronApp = yield* ElectronApp.ElectronApp;
   const clientSettings = yield* Effect.serviceOption(DesktopClientSettings.DesktopClientSettings);
+  const gpuiClient = yield* Effect.serviceOption(DesktopGpuiClient.DesktopGpuiClient);
   const context = yield* Effect.context<DesktopApplicationMenuRuntimeServices>();
   const runPromise = Effect.runPromiseWith(context);
   const runFork = Effect.runForkWith(context);
@@ -235,6 +237,25 @@ export const make = Effect.gen(function* () {
     };
     const mainContentsClick = (command: DesktopWindow.MainWindowContentsCommand) => () => {
       runMenuEffect(command, runMainContentsCommand(command));
+    };
+    const openGpuiPreviewClick = () => {
+      if (Option.isNone(gpuiClient)) return;
+      runMenuEffect(
+        "open-gpui-chat-preview",
+        gpuiClient.value.open().pipe(
+          Effect.asVoid,
+          Effect.catch((error) =>
+            Effect.flatMap(ElectronDialog.ElectronDialog, (dialog) =>
+              dialog.showMessageBox({
+                type: "warning",
+                title: m(msg("GPUI Chat Preview Unavailable")),
+                message: error.message,
+                buttons: [m(msg("OK"))],
+              }),
+            ).pipe(Effect.asVoid),
+          ),
+        ),
+      );
     };
     const template: Electron.MenuItemConstructorOptions[] = [];
 
@@ -396,6 +417,15 @@ export const make = Effect.gen(function* () {
           },
           { type: "separator" },
           { role: "togglefullscreen", label: m(msg("Toggle Full Screen")) },
+          ...(Option.isSome(gpuiClient)
+            ? [
+                { type: "separator" as const },
+                {
+                  label: m(msg("Open GPUI Chat Preview")),
+                  click: openGpuiPreviewClick,
+                },
+              ]
+            : []),
         ],
       },
       {

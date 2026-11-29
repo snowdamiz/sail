@@ -20,6 +20,10 @@ const PROJECT: &str = "Sail";
 const THREAD: &str = "Release checklist";
 pub(crate) const FONT: &str = "IBM Plex Sans";
 pub(crate) const ACCENT: u32 = 0x8eb8ff;
+pub const RELEASE_VERSION: &str = match option_env!("SAIL_RELEASE_VERSION") {
+    Some(version) if !version.is_empty() => version,
+    _ => env!("CARGO_PKG_VERSION"),
+};
 
 actions!(preview, [NextFocus, PreviousFocus]);
 
@@ -170,6 +174,13 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn run_native() {
+    if std::env::args()
+        .skip(1)
+        .any(|arg| arg == "--version" || arg == "-V")
+    {
+        println!("sail-client {RELEASE_VERSION}");
+        return;
+    }
     let launch_config = parse_native_launch_config();
     gpui_platform::application()
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)

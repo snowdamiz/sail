@@ -1,0 +1,339 @@
+name: Promote Verified Sail Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Exact release version of the verified draft (e.g. 0.1.19)"
+        required: true
+        type: string
+      source_sha:
+        description: "Pinned 40-character Git commit SHA recorded in release-receipt.json"
+        required: true
+        type: string
+      receipt_sha256:
+        description: "Exact 64-character SHA-256 hex digest of release-receipt.json"
+        required: true
+        type: string
+      oci_digest:
+        description: "Exact multi-arch server OCI manifest digest (sha256:...)"
+        required: true
+        type: string
+      workflow_run_id:
+        description: "Optional candidate build workflow run ID to pin"
+        required: false
+        default: ""
+        type: string
+      promote_latest:
+        description: "Advance GitHub latest release and ghcr.io :latest tag (stable releases only)"
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: "Verify receipt and provenance without publishing release, tag, or image aliases"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sail-promote-${{ startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Verify receipt & promote v${{ inputs.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      version: ${{ steps.inspect.outputs.version }}
+      tag: ${{ steps.inspect.outputs.tag }}
+      image: ${{ steps.inspect.outputs.image }}
+      digest: ${{ steps.inspect.outputs.actual_oci_digest }}
+      channel: ${{ steps.verify.outputs.channel }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Fetch draft release assets and inspect live OCI digests
+        id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          OCI_DIGEST: ${{ inputs.oci_digest }}
+        run: |
+          set -euo pipefail
+          tag="v${VERSION#v}"
+          version="${VERSION#v}"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sail-server"
+          if [[ "$version" == *-lane.* ]]; then
+            image="${image}-lane-v2"
+          fi
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/git/refs/tags?per_page=100" \
+            | jq -s 'add | map(.ref)' > "$RUNNER_TEMP/tags.json"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            | jq -s 'add' > "$RUNNER_TEMP/releases.json"
+
+          draft_count="$(jq -r --arg tag "$tag" '[.[] | select(.tag_name == $tag and .draft == true)] | length' "$RUNNER_TEMP/releases.json")"
+          if [[ "$draft_count" != "1" ]]; then
+            echo "::error::Expected exactly 1 unpublished draft release for $tag (found $draft_count); aborting without modifying any release or alias."
+            exit 1
+          fi
+          draft_id="$(jq -r --arg tag "$tag" '.[] | select(.tag_name == $tag and .draft == true) | .id' "$RUNNER_TEMP/releases.json")"
+
+          mkdir -p "$RUNNER_TEMP/draft-assets"
+          jq -r --argjson id "$draft_id" \
+            '.[] | select(.id == $id) | .assets[] | "\(.id)\t\(.name)"' "$RUNNER_TEMP/releases.json" \
+            | while IFS=$'\t' read -r asset_id asset_name; do
+                if [[ -z "$asset_name" || "$asset_name" == */* || "$asset_name" == "." || "$asset_name" == ".." ]]; then
+                  echo "::error::Unsafe release asset name: $asset_name"
+                  exit 1
+                fi
+                gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset_id" \
+                  -H "Accept: application/octet-stream" > "$RUNNER_TEMP/draft-assets/$asset_name"
+              done
+
+          if [[ ! -f "$RUNNER_TEMP/draft-assets/release-receipt.json" ]]; then
+            echo "::error::Draft release $tag is missing release-receipt.json."
+            exit 1
+          fi
+
+          # Inspect the live OCI index tag once (avoiding TOCTOU) to confirm index + platform digests match the receipt.
+          docker buildx imagetools inspect "$image:$version" --format '{{json .Manifest}}' > "$RUNNER_TEMP/oci-manifest.json"
+          actual_oci_digest="$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
+          amd64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
+          arm64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64") | .digest][0] | select(test("^sha256:[0-9a-f]{64}$"))' "$RUNNER_TEMP/oci-manifest.json")"
+
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "image=$image"
+            echo "draft_id=$draft_id"
+            echo "actual_oci_digest=$actual_oci_digest"
+            echo "amd64_digest=$amd64_digest"
+            echo "arm64_digest=$arm64_digest"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify exact release receipt, assets, checksums, updater hashes, and OCI digest
+        id: verify
+        env:
+          VERSION: ${{ steps.inspect.outputs.version }}
+          IMAGE: ${{ steps.inspect.outputs.image }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
+          WORKFLOW_RUN_ID: ${{ inputs.workflow_run_id }}
+          ACTUAL_OCI_DIGEST: ${{ steps.inspect.outputs.actual_oci_digest }}
+          AMD64_DIGEST: ${{ steps.inspect.outputs.amd64_digest }}
+          ARM64_DIGEST: ${{ steps.inspect.outputs.arm64_digest }}
+          EXPECTED_OCI_DIGEST: ${{ inputs.oci_digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTUAL_OCI_DIGEST" != "$EXPECTED_OCI_DIGEST" ]]; then
+            echo "::error::Live OCI digest ($ACTUAL_OCI_DIGEST) does not match requested oci_digest ($EXPECTED_OCI_DIGEST)."
+            exit 1
+          fi
+          extra_args=()
+          if [[ -n "$WORKFLOW_RUN_ID" ]]; then
+            extra_args+=(--run-id "$WORKFLOW_RUN_ID")
+          fi
+          if [[ -z "$AMD64_DIGEST" || -z "$ARM64_DIGEST" ]]; then
+            echo "::error::Multi-arch OCI manifest for $VERSION is missing amd64 or arm64 platform digest."
+            exit 1
+          fi
+          extra_args+=(--amd64-digest "$AMD64_DIGEST" --arm64-digest "$ARM64_DIGEST")
+          summary="$(node scripts/release-promotion.ts verify-promotion \
+            --receipt "$RUNNER_TEMP/draft-assets/release-receipt.json" \
+            --expected-receipt-sha256 "$RECEIPT_SHA256" \
+            --repository "$GITHUB_REPOSITORY" \
+            --image-repo "$IMAGE" \
+            --version "$VERSION" \
+            --source-sha "$SOURCE_SHA" \
+            --release-dir "$RUNNER_TEMP/draft-assets" \
+            --oci-digest "$ACTUAL_OCI_DIGEST" \
+            --tags-file "$RUNNER_TEMP/tags.json" \
+            --releases-file "$RUNNER_TEMP/releases.json" \
+            "${extra_args[@]}")"
+          echo "$summary"
+          echo "channel=$(printf '%s' "$summary" | jq -r '.channel')" >> "$GITHUB_OUTPUT"
+      - name: Publish verified draft release and tag (using GITHUB_TOKEN, no rebuild)
+        if: inputs.dry_run == false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ steps.inspect.outputs.draft_id }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CHANNEL: ${{ steps.verify.outputs.channel }}
+          PROMOTE_LATEST: ${{ inputs.promote_latest }}
+        run: |
+          set -euo pipefail
+          make_latest="false"
+          if [[ "$CHANNEL" == "stable" && "$PROMOTE_LATEST" == "true" ]]; then
+            make_latest="true"
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" \
+            -F draft=false \
+            -f target_commitish="$SOURCE_SHA" \
+            -f make_latest="$make_latest" >/dev/null
+      - name: Advance stable server OCI :latest alias to verified digest
+        if: inputs.dry_run == false && steps.verify.outputs.channel == 'stable' && inputs.promote_latest == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.inspect.outputs.tag }}
+          IMAGE: ${{ steps.inspect.outputs.image }}
+          DIGEST: ${{ steps.inspect.outputs.actual_oci_digest }}
+        run: |
+          set -euo pipefail
+          matched=false
+          for attempt in 1 2 3 4 5 6; do
+            latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' || true)"
+            if [[ "$latest" == "$RELEASE_TAG" ]]; then
+              matched=true
+              break
+            fi
+            sleep 3
+          done
+          if [[ "$matched" != "true" ]]; then
+            echo "::error::GitHub /releases/latest did not converge to $RELEASE_TAG after promotion (got '${latest:-empty}'); refusing to silently skip :latest OCI update."
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+      - name: Record promotion result
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ steps.inspect.outputs.tag }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
+          DIGEST: ${{ steps.inspect.outputs.actual_oci_digest }}
+        run: |
+          {
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "### Promotion Dry Run Verified (No Mutation Performed)"
+            else
+              echo "### Verified Release Promoted"
+            fi
+            echo "- Tag: \`$TAG\`"
+            echo "- Source SHA: \`$SOURCE_SHA\`"
+            echo "- Receipt SHA-256: \`$RECEIPT_SHA256\`"
+            echo "- OCI Digest: \`$DIGEST\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-web:
+    name: Deploy promoted web version to Fly.io
+    needs: promote
+    if: >-
+      inputs.dry_run == false &&
+      needs.promote.outputs.channel == 'stable' &&
+      inputs.promote_latest == true &&
+      vars.SAIL_FLY_APP != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      FLY_APP: ${{ vars.SAIL_FLY_APP }}
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      IMAGE: ${{ needs.promote.outputs.image }}
+      DIGEST: ${{ needs.promote.outputs.digest }}
+      VERSION: ${{ needs.promote.outputs.version }}
+      RELEASE_TAG: ${{ needs.promote.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Check whether this release is the latest stable release
+        id: latest_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
+          if [[ "$latest" == "$RELEASE_TAG" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Fly web deploy because latest release is '$latest', not '$RELEASE_TAG'."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate Fly release configuration
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! "$FLY_APP" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+            echo "::error::Invalid SAIL_FLY_APP repository variable '$FLY_APP'."
+            exit 1
+          fi
+          if [[ -z "${FLY_API_TOKEN:-}" ]]; then
+            echo "::error::SAIL_FLY_APP is set to '$FLY_APP', but the FLY_API_TOKEN repository secret is missing. Run 'deploy/fly/deploy.sh --app $FLY_APP --setup-ci' to configure it."
+            exit 1
+          fi
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200 # master
+        if: steps.latest_check.outputs.deploy == 'true'
+      - name: Deploy verified Sail web server digest to Fly.io
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          volume_name="$(awk '
+            /^[[:space:]]*\[/ { mount = ($0 ~ /^[[:space:]]*\[\[mounts\]\][[:space:]]*$/) }
+            mount && /^[[:space:]]*source[[:space:]]*=[[:space:]]*"[a-z0-9_]+"[[:space:]]*$/ {
+              split($0, parts, "\"")
+              print parts[2]
+            }
+          ' deploy/fly/fly.toml)"
+          [[ "$volume_name" =~ ^[a-z0-9_]+$ ]] || {
+            echo "::error::Expected one volume source in deploy/fly/fly.toml."
+            exit 1
+          }
+          volumes_json="$(flyctl volumes list --app "$FLY_APP" --json)"
+          region="$(jq -er --arg name "$volume_name" '
+            [.[] | select(.name == $name and .state == "created") | .region]
+            | if length == 1 then .[0] else empty end
+          ' <<< "$volumes_json")" || {
+            echo "::error::Expected exactly one created '$volume_name' volume on Fly app '$FLY_APP'. Run initial setup with 'deploy/fly/deploy.sh --app $FLY_APP' first."
+            exit 1
+          }
+          [[ "$region" =~ ^[a-z]{3}$ ]] || {
+            echo "::error::Invalid Fly volume region '$region'."
+            exit 1
+          }
+          flyctl deploy . \
+            --app "$FLY_APP" \
+            --config deploy/fly/fly.toml \
+            --primary-region "$region" \
+            --image "$IMAGE@$DIGEST" \
+            --ha=false \
+            --yes
+      - name: Verify deployed web version
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          origin="https://${FLY_APP}.fly.dev"
+          for attempt in $(seq 1 18); do
+            manifest="$(curl -fsS --max-time 15 "$origin/.well-known/t3/environment" 2>/dev/null || true)"
+            actual="$(jq -r '.serverVersion // empty' <<< "$manifest" 2>/dev/null || true)"
+            if [[ "$actual" == "$VERSION" ]]; then
+              echo "Verified $origin is serving Sail $actual."
+              echo "Deployed Sail web **$actual** (\`$DIGEST\`) to [$origin]($origin)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Attempt $attempt/18: waiting for $origin to report serverVersion=$VERSION (got '${actual:-<unavailable>}')."
+            sleep 5
+          done
+          echo "::error::$origin did not report serverVersion=$VERSION after Fly deploy."
+          exit 1

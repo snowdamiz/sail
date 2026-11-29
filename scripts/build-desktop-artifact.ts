@@ -163,6 +163,10 @@ export function sailBoatExecutableName(platform: typeof BuildPlatform.Type): str
   return platform === "win" ? "sail-boatd.exe" : "sail-boatd";
 }
 
+export function sailClientExecutableName(platform: typeof BuildPlatform.Type): string {
+  return platform === "win" ? "sail-client.exe" : "sail-client";
+}
+
 const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
@@ -1008,6 +1012,10 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/resources/sail-boat/**/*",
   "!apps/desktop/prod-resources/sail-boat",
   "!apps/desktop/prod-resources/sail-boat/**/*",
+  "!apps/desktop/resources/sail-client",
+  "!apps/desktop/resources/sail-client/**/*",
+  "!apps/desktop/prod-resources/sail-client",
+  "!apps/desktop/prod-resources/sail-client/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1114,6 +1122,12 @@ export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/sail-boat",
     to: "sail-boat",
+  },
+] as const;
+export const SAIL_CLIENT_EXTRA_RESOURCES = [
+  {
+    from: "apps/desktop/prod-resources/sail-client",
+    to: "sail-client",
   },
 ] as const;
 export const LINUX_CAPTURE_EXTRA_RESOURCES = [
@@ -2543,6 +2557,107 @@ export const stageSailBoat = Effect.fn("stageSailBoat")(function* (input: {
   }
 });
 
+export const stageSailClient = Effect.fn("stageSailClient")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly appVersion?: string | undefined;
+  readonly verbose: boolean;
+}) {
+  if (input.platform === "win") return;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const crateDir = path.join(input.repoRoot, "native/sail-client");
+  const manifestPath = path.join(crateDir, "Cargo.toml");
+  const destinationDirectory = path.join(input.stageResourcesDir, "sail-client");
+  yield* fs.remove(destinationDirectory, { recursive: true, force: true }).pipe(Effect.ignore);
+  yield* fs.makeDirectory(destinationDirectory, { recursive: true });
+  if (!(yield* fs.exists(manifestPath))) {
+    return;
+  }
+  const executableName = sailClientExecutableName(input.platform);
+  const destinationPath = path.join(destinationDirectory, executableName);
+  const explicitPath = yield* Config.String("SAIL_DESKTOP_GPUI_CLIENT_PATH").pipe(
+    Config.withDefault(""),
+  );
+  if (explicitPath.length > 0) {
+    const resolvedExplicit = path.resolve(input.repoRoot, explicitPath);
+    if (!(yield* fs.exists(resolvedExplicit))) {
+      return yield* new ResourceMonitorBuildOutputMissingError({
+        binaryPath: resolvedExplicit,
+        rustTarget: `${input.platform}-${input.arch}`,
+        platform: input.platform,
+        arch: input.arch,
+      });
+    }
+    yield* fs.copyFile(resolvedExplicit, destinationPath);
+    yield* fs.chmod(destinationPath, 0o755);
+    yield* Effect.log(`[desktop-artifact] Reusing explicit sail-client (${resolvedExplicit}).`);
+    return;
+  }
+  const rustTargets = resolveResourceMonitorRustTargets(input.platform, input.arch);
+  const reuseClient = yield* Config.Boolean("SAIL_DESKTOP_REUSE_GPUI_CLIENT").pipe(
+    Config.withDefault(false),
+  );
+  const builtBinaries: string[] = [];
+
+  for (const rustTarget of rustTargets) {
+    if (!reuseClient) {
+      const spawnCommand = yield* resolveSpawnCommand("cargo", [
+        "build",
+        "--locked",
+        "--release",
+        "--bin",
+        "sail-client",
+        "--target",
+        rustTarget,
+      ]);
+      yield* runCommand(
+        ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+          cwd: crateDir,
+          shell: spawnCommand.shell,
+          ...(input.appVersion
+            ? { env: { SAIL_RELEASE_VERSION: input.appVersion }, extendEnv: true }
+            : {}),
+        }),
+        {
+          label: `cargo build sail-client (${rustTarget})`,
+          verbose: input.verbose,
+        },
+      );
+    }
+
+    const binaryPath = path.join(crateDir, "target", rustTarget, "release", executableName);
+    if (!(yield* fs.exists(binaryPath))) {
+      return yield* new ResourceMonitorBuildOutputMissingError({
+        binaryPath,
+        rustTarget,
+        platform: input.platform,
+        arch: input.arch,
+      });
+    }
+    if (reuseClient) {
+      yield* Effect.log(`[desktop-artifact] Reusing cached sail-client (${rustTarget}).`);
+    }
+    builtBinaries.push(binaryPath);
+  }
+
+  if (builtBinaries.length === 1) {
+    yield* fs.copyFile(builtBinaries[0]!, destinationPath);
+  } else {
+    yield* runCommand(
+      ChildProcess.make("lipo", ["-create", ...builtBinaries, "-output", destinationPath]),
+      {
+        label: "lipo sail-client universal binary",
+        verbose: input.verbose,
+      },
+    );
+  }
+
+  yield* fs.chmod(destinationPath, 0o755);
+});
+
 export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (input: {
   readonly repoRoot: string;
   readonly stageResourcesDir: string;
@@ -2802,6 +2917,22 @@ const validateBundledClientAssets = Effect.fn("build-desktop-artifact.validateBu
       }
     }
 
+    const requireGpuiWasm = yield* Config.Boolean("SAIL_DESKTOP_REQUIRE_GPUI_WASM").pipe(
+      Config.withDefault(false),
+    );
+    if (requireGpuiWasm) {
+      for (const required of [
+        "gpui/index.html",
+        "gpui/boot.js",
+        "gpui/sail_client.js",
+        "gpui/sail_client_bg.wasm",
+      ]) {
+        if (!(yield* fs.exists(path.join(clientDir, required)))) {
+          missing.push(required);
+        }
+      }
+    }
+
     if (missing.length > 0) {
       return yield* new BundledClientAssetsMissingError({
         indexPath,
@@ -2940,6 +3071,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       : { asarUnpack: ["**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}"] }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      ...(platform === "mac" || platform === "linux" ? SAIL_CLIENT_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
@@ -3967,6 +4099,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     stageResourcesDir,
     platform: options.platform,
     arch: options.arch,
+    verbose: options.verbose,
+  });
+  yield* stageSailClient({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    appVersion,
     verbose: options.verbose,
   });
   if (options.platform === "linux") {

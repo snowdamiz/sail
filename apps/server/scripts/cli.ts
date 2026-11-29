@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Logger from "effect/Logger";
@@ -96,6 +97,22 @@ const buildCmd = Command.make(
         yield* fs.copy(webDist, clientTarget);
         yield* applyDevelopmentIconOverrides(repoRoot, serverDir);
         yield* Effect.log("[cli] Bundled web app into dist/client");
+        const configuredGpuiWasmDir = (yield* Config.String("SAIL_GPUI_WASM_DIR").pipe(
+          Config.withDefault(""),
+        )).trim();
+        const gpuiWasmSource =
+          configuredGpuiWasmDir.length > 0
+            ? configuredGpuiWasmDir
+            : path.join(repoRoot, "native/sail-client/target/preview");
+        const gpuiWasmEntry = path.join(gpuiWasmSource, "sail_client_bg.wasm");
+        if (yield* fs.exists(gpuiWasmEntry)) {
+          const gpuiTarget = path.join(clientTarget, "gpui");
+          yield* fs.remove(gpuiTarget, { recursive: true, force: true });
+          yield* fs.copy(gpuiWasmSource, gpuiTarget);
+          yield* Effect.log("[cli] Bundled GPUI WASM client into dist/client/gpui");
+        } else if (configuredGpuiWasmDir.length > 0) {
+          return yield* new ServerCliBuildAssetMissingError({ assetPath: gpuiWasmEntry });
+        }
       } else {
         yield* Effect.logWarning("[cli] Web dist not found. Skipping client bundle.");
       }

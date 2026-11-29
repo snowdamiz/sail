@@ -699,6 +699,48 @@ it.layer(
     }),
   );
 
+  it.effect("serves the opt-in /gpui/ WASM route without breaking the default web app", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-static-gpui-" });
+      const gpuiDir = path.join(staticDir, "gpui");
+      yield* fs.makeDirectory(gpuiDir, { recursive: true });
+      yield* fs.writeFileString(path.join(staticDir, "index.html"), "<html>incumbent</html>");
+      yield* fs.writeFileString(path.join(gpuiDir, "index.html"), "<html>gpui</html>");
+      yield* fs.writeFile(
+        path.join(gpuiDir, "sail_client_bg.wasm"),
+        new Uint8Array([0, 97, 115, 109]),
+      );
+
+      const request = yield* makeStaticRequest(staticDir);
+
+      const gpuiNoSlash = yield* request("/gpui?thread=abc");
+      expect(gpuiNoSlash.status).toBe(200);
+      expect(yield* gpuiNoSlash.text).toBe("<html>gpui</html>");
+
+      const gpuiIndex = yield* request("/gpui/");
+      expect(gpuiIndex.status).toBe(200);
+      expect(yield* gpuiIndex.text).toBe("<html>gpui</html>");
+      expect(gpuiIndex.headers["content-type"]).toBe("text/html; charset=utf-8");
+
+      const wasm = yield* request("/gpui/sail_client_bg.wasm");
+      expect(wasm.status).toBe(200);
+      expect(wasm.headers["content-type"]).toBe("application/wasm");
+
+      const missingGpuiAsset = yield* request("/gpui/missing.wasm");
+      expect(missingGpuiAsset.status).toBe(404);
+
+      const incumbent = yield* request("/");
+      expect(incumbent.status).toBe(200);
+      expect(yield* incumbent.text).toBe("<html>incumbent</html>");
+
+      const spaFallback = yield* request("/threads/existing");
+      expect(spaFallback.status).toBe(200);
+      expect(yield* spaFallback.text).toBe("<html>incumbent</html>");
+    }),
+  );
+
   it.effect("closes static descriptors after GET, HEAD, 304, and request cancellation", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
