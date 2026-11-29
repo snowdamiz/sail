@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use crate::markdown::{DiffLine, DiffLineKind, parse_diff_lines, parse_unified_diff};
 use crate::wire::TurnItem;
@@ -45,6 +46,144 @@ pub struct RecordedPatchFile {
     pub path: String,
     pub old_path: Option<String>,
     pub lines: Vec<DiffLine>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RecordedDiffLayout {
+    #[default]
+    Stacked,
+    Split,
+}
+
+#[derive(Debug)]
+pub enum RecordedDiffBlock<'a> {
+    Header(&'a DiffLine),
+    Context {
+        old: &'a DiffLine,
+        new: &'a DiffLine,
+    },
+    Change {
+        old: Vec<&'a DiffLine>,
+        new: Vec<&'a DiffLine>,
+    },
+}
+
+pub fn diff_line_text(line: &DiffLine) -> &str {
+    match line.kind {
+        DiffLineKind::Add => line.text.strip_prefix('+').unwrap_or(&line.text),
+        DiffLineKind::Delete => line.text.strip_prefix('-').unwrap_or(&line.text),
+        DiffLineKind::Context => line.text.strip_prefix(' ').unwrap_or(&line.text),
+        _ => &line.text,
+    }
+}
+
+pub fn recorded_diff_blocks(
+    lines: &[DiffLine],
+    ignore_whitespace: bool,
+) -> Vec<RecordedDiffBlock<'_>> {
+    let mut result = Vec::new();
+    let mut index = 0;
+    let deadline = web_time::Instant::now() + Duration::from_millis(20);
+    while index < lines.len() {
+        if matches!(
+            lines[index].kind,
+            DiffLineKind::Hunk | DiffLineKind::Metadata
+        ) {
+            result.push(RecordedDiffBlock::Header(&lines[index]));
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < lines.len()
+            && !matches!(
+                lines[index].kind,
+                DiffLineKind::Hunk | DiffLineKind::Metadata
+            )
+        {
+            index += 1;
+        }
+        let hunk = &lines[start..index];
+        if ignore_whitespace {
+            let old = hunk
+                .iter()
+                .filter(|line| line.kind != DiffLineKind::Add)
+                .collect::<Vec<_>>();
+            let new = hunk
+                .iter()
+                .filter(|line| line.kind != DiffLineKind::Delete)
+                .collect::<Vec<_>>();
+            let normalized = |lines: &[&DiffLine]| {
+                lines
+                    .iter()
+                    .map(|line| {
+                        diff_line_text(line)
+                            .chars()
+                            .filter(|ch| !ch.is_whitespace())
+                            .collect::<String>()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let old_norm = normalized(&old);
+            let new_norm = normalized(&new);
+            for op in similar::capture_diff_slices_deadline(
+                similar::Algorithm::Myers,
+                &old_norm,
+                &new_norm,
+                Some(deadline),
+            ) {
+                let before = &old[op.old_range()];
+                let after = &new[op.new_range()];
+                if op.tag() == similar::DiffTag::Equal {
+                    result.extend(
+                        before
+                            .iter()
+                            .zip(after)
+                            .map(|(&old, &new)| RecordedDiffBlock::Context { old, new }),
+                    );
+                } else {
+                    result.push(RecordedDiffBlock::Change {
+                        old: before.to_vec(),
+                        new: after.to_vec(),
+                    });
+                }
+            }
+        } else {
+            let mut rows = hunk.iter().peekable();
+            while let Some(line) = rows.next() {
+                if line.kind == DiffLineKind::Context {
+                    result.push(RecordedDiffBlock::Context {
+                        old: line,
+                        new: line,
+                    });
+                    continue;
+                }
+                let mut old = Vec::new();
+                let mut new = Vec::new();
+                let mut next = Some(line);
+                while let Some(line) = next {
+                    match line.kind {
+                        DiffLineKind::Delete => old.push(line),
+                        DiffLineKind::Add => new.push(line),
+                        _ => unreachable!(),
+                    }
+                    next = rows.next_if(|line| {
+                        matches!(line.kind, DiffLineKind::Add | DiffLineKind::Delete)
+                    });
+                }
+                result.push(RecordedDiffBlock::Change { old, new });
+            }
+        }
+    }
+    result
+}
+
+pub fn recorded_diff_stats(blocks: &[RecordedDiffBlock<'_>]) -> (usize, usize) {
+    blocks
+        .iter()
+        .fold((0, 0), |(added, deleted), block| match block {
+            RecordedDiffBlock::Change { old, new } => (added + new.len(), deleted + old.len()),
+            _ => (added, deleted),
+        })
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -405,6 +544,44 @@ impl DiffPanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorded_blocks_keep_context_and_group_unequal_changes_for_split_view() {
+        let lines = parse_unified_diff(
+            "@@ -1,3 +1,4 @@\n unchanged\n-old one\n-old two\n+new one\n+new two\n+new three",
+        );
+        let blocks = recorded_diff_blocks(&lines, false);
+        assert!(matches!(&blocks[0], RecordedDiffBlock::Header(_)));
+        assert!(
+            matches!(&blocks[1], RecordedDiffBlock::Context { old, new } if old.old_line == Some(1) && new.new_line == Some(1))
+        );
+        assert!(
+            matches!(&blocks[2], RecordedDiffBlock::Change { old, new } if old.len() == 2 && new.len() == 3 && old[0].old_line == Some(2) && new[2].new_line == Some(4))
+        );
+        assert_eq!(recorded_diff_stats(&blocks), (3, 2));
+    }
+
+    #[test]
+    fn whitespace_view_preserves_original_text_and_numbering() {
+        let lines = parse_unified_diff(
+            "@@ -1,3 +1,3 @@\n-a  b\n-unchanged value\n-old\n+a b\n+unchanged   value\n+new",
+        );
+        let blocks = recorded_diff_blocks(&lines, true);
+        assert_eq!(recorded_diff_stats(&blocks), (1, 1));
+        assert!(
+            matches!(&blocks[1], RecordedDiffBlock::Context { old, new } if diff_line_text(old) == "a  b" && diff_line_text(new) == "a b" && old.old_line == Some(1) && new.new_line == Some(1))
+        );
+        assert!(
+            matches!(&blocks[2], RecordedDiffBlock::Context { old, new } if diff_line_text(old) == "unchanged value" && diff_line_text(new) == "unchanged   value")
+        );
+        assert!(
+            matches!(&blocks[3], RecordedDiffBlock::Change { old, new } if diff_line_text(old[0]) == "old" && diff_line_text(new[0]) == "new")
+        );
+        assert_eq!(
+            recorded_diff_stats(&recorded_diff_blocks(&lines, false)),
+            (3, 3)
+        );
+    }
 
     fn recorded(operation: &str, diff: &str) -> TurnItem {
         TurnItem {

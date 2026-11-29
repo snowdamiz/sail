@@ -2,7 +2,10 @@
 //! inside the main right workspace pane (`SidebarInset`) beside the persistent app sidebar,
 //! plus the forwarded Boat sleeping-machine Wake banner.
 
-use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{
+    AnyElement, Context, FontWeight, MouseButton, Role, Window, WindowControlArea, div, prelude::*,
+    px, rgb, rgba,
+};
 
 use crate::icons::{
     ICON_CHEVRON_RIGHT, ICON_ELLIPSIS, ICON_PLUS, ICON_SAILBOAT, ICON_SERVER, ICON_SETTINGS_2,
@@ -10,7 +13,7 @@ use crate::icons::{
 };
 use crate::state::SettingsSection;
 use crate::theme::ThemePalette;
-use crate::ui::{ChatApp, workspace_header_left};
+use crate::ui::{ChatApp, handle_titlebar_mouse_down, workspace_header_left};
 
 impl ChatApp {
     /// Inline banner rendered at the top of a forwarded Boat thread when its host machine is
@@ -634,6 +637,7 @@ impl ChatApp {
                 )
         });
 
+        let sidebar_collapsed = self.state.sidebar_collapsed;
         div()
             .id("boats-workspace")
             .min_w_0()
@@ -649,6 +653,10 @@ impl ChatApp {
                     .flex_shrink_0()
                     .pl(workspace_header_left(window, self.state.sidebar_collapsed))
                     .pr_3()
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                        handle_titlebar_mouse_down(event, window, sidebar_collapsed);
+                    })
                     .border_b_1()
                     .border_color(rgb(palette.border_subtle))
                     .flex()
@@ -697,6 +705,9 @@ impl ChatApp {
                                     .text_color(rgb(palette.fg_primary))
                                     .cursor_pointer()
                                     .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_click(cx.listener(|this, _ev, _w, cx| {
                                         this.open_settings_section(
                                             SettingsSection::Environments,
@@ -723,6 +734,9 @@ impl ChatApp {
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(palette.primary_fg))
                                         .cursor_pointer()
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
                                         .on_click(cx.listener(|this, _ev, _w, cx| {
                                             this.state.status_toast = Some(
                                                 "Ready to launch a new Boat machine.".to_owned(),

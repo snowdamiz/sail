@@ -113,6 +113,7 @@ fn open_chat(
                 traffic_light_position: Some(point(px(16.), px(19.))),
             }),
             window_decorations: Some(WindowDecorations::Client),
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("sail-client".into()),
             ..Default::default()

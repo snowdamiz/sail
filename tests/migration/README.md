@@ -54,10 +54,13 @@ The report counts exact differing pixels in the full frame and each incumbent co
 
 ### Exercise the recorded tool-call diff on macOS
 
-Use an isolated Replay thread with a recorded file change. Capture the Electron collapsed and expanded tool-call diff at 1100 by 780 points, and save the two PNGs as `electron-tool-call-collapsed.png` and `electron-tool-call-expanded.png` in the reference directory. Record the panel bounds in the style specification. With the fixture session in `SAIL_ACCESS_TOKEN`, run:
+Use an isolated Replay thread with a recorded file change. Open its tool-call diff in the Electron development fixture at 1100 by 780 points. The reference driver captures the collapsed, expanded, split, unwrapped, whitespace, file-tree, maximized, and scope-menu states and checks that the renderer and actual window have identical panel pixels. With the fixture session in `SAIL_ACCESS_TOKEN`, run:
 
 ```sh
 swiftc tests/migration/gpui/native-chat-driver.swift -o "$scratch/native-chat-driver"
+node tests/migration/gpui/capture-p07-recorded-diff-reference.mjs \
+  --cdp "$fixture_cdp" --window-id "$electron_window_id" \
+  --thread "$thread_id" --file src/math.ts --out "$reference"
 node tests/migration/gpui/run-p07-recorded-diff.mjs \
   --driver "$scratch/native-chat-driver" --native native/sail-client/target/debug/sail-client \
   --server "$fixture_server" --incumbent "$fixture_incumbent" \
@@ -65,7 +68,7 @@ node tests/migration/gpui/run-p07-recorded-diff.mjs \
   --reference "$reference" --spec "$reference/style-spec.json" --out "$scratch/recorded-diff"
 ```
 
-The runner opens the recorded change, waits for the loaded file, expands and collapses it, closes the panel, and checks exact Electron-to-GPUI pixels and same-client repeatability. The experimental view and this single lane do not qualify P07 on their own.
+The runner opens the recorded change, waits for the loaded file, exercises the view controls, and closes the panel. It checks exact Electron-to-GPUI pixels and same-client repeatability. The experimental view and this single lane do not qualify P07 on their own.
 
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.

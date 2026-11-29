@@ -295,6 +295,8 @@ func run() throws {
                         }
                         if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
                            let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
+                            down.setIntegerValueField(.mouseEventClickState, value: 1)
+                            up.setIntegerValueField(.mouseEventClickState, value: 1)
                             down.post(tap: .cghidEventTap)
                             Thread.sleep(forTimeInterval: 0.03)
                             up.post(tap: .cghidEventTap)

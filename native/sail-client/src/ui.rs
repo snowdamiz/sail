@@ -160,7 +160,7 @@ fn render_provider_instance_icon(
         .into_any_element()
 }
 
-fn handle_titlebar_mouse_down(
+pub(crate) fn handle_titlebar_mouse_down(
     event: &gpui::MouseDownEvent,
     window: &mut Window,
     has_sidebar_control: bool,
@@ -180,6 +180,8 @@ fn handle_titlebar_mouse_down(
     if cfg!(target_os = "macos") {
         if event.click_count == 2 {
             window.titlebar_double_click();
+        } else if event.click_count == 1 {
+            window.start_window_move();
         }
     } else if matches!(window.window_decorations(), Decorations::Client { .. }) {
         if event.click_count == 2 {
@@ -657,6 +659,13 @@ pub struct ChatApp {
     pub(crate) recorded_diff_target: Option<crate::diff_panel::RecordedDiffTarget>,
     pub(crate) recorded_diff_expanded: std::collections::HashSet<usize>,
     pub(crate) recorded_diff_error: Option<String>,
+    pub(crate) recorded_diff_layout: crate::diff_panel::RecordedDiffLayout,
+    pub(crate) recorded_diff_wrap: bool,
+    pub(crate) recorded_diff_ignore_whitespace: bool,
+    pub(crate) recorded_diff_file_tree: bool,
+    pub(crate) recorded_diff_maximized: bool,
+    pub(crate) recorded_diff_scope_menu: bool,
+    pub(crate) recorded_diff_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -936,6 +945,13 @@ impl ChatApp {
             recorded_diff_target: None,
             recorded_diff_expanded: Default::default(),
             recorded_diff_error: None,
+            recorded_diff_layout: Default::default(),
+            recorded_diff_wrap: true,
+            recorded_diff_ignore_whitespace: true,
+            recorded_diff_file_tree: false,
+            recorded_diff_maximized: false,
+            recorded_diff_scope_menu: false,
+            recorded_diff_scroll: ScrollHandle::new(),
             _subscriptions: vec![
                 sub_composer,
                 sub_credential,
@@ -6749,6 +6765,8 @@ impl Render for ChatApp {
             .active_thread_shell()
             .is_some_and(|t| t.forked_from.is_some());
         let has_selection = self.state.transcript_selection.is_some();
+        let recorded_diff_maximized =
+            self.recorded_diff_maximized && self.recorded_diff().is_some();
         let any_text_input_focused = self.composer.read(cx).focus.is_focused(window)
             || self.custom_answer_input.read(cx).focus.is_focused(window)
             || self.secret_input.read(cx).focus.is_focused(window)
@@ -6846,7 +6864,9 @@ impl Render for ChatApp {
             .when(!self.state.sidebar_collapsed, |root| {
                 root.child(self.render_sidebar(window, palette, cx))
             })
-            .child(if self.state.workspace_view == WorkspaceView::Boats {
+            .child(if recorded_diff_maximized {
+                div().w_0().h_0().into_any_element()
+            } else if self.state.workspace_view == WorkspaceView::Boats {
                 self.render_boats_workspace(window, palette, cx)
             } else {
                 div()

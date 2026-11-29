@@ -104,6 +104,12 @@ function next() {
 async function command(request) {
   child.stdin.write(`${JSON.stringify(request)}\n`);
   const reply = await next();
+  if (request.cmd === "click_ax") {
+    NodeFS.appendFileSync(
+      NodePath.join(output, "interaction-trace.ndjson"),
+      `${JSON.stringify({ name: request.name, ok: reply.ok, x: reply.x, y: reply.y, error: reply.error })}\n`,
+    );
+  }
   NodeAssert.ok(reply.ok, `${request.cmd}: ${reply.error ?? "failed"}`);
   return reply;
 }
@@ -122,14 +128,20 @@ const waitForButton = (name) =>
 const click = (name, exact = false) => command({ cmd: "click_ax", name, exact, timeoutMs: 6000 });
 async function capture(name) {
   await command({ cmd: "move_mouse", x: 1050, y: 700 });
-  const picture = await command({
-    cmd: "capture",
-    path: NodePath.join(output, `gpui-tool-call-${name}.png`),
-  });
-  NodeAssert.equal(picture.width, 2200);
-  NodeAssert.equal(picture.height, 1560);
+  const path = NodePath.join(output, `gpui-tool-call-${name}.png`);
+  let previous;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const picture = await command({ cmd: "capture", path });
+    NodeAssert.equal(picture.width, 2200);
+    NodeAssert.equal(picture.height, 1560);
+    const current = NodeFS.readFileSync(path);
+    if (previous?.equals(current)) return;
+    previous = current;
+  }
+  throw new Error(`${name}: native pixels did not settle across consecutive captures`);
 }
 
+let interactionError;
 try {
   NodeAssert.ok((await next()).ready, "Native fixture did not start");
   await waitFor(() => {
@@ -144,6 +156,10 @@ try {
     }
   }, "live selected thread");
   await command({ cmd: "resize", width: 1100, height: 780 });
+  await click("Toggle sidebar", true);
+  await waitForButton("Expand sidebar");
+  await click("Expand sidebar", true);
+  await waitForButton("Toggle sidebar");
   await command({ cmd: "scroll", x: 600, y: 250, delta: 1500 });
   await click("Worked for");
   await waitForButton(`Diff ${args.file}`);
@@ -155,7 +171,48 @@ try {
   await click(`Expand ${args.file}`, true);
   await waitForButton(`Collapse ${args.file}`);
   await capture("expanded");
-  await click(`Collapse ${args.file}`, true);
+  await click("Split diff view", true);
+  await capture("split");
+  await click("Stacked diff view", true);
+  await click("Disable diff line wrapping", true);
+  await waitForButton("Enable diff line wrapping");
+  await capture("nowrap");
+  await click("Enable diff line wrapping", true);
+  await waitForButton("Disable diff line wrapping");
+  await click("Show whitespace changes", true);
+  await waitForButton("Hide whitespace changes");
+  await capture("whitespace");
+  await click("Hide whitespace changes", true);
+  await waitForButton("Show whitespace changes");
+  await click("Show file tree", true);
+  await waitForButton("Hide file tree");
+  await waitForButton(args.file);
+  await capture("tree");
+  await click(args.file, true);
+  await waitForButton(`Collapse ${args.file}`);
+  await click("Hide file tree", true);
+  await waitForButton("Show file tree");
+  await click("Maximize panel", true);
+  await waitForButton("Restore panel size");
+  await capture("maximized");
+  await click("Restore panel size", true);
+  await waitForButton("Maximize panel");
+  await click("Diff scope: Tool call", true);
+  await waitForButton("Tool call");
+  await capture("scope-menu");
+  await click("Tool call", true);
+  await waitFor(
+    async () => !(await nodes()).some((node) => node.title === "Tool call"),
+    "closed diff scope menu",
+  );
+  await waitForButton(`Collapse ${args.file}`);
+  await capture("expanded-restored");
+  await click("Collapse all files", true);
+  await waitForButton(`Expand ${args.file}`);
+  await waitForButton("Expand all files");
+  await click("Expand all files", true);
+  await waitForButton(`Collapse ${args.file}`);
+  await click("Collapse all files", true);
   await waitForButton(`Expand ${args.file}`);
   await capture("recollapsed");
   await click("Toggle right panel", true);
@@ -163,16 +220,41 @@ try {
     async () => !(await nodes()).some((node) => node.title === `Expand ${args.file}`),
     "closed panel",
   );
-  console.log("PASS: open, load recorded diff, expand, collapse, close");
+  console.log(
+    "PASS: recorded diff open, load, file and bulk expansion, split, wrap, whitespace, tree, maximize, scope and close",
+  );
+} catch (error) {
+  interactionError = error;
+  console.error(error);
+  if (exited === undefined) {
+    try {
+      NodeFS.writeFileSync(
+        NodePath.join(output, "failed-interaction-ax.json"),
+        JSON.stringify(await nodes(), null, 2),
+      );
+      await capture("failed-interaction");
+    } catch (diagnosticError) {
+      console.error("Could not capture failed interaction:", diagnosticError);
+    }
+  }
 } finally {
   if (exited === undefined) await command({ cmd: "quit" });
   child.stdin.end();
 }
 
 const compare = NodeURL.fileURLToPath(new URL("./region-parity.py", import.meta.url));
-let parity = true;
+let parity = !interactionError;
 for (const { state, reference, candidate } of [
-  ...["collapsed", "expanded"].map((state) => ({
+  ...[
+    "collapsed",
+    "expanded",
+    "split",
+    "nowrap",
+    "whitespace",
+    "tree",
+    "maximized",
+    "scope-menu",
+  ].map((state) => ({
     state,
     reference: NodePath.resolve(args.reference, `electron-tool-call-${state}.png`),
     candidate: NodePath.join(output, `gpui-tool-call-${state}.png`),
@@ -182,7 +264,18 @@ for (const { state, reference, candidate } of [
     reference: NodePath.join(output, "gpui-tool-call-collapsed.png"),
     candidate: NodePath.join(output, "gpui-tool-call-recollapsed.png"),
   },
+  {
+    state: "expanded-repeatability",
+    reference: NodePath.join(output, "gpui-tool-call-expanded.png"),
+    candidate: NodePath.join(output, "gpui-tool-call-expanded-restored.png"),
+  },
 ]) {
+  if (!NodeFS.existsSync(reference) || !NodeFS.existsSync(candidate)) {
+    console.error(`FAIL ${state}: missing capture`);
+    parity = false;
+    continue;
+  }
+  const stateSpec = NodePath.resolve(args.reference, `style-spec-${state}.json`);
   const result = NodeChildProcess.spawnSync(
     args.python,
     [
@@ -190,7 +283,7 @@ for (const { state, reference, candidate } of [
       reference,
       candidate,
       "--spec",
-      NodePath.resolve(args.spec),
+      NodeFS.existsSync(stateSpec) ? stateSpec : NodePath.resolve(args.spec),
       "--out",
       NodePath.join(output, `${state}-audit`),
     ],
