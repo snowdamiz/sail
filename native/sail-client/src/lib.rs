@@ -12,6 +12,8 @@ pub mod palette;
 pub mod persistence;
 pub mod state;
 pub mod terminal;
+#[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]
+pub mod terminal_native;
 pub mod theme;
 pub mod transport;
 pub mod ui;

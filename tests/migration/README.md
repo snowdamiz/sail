@@ -70,6 +70,22 @@ node tests/migration/gpui/run-p07-recorded-diff.mjs \
 
 The runner opens the recorded change, waits for the loaded file, exercises the view controls, and closes the panel. It checks exact Electron-to-GPUI pixels and same-client repeatability. The experimental view and this single lane do not qualify P07 on their own.
 
+### Compare terminal engine state
+
+Build the native adapter against the revision in `native/libghostty-vt/VERSION`, then compare the fixed terminal frames against the actual Electron development fixture (no PTY or shell is required):
+
+```sh
+export SAIL_GHOSTTY_VT_LIB_DIR="$(native/sail-client/build-ghostty.sh)"
+cargo build --locked --manifest-path native/sail-client/Cargo.toml \
+  --features ghostty-native --example terminal_snapshot
+node tests/migration/gpui/compare-p07-terminal-core.mjs \
+  --cdp "$fixture_cdp" --thread "$thread_id" \
+  --native native/sail-client/target/debug/examples/terminal_snapshot \
+  --out "$scratch/terminal-core"
+```
+
+This compares every viewport cell, resolved colors, text styles, wrapping, cursor and dirty-row state exactly. It is an engine-state check, not a terminal renderer pixel or interactive PTY qualification.
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 
