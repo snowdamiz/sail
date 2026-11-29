@@ -287,6 +287,10 @@ impl CodeText {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let visible = bounds.intersect(&window.content_mask().bounds);
+        if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
+            return;
+        }
         let style = self.style;
         window.paint_quad(gpui::fill(bounds, style.code_bg));
         let gutter = Bounds::new(bounds.origin, size(style.gutter_width, bounds.size.height));
@@ -337,7 +341,19 @@ impl CodeText {
                     bounds: code_bounds,
                 }),
                 |window| {
-                    for (index, line) in layout.lines.iter().enumerate() {
+                    let first = ((visible.top() - bounds.top()).as_f32() / CODE_LINE_HEIGHT)
+                        .floor()
+                        .max(0.) as usize;
+                    let end = ((visible.bottom() - bounds.top()).as_f32() / CODE_LINE_HEIGHT)
+                        .ceil()
+                        .max(0.) as usize;
+                    for (index, line) in layout
+                        .lines
+                        .iter()
+                        .enumerate()
+                        .skip(first)
+                        .take(end.saturating_sub(first))
+                    {
                         line.paint(
                             point(
                                 code_bounds.left() + style.padding,
@@ -501,7 +517,7 @@ impl SplitCodeSide {
                     line.paint_layout(bounds, layout, window, cx);
                 }
             }
-            Self::Blank(blank) => blank.paint(bounds, window),
+            Self::Blank(blank) => blank.paint(bounds, window, cx),
         }
     }
 }
@@ -611,7 +627,7 @@ impl Element for SplitCodeRow {
 }
 
 impl BlankCodeRow {
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let background = gpui::rgb(self.palette.bg_canvas);
         window.paint_quad(gpui::fill(bounds, background));
         let gutter = Bounds::new(bounds.origin, size(self.gutter_width, bounds.size.height));
@@ -632,7 +648,7 @@ impl BlankCodeRow {
         );
         let start = self.phase.get().unwrap_or(bounds.top().as_f32());
         self.phase.set(Some(start));
-        let tile = blank_tile(self.palette, scale);
+        let tile = blank_tile(self.palette, scale, window, cx);
         let tile_size = px(tile.size(0).width.0 as f32 / scale);
         if tile_size <= px(0.) {
             return;
@@ -672,7 +688,12 @@ impl BlankCodeRow {
     }
 }
 
-fn blank_tile(palette: crate::theme::ThemePalette, scale: f32) -> Arc<gpui::RenderImage> {
+fn blank_tile(
+    palette: crate::theme::ThemePalette,
+    scale: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Arc<gpui::RenderImage> {
     use image::{Frame, RgbaImage};
     use std::collections::HashMap;
     type StripeKey = (u32, [u8; 3], [u8; 3], u32);
@@ -710,7 +731,12 @@ fn blank_tile(palette: crate::theme::ThemePalette, scale: f32) -> Arc<gpui::Rend
             RgbaImage::from_raw(side, side, pixels).expect("valid stripe tile"),
         )]));
         if tiles.len() >= 16 {
-            tiles.clear();
+            let evicted = tiles.drain().map(|(_, image)| image).collect::<Vec<_>>();
+            window.defer(cx, move |window, cx| {
+                for image in evicted {
+                    cx.drop_image(image, Some(window));
+                }
+            });
         }
         tiles.insert(key, tile.clone());
         tile

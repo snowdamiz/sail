@@ -83,12 +83,12 @@ async function waitRect(mode, height) {
   const deadline = Date.now() + 10000;
   do {
     const rect = await evaluate(
-      `(()=>{const shadow=document.querySelector('diffs-container')?.shadowRoot;const pre=shadow?.querySelector('pre[data-diff]');if(!pre||pre.getAttribute('data-diff-type')!==${JSON.stringify(mode === "split" ? "split" : "single")})return null;const lines=[...shadow.querySelectorAll('[data-line]')];const numbers=[...shadow.querySelectorAll('[data-column-number]')];if(lines.length!==${mode === "split" ? 10 : 7}||numbers.length<7)return null;const start=numbers[0].getBoundingClientRect(),last=lines.at(-1).getBoundingClientRect(),p=pre.getBoundingClientRect();return [start.x,start.y,p.right,last.bottom]})()`,
+      `(()=>{const container=document.querySelector('diffs-container');const shadow=container?.shadowRoot;const pre=shadow?.querySelector('pre[data-diff]');if(!pre||pre.getAttribute('data-diff-type')!==${JSON.stringify(mode === "split" ? "split" : "single")})return null;const lines=[...shadow.querySelectorAll('[data-line]')];const numbers=[...shadow.querySelectorAll('[data-column-number]')];if(lines.length!==${mode === "split" ? 10 : 7}||numbers.length<7)return null;const start=numbers[0].getBoundingClientRect(),last=lines.at(-1).getBoundingClientRect(),p=pre.getBoundingClientRect();const rect=[start.x,start.y,p.right,last.bottom];for(const x of [rect[0]+4,(rect[0]+rect[2])/2,rect[2]-4])for(const y of [rect[1]+4,(rect[1]+rect[3])/2,rect[3]-4])if(document.elementFromPoint(x,y)!==container)return null;return rect})()`,
     );
     if (rect && rect[2] - rect[0] === 483 && rect[3] - rect[1] === height) return rect;
     await new Promise((resolve) => setTimeout(resolve, 100));
   } while (Date.now() < deadline);
-  throw Error(`${mode}: unexpected incumbent row geometry`);
+  throw Error(`${mode}: unexpected or occluded incumbent row geometry`);
 }
 function sameRegion(aPath, bPath, rect) {
   const a = decodePng(aPath),
