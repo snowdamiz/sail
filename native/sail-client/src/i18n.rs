@@ -162,6 +162,13 @@ pub struct Strings {
     pub thinking: &'static str,
     pub forked_from_banner: &'static str,
     pub custom_answer_placeholder: &'static str,
+    pub loading: &'static str,
+    pub saving: &'static str,
+    pub read_only_badge: &'static str,
+    pub stale_badge: &'static str,
+    pub editing_queued: &'static str,
+    pub back: &'static str,
+    pub next: &'static str,
 }
 
 const STRINGS_EN: Strings = Strings {
@@ -231,6 +238,13 @@ const STRINGS_EN: Strings = Strings {
     thinking: "Reasoning",
     forked_from_banner: "Forked thread",
     custom_answer_placeholder: "Or type a custom answer…",
+    loading: "Loading…",
+    saving: "Saving…",
+    read_only_badge: "Read-only",
+    stale_badge: "Stale",
+    editing_queued: "Editing queued message",
+    back: "← Back",
+    next: "Next →",
 };
 
 const STRINGS_ES: Strings = Strings {
@@ -300,6 +314,13 @@ const STRINGS_ES: Strings = Strings {
     thinking: "Razonamiento",
     forked_from_banner: "Hilo bifurcado",
     custom_answer_placeholder: "O escribe una respuesta personalizada…",
+    loading: "Cargando…",
+    saving: "Guardando…",
+    read_only_badge: "Solo lectura",
+    stale_badge: "Desactualizado",
+    editing_queued: "Editando mensaje en cola",
+    back: "← Atrás",
+    next: "Siguiente →",
 };
 
 const STRINGS_FR: Strings = Strings {
@@ -369,6 +390,13 @@ const STRINGS_FR: Strings = Strings {
     thinking: "Raisonnement",
     forked_from_banner: "Fil dupliqué",
     custom_answer_placeholder: "Ou saisissez une réponse personnalisée…",
+    loading: "Chargement…",
+    saving: "Enregistrement…",
+    read_only_badge: "Lecture seule",
+    stale_badge: "Obsolète",
+    editing_queued: "Modification du message en file",
+    back: "← Précédent",
+    next: "Suivant →",
 };
 
 const STRINGS_DE: Strings = Strings {
@@ -438,6 +466,13 @@ const STRINGS_DE: Strings = Strings {
     thinking: "Überlegung",
     forked_from_banner: "Abgezweigter Thread",
     custom_answer_placeholder: "Oder eigene Antwort eingeben…",
+    loading: "Lädt…",
+    saving: "Speichert…",
+    read_only_badge: "Schreibgeschützt",
+    stale_badge: "Veraltet",
+    editing_queued: "Warteschlangen-Nachricht bearbeiten",
+    back: "← Zurück",
+    next: "Weiter →",
 };
 
 const STRINGS_PT_BR: Strings = Strings {
@@ -507,6 +542,13 @@ const STRINGS_PT_BR: Strings = Strings {
     thinking: "Raciocínio",
     forked_from_banner: "Tópico bifurcado",
     custom_answer_placeholder: "Ou digite uma resposta personalizada…",
+    loading: "Carregando…",
+    saving: "Salvando…",
+    read_only_badge: "Somente leitura",
+    stale_badge: "Desatualizado",
+    editing_queued: "Editando mensagem na fila",
+    back: "← Voltar",
+    next: "Próximo →",
 };
 
 const STRINGS_SV: Strings = Strings {
@@ -576,6 +618,13 @@ const STRINGS_SV: Strings = Strings {
     thinking: "Resonemang",
     forked_from_banner: "Förgrenad tråd",
     custom_answer_placeholder: "Eller skriv ett eget svar…",
+    loading: "Laddar…",
+    saving: "Sparar…",
+    read_only_badge: "Skrivskyddad",
+    stale_badge: "Inaktuell",
+    editing_queued: "Redigerar köat meddelande",
+    back: "← Tillbaka",
+    next: "Nästa →",
 };
 
 const STRINGS_RU: Strings = Strings {
@@ -645,6 +694,13 @@ const STRINGS_RU: Strings = Strings {
     thinking: "Размышление",
     forked_from_banner: "Ответвлённая ветка",
     custom_answer_placeholder: "Или введите свой ответ…",
+    loading: "Загрузка…",
+    saving: "Сохранение…",
+    read_only_badge: "Только чтение",
+    stale_badge: "Устарело",
+    editing_queued: "Редактирование сообщения в очереди",
+    back: "← Назад",
+    next: "Далее →",
 };
 
 #[cfg(test)]

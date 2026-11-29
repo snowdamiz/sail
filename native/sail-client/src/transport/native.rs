@@ -547,8 +547,8 @@ async fn run_native_loop(
                                 }
                             }
                         }
-                        TransportCommand::ForceStopThread { thread_id } => {
-                            let step = driver.force_stop_thread(thread_id);
+                        TransportCommand::ForceStopThread { thread_id, run_id } => {
+                            let step = driver.force_stop_thread(thread_id, run_id);
                             for frame in step.outbound {
                                 if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
                                     disconnect_reason = "Connection lost force-stopping thread.".to_owned();
@@ -617,9 +617,16 @@ async fn run_native_loop(
                             }
                         }
                         TransportCommand::AnswerSecretRequest { thread_id, turn_item_id, answer } => {
-                            let step = driver.answer_secret_request(thread_id, turn_item_id, &answer);
-                            for frame in step.outbound {
-                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                            let mut step = driver.answer_secret_request(thread_id, turn_item_id, &answer);
+                            drop(answer);
+                            for mut frame in step.outbound.drain(..) {
+                                let mut payload_text = frame.to_json_text();
+                                if let crate::wire::ClientFrame::Request { payload, .. } = &mut frame {
+                                    crate::wire::zeroize_json_value(payload);
+                                }
+                                let send_res = ws.send(Message::Text(payload_text.as_str().into())).await;
+                                crate::wire::zeroize_string(&mut payload_text);
+                                if send_res.is_err() {
                                     disconnect_reason = "Connection lost answering secret request.".to_owned();
                                     break 'session;
                                 }
@@ -1244,9 +1251,12 @@ fn spawn_native_history_fetch(
                 return;
             }
         };
-        let mut req = http.get(url);
+        let mut req = http.get(url).header(
+            crate::wire::ORCHESTRATION_PROTOCOL_HEADER,
+            crate::wire::ORCHESTRATION_PROTOCOL_VERSION.to_string(),
+        );
         if let Some(auth) = bearer_header {
-            req = req.header(reqwest::header::AUTHORIZATION, auth);
+            req = req.bearer_auth(auth);
         }
         match req.send().await {
             Ok(resp) if resp.status().is_success() => {

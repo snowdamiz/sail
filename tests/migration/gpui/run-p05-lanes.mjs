@@ -99,18 +99,310 @@ function comparePixels(pathA, pathB, diffOutPath) {
   return JSON.parse(res.stdout.trim());
 }
 
-/** Same-origin HTTP/WS proxy serving `/gpui/*` alongside Sail, with an optional Lane 7 secret fixture hook. */
+/** Build standalone ESM source for a local ACP probe agent exercising real Sail MCP request_secret, fast history pagination, and force-stop. */
+function buildProbeAgentSource() {
+  return `#!/usr/bin/env node
+import * as NodeCrypto from "node:crypto";
+import * as NodeReadline from "node:readline";
+
+const MODELS = [
+  { modelId: "secret-probe", name: "Secret Probe" },
+  { modelId: "fast-echo", name: "Fast Echo" },
+  { modelId: "slow-hang", name: "Slow Hang" },
+];
+
+const sessions = new Map();
+
+function send(message) {
+  process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+}
+
+function sendChunk(sessionId, text) {
+  send({
+    method: "session/update",
+    params: {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text },
+      },
+    },
+  });
+}
+
+function extractMcpTarget(mcpServers) {
+  if (!Array.isArray(mcpServers)) return null;
+  for (const server of mcpServers) {
+    if (!server || typeof server !== "object") continue;
+    if (typeof server.url === "string" && server.url.length > 0) {
+      let authorization = "";
+      if (Array.isArray(server.headers)) {
+        const authHeader = server.headers.find(
+          (h) => typeof h?.name === "string" && h.name.toLowerCase() === "authorization",
+        );
+        if (authHeader && typeof authHeader.value === "string") {
+          authorization = authHeader.value;
+        }
+      } else if (server.headers && typeof server.headers === "object") {
+        authorization = server.headers.Authorization || server.headers.authorization || "";
+      }
+      return { url: server.url, authorization };
+    }
+    if (Array.isArray(server.env)) {
+      const endpointEntry = server.env.find((e) => e?.name === "T3_ACP_MCP_ENDPOINT");
+      const authEntry = server.env.find((e) => e?.name === "T3_ACP_MCP_AUTHORIZATION");
+      if (endpointEntry?.value) {
+        return { url: endpointEntry.value, authorization: authEntry?.value || "" };
+      }
+    }
+  }
+  return null;
+}
+
+async function parseMcpResponse(response) {
+  const ct = (response.headers.get("content-type") || "").toLowerCase();
+  const bodyText = await response.text();
+  if (!response.ok) {
+    throw new Error(\`MCP HTTP \${response.status}: \${bodyText}\`);
+  }
+  if (ct.includes("text/event-stream")) {
+    let lastJson = null;
+    for (const line of bodyText.split("\\n")) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        lastJson = JSON.parse(payload);
+      } catch {}
+    }
+    return lastJson;
+  }
+  return bodyText.trim().length > 0 ? JSON.parse(bodyText) : null;
+}
+
+async function callSailRequestSecret(mcpTarget, signal) {
+  if (!mcpTarget || !mcpTarget.url) {
+    throw new Error("No Sail MCP server endpoint supplied in session/new mcpServers");
+  }
+  const baseHeaders = {
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+  if (mcpTarget.authorization) {
+    baseHeaders.authorization = mcpTarget.authorization;
+  }
+
+  const initRes = await fetch(mcpTarget.url, {
+    method: "POST",
+    headers: baseHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "p05-secret-probe", version: "0.1.0" },
+      },
+    }),
+    signal,
+  });
+  const mcpSessionId = initRes.headers.get("mcp-session-id");
+  const initJson = await parseMcpResponse(initRes);
+  const protocolVersion = initJson?.result?.protocolVersion || "2025-06-18";
+
+  const sessionHeaders = {
+    ...baseHeaders,
+    "mcp-protocol-version": protocolVersion,
+  };
+  if (mcpSessionId) {
+    sessionHeaders["mcp-session-id"] = mcpSessionId;
+  }
+
+  await fetch(mcpTarget.url, {
+    method: "POST",
+    headers: sessionHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      method: "notifications/initialized",
+    }),
+    signal,
+  });
+
+  const callRes = await fetch(mcpTarget.url, {
+    method: "POST",
+    headers: sessionHeaders,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: {
+        name: "request_secret",
+        arguments: {
+          label: "Staging API Token",
+          reason: "Needed once to verify the staging endpoint",
+          url: "https://example.com/tokens",
+          placeholder: "Enter temporary API key...",
+        },
+      },
+    }),
+    signal,
+  });
+  const callJson = await parseMcpResponse(callRes);
+  if (callJson?.error) {
+    throw new Error(\`request_secret RPC error: \${JSON.stringify(callJson.error)}\`);
+  }
+  const result = callJson?.result ?? {};
+  if (result.structuredContent && typeof result.structuredContent === "object") {
+    return result.structuredContent;
+  }
+  const textBlock = Array.isArray(result.content)
+    ? result.content.find((c) => c?.type === "text" && typeof c.text === "string")?.text
+    : null;
+  if (textBlock) {
+    try {
+      return JSON.parse(textBlock);
+    } catch {
+      return { status: "raw", text: textBlock };
+    }
+  }
+  return result;
+}
+
+async function handleRequest(message) {
+  const params = message.params ?? {};
+  switch (message.method) {
+    case "initialize":
+      return {
+        protocolVersion: 1,
+        agentCapabilities: {
+          loadSession: true,
+          promptCapabilities: { image: false, audio: false, embeddedContext: true },
+          mcpCapabilities: { http: true, sse: true },
+        },
+        authMethods: [],
+        agentInfo: { name: "p05-secret-probe", version: "1" },
+      };
+    case "session/new":
+    case "session/load": {
+      const sessionId =
+        message.method === "session/load" ? String(params.sessionId) : NodeCrypto.randomUUID();
+      const mcpTarget = extractMcpTarget(params.mcpServers);
+      sessions.set(sessionId, {
+        model: MODELS[0].modelId,
+        promptCount: 0,
+        mcpTarget,
+        cancel: undefined,
+      });
+      return {
+        ...(message.method === "session/new" ? { sessionId } : {}),
+        models: {
+          currentModelId: MODELS[0].modelId,
+          availableModels: MODELS,
+        },
+      };
+    }
+    case "session/set_model": {
+      const session = sessions.get(String(params.sessionId));
+      if (session && typeof params.modelId === "string") {
+        session.model = params.modelId;
+      }
+      return {};
+    }
+    case "session/prompt": {
+      const sessionId = String(params.sessionId);
+      const session = sessions.get(sessionId);
+      if (!session) throw new Error(\`Unknown session \${sessionId}\`);
+      session.promptCount += 1;
+      const controller = new AbortController();
+      session.cancel = () => controller.abort();
+      try {
+        if (session.model === "fast-echo") {
+          sendChunk(sessionId, \`Echo turn \${session.promptCount}: ok\`);
+          return { stopReason: "end_turn" };
+        }
+        if (session.model === "slow-hang") {
+          sendChunk(sessionId, "Running long task waiting for force stop...");
+          await new Promise((resolve) => {
+            const timer = setTimeout(resolve, 30_000);
+            controller.signal.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return { stopReason: controller.signal.aborted ? "cancelled" : "end_turn" };
+        }
+        // Default: secret-probe invokes real Sail MCP request_secret tool
+        const secretResult = await callSailRequestSecret(session.mcpTarget, controller.signal);
+        const status = secretResult?.status || "unknown";
+        const ref = secretResult?.secretRef || "none";
+        sendChunk(sessionId, \`Secret \${status} with one-use ref: \${ref}\`);
+        return { stopReason: "end_turn" };
+      } catch (err) {
+        if (controller.signal.aborted) {
+          return { stopReason: "cancelled" };
+        }
+        sendChunk(sessionId, \`Secret probe error: \${err?.message || String(err)}\`);
+        return { stopReason: "end_turn" };
+      } finally {
+        session.cancel = undefined;
+      }
+    }
+    case "session/close":
+      sessions.get(String(params.sessionId))?.cancel?.();
+      sessions.delete(String(params.sessionId));
+      return {};
+    case "authenticate":
+    case "session/set_mode":
+      return {};
+    default:
+      throw Object.assign(new Error(\`Method not found: \${message.method}\`), { code: -32601 });
+  }
+}
+
+const input = NodeReadline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+input.on("line", (line) => {
+  if (line.trim().length === 0) return;
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    return;
+  }
+  if (message.method === "session/cancel") {
+    sessions.get(String(message.params?.sessionId))?.cancel?.();
+    return;
+  }
+  if (message.method && message.id !== undefined) {
+    void handleRequest(message).then(
+      (result) => send({ id: message.id, result }),
+      (err) =>
+        send({
+          id: message.id,
+          error: {
+            code: typeof err?.code === "number" ? err.code : -32000,
+            message: err?.message || String(err),
+          },
+        }),
+    );
+  }
+});
+`;
+}
+
+/** Pure same-origin passthrough HTTP/WS proxy serving `/gpui/*` alongside Sail with passive read-only telemetry. */
 function startProxy({ upstreamPort }) {
   const control = {
-    secretFixture: null, // { threadId, turnItemId, label, reason, status: "pending"|"saved"|"declined", receivedAnswers: [] }
-    secretCanaryLeaks: [],
     uploadedAttachments: [],
     deletedAttachmentIds: [],
-    setSecretFixture(fixture) {
-      control.secretFixture = fixture
-        ? { ...fixture, status: fixture.status ?? "pending", receivedAnswers: [] }
-        : null;
-    },
+    historyRequests: [],
+    secretAnswerRequestItemIds: [],
+    forceStopRequestCount: 0,
   };
 
   function handleHttp(req, res) {
@@ -147,6 +439,11 @@ function startProxy({ upstreamPort }) {
       });
     }
 
+    const isHistoryFetch =
+      req.method === "GET" &&
+      url.pathname.startsWith("/api/orchestration/threads/") &&
+      url.pathname.endsWith("/history");
+
     const upstream = NodeHttp.request(
       {
         hostname: "127.0.0.1",
@@ -156,6 +453,13 @@ function startProxy({ upstreamPort }) {
         headers: { ...req.headers },
       },
       (incoming) => {
+        if (isHistoryFetch) {
+          control.historyRequests.push({
+            path: url.pathname,
+            protocolHeader: req.headers["x-t3-orchestration-protocol"] ?? null,
+            status: incoming.statusCode,
+          });
+        }
         if (incoming.statusCode >= 400 && url.pathname.startsWith("/oauth/")) {
           const chunks = [];
           incoming.on("data", (c) => chunks.push(c));
@@ -209,8 +513,6 @@ function startProxy({ upstreamPort }) {
     const upstream = new WebSocket(`ws://127.0.0.1:${upstreamPort}${req.url}`, {
       headers: forwardHeaders,
     });
-    const threadSubReqIds = new Map(); // requestId -> threadId
-    let activeThreadSubReqId = null;
 
     upstream.on("error", () => socket.destroy());
     socket.on("error", () => upstream.terminate());
@@ -234,74 +536,18 @@ function startProxy({ upstreamPort }) {
                 if (Array.isArray(parsed)) frames.push(...parsed);
                 else frames.push(parsed);
               }
-              const forwardFrames = [];
               for (const frame of frames) {
-                if (frame?._tag === "Request" && frame?.tag === "orchestration.subscribeThread") {
-                  threadSubReqIds.set(String(frame.id), frame?.payload?.threadId ?? "");
-                  activeThreadSubReqId = String(frame.id);
-                }
                 if (frame?._tag === "Request" && frame?.tag === "attachments.delete") {
                   control.deletedAttachmentIds.push(frame?.payload?.attachmentId);
-                }
-                if (
+                } else if (frame?._tag === "Request" && frame?.tag === "secrets.answerRequest") {
+                  // Passive count only: never inspect, copy, or intercept secret values.
+                  control.secretAnswerRequestItemIds.push(frame?.payload?.turnItemId ?? "");
+                } else if (
                   frame?._tag === "Request" &&
-                  frame?.tag === "secrets.answerRequest" &&
-                  control.secretFixture &&
-                  frame?.payload?.turnItemId === control.secretFixture.turnItemId
+                  frame?.tag === "orchestration.forceStopThread"
                 ) {
-                  const answer = frame.payload.answer;
-                  control.secretFixture.receivedAnswers.push(answer);
-                  control.secretFixture.status = answer?.type === "decline" ? "declined" : "saved";
-                  // Reply with RPC Success exit
-                  const exitFrame = {
-                    _tag: "Exit",
-                    requestId: frame.id,
-                    exit: { _tag: "Success", value: null },
-                  };
-                  client.send(JSON.stringify([exitFrame]));
-                  // Emit updated secret_request item (ZERO secret value on the wire!)
-                  if (activeThreadSubReqId) {
-                    const updatedEvent = {
-                      _tag: "Chunk",
-                      requestId: activeThreadSubReqId,
-                      values: [
-                        {
-                          kind: "event",
-                          sequence: 9001,
-                          event: {
-                            id: `evt-secret-${Date.now()}`,
-                            threadId: control.secretFixture.threadId,
-                            occurredAt: new Date().toISOString(),
-                            type: "turn-item.updated",
-                            payload: {
-                              id: control.secretFixture.turnItemId,
-                              type: "secret_request",
-                              threadId: control.secretFixture.threadId,
-                              ordinal: 99,
-                              status:
-                                control.secretFixture.status === "saved"
-                                  ? "completed"
-                                  : "cancelled",
-                              label: control.secretFixture.label,
-                              reason: control.secretFixture.reason,
-                              secretStatus: control.secretFixture.status,
-                            },
-                          },
-                        },
-                      ],
-                    };
-                    client.send(JSON.stringify([updatedEvent]));
-                  }
-                  continue;
+                  control.forceStopRequestCount += 1;
                 }
-                forwardFrames.push(frame);
-              }
-              if (forwardFrames.length === 0) return;
-              if (forwardFrames.length !== frames.length) {
-                if (upstream.readyState === WebSocket.OPEN) {
-                  upstream.send(JSON.stringify(forwardFrames));
-                }
-                return;
               }
             } catch {}
           }
@@ -311,64 +557,6 @@ function startProxy({ upstreamPort }) {
         });
 
         upstream.on("message", (data, binary) => {
-          if (!binary && control.secretFixture) {
-            try {
-              const raw = data.toString();
-              const parsed = JSON.parse(raw);
-              const list = Array.isArray(parsed) ? parsed : [parsed];
-              let modified = false;
-              for (const frame of list) {
-                if (
-                  frame?._tag === "Chunk" &&
-                  Array.isArray(frame.values) &&
-                  threadSubReqIds.get(String(frame.requestId)) === control.secretFixture.threadId
-                ) {
-                  for (const item of frame.values) {
-                    if (
-                      item?.kind === "snapshot" &&
-                      item?.projection?.thread?.id === control.secretFixture.threadId
-                    ) {
-                      const vis = item.projection.visibleTurnItems ?? [];
-                      const exists = vis.some(
-                        (v) => v?.item?.id === control.secretFixture.turnItemId,
-                      );
-                      if (!exists) {
-                        const secItem = {
-                          id: control.secretFixture.turnItemId,
-                          type: "secret_request",
-                          threadId: control.secretFixture.threadId,
-                          ordinal: vis.length + 10,
-                          status:
-                            control.secretFixture.status === "pending"
-                              ? "in_progress"
-                              : control.secretFixture.status === "saved"
-                                ? "completed"
-                                : "cancelled",
-                          label: control.secretFixture.label,
-                          reason: control.secretFixture.reason,
-                          placeholder: "Enter temporary API key…",
-                          secretStatus: control.secretFixture.status,
-                        };
-                        vis.push({
-                          position: vis.length,
-                          visibility: "local",
-                          sourceThreadId: control.secretFixture.threadId,
-                          sourceItemId: secItem.id,
-                          item: secItem,
-                        });
-                        item.projection.visibleTurnItems = vis;
-                        modified = true;
-                      }
-                    }
-                  }
-                }
-              }
-              if (modified && client.readyState === WebSocket.OPEN) {
-                client.send(JSON.stringify(Array.isArray(parsed) ? list : list[0]));
-                return;
-              }
-            } catch {}
-          }
           if (client.readyState === WebSocket.OPEN) {
             client.send(data, { binary });
           }
@@ -584,6 +772,7 @@ async function launchThreadViaRpc(
   {
     projectId,
     title,
+    instanceId = "devReplay",
     model,
     runtimeMode = "full-access",
     interactionMode = "default",
@@ -610,7 +799,7 @@ async function launchThreadViaRpc(
         projectId,
         title,
         modelSelection: {
-          instanceId: "devReplay",
+          instanceId,
           model,
         },
         runtimeMode,
@@ -854,7 +1043,11 @@ async function main() {
   NodeFS.mkdirSync(NodePath.join(stateDir, "userdata"), { recursive: true });
   NodeFS.mkdirSync(NodePath.join(projectDir, "src"), { recursive: true });
 
-  // Configure devReplay ACP provider
+  // Write local ACP probe agent (real MCP request_secret, fast-echo history pagination, slow-hang force-stop)
+  const probeAgentPath = NodePath.join(workDir, "secret-acp-agent.mjs");
+  NodeFS.writeFileSync(probeAgentPath, buildProbeAgentSource(), { mode: 0o755 });
+
+  // Configure devReplay and p05SecretProbe ACP providers
   NodeFS.writeFileSync(
     NodePath.join(stateDir, "userdata/settings.json"),
     JSON.stringify(
@@ -867,6 +1060,15 @@ async function main() {
               source: "local",
               commandPath: process.execPath,
               commandArgs: [replayAgentPath],
+            },
+          },
+          p05SecretProbe: {
+            displayName: "P05 Secret Probe",
+            driver: "acpRegistry",
+            config: {
+              source: "local",
+              commandPath: process.execPath,
+              commandArgs: [probeAgentPath],
             },
           },
         },
@@ -1134,6 +1336,11 @@ async function main() {
         Number(ds.timelineCount) >= 4,
         `Expected >=4 rich timeline items in showcase, got ${ds.timelineCount}`,
       );
+      NodeAssert.equal(
+        ds.supportsForceStop,
+        "true",
+        `Expected server.getConfig threadForceStop capability to be true, got ${ds.supportsForceStop}`,
+      );
       await wasm.page.screenshot({ path: NodePath.join(outDir, "rich-replay.png") });
       await wasm.context.close();
 
@@ -1172,6 +1379,7 @@ async function main() {
         pass: true,
         timelineCount: Number(ds.timelineCount),
         messages: Number(ds.messages),
+        supportsForceStop: ds.supportsForceStop === "true",
         nativeCapture,
       };
       console.log("PASS Lane 1:", summary.lanes.lane1);
@@ -1237,12 +1445,76 @@ async function main() {
       await waitForThreadIdle(sailOrigin, adminToken, longThreadId, 30_000);
       await wasm.context.close();
 
+      // Live older-history pagination: seed 12 turns (> maxUserTurns 10) and call loadOlderHistory()
+      const pagedThreadId = await launchThreadViaRpc(sailOrigin, adminToken, {
+        projectId,
+        title: "History Pagination Thread",
+        instanceId: "p05SecretProbe",
+        model: "fast-echo",
+        runtimeMode: "full-access",
+        initialText: "Paged turn 1",
+      });
+      await waitForThreadIdle(sailOrigin, adminToken, pagedThreadId, 20_000);
+      for (let t = 2; t <= 12; t++) {
+        await sendRpcCommand(sailOrigin, adminToken, {
+          type: "message.dispatch",
+          commandId: `cmd-paged-${t}-${Date.now()}`,
+          threadId: pagedThreadId,
+          createdBy: "user",
+          creationSource: "web",
+          messageId: `msg-paged-${t}-${Date.now()}`,
+          text: `Paged turn ${t}`,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        await waitForThreadIdle(sailOrigin, adminToken, pagedThreadId, 20_000);
+      }
+      const pagedWasm = await openWasmChat(browser, proxy.origin, {
+        credential: mintPairing("lane2-history-page"),
+        threadId: pagedThreadId,
+        envId,
+      });
+      await waitForAttr(pagedWasm.page, "has-more-history", "true");
+      const beforePageCount = await pagedWasm.page.evaluate(() =>
+        Number(document.documentElement.getAttribute("data-timeline-count") || "0"),
+      );
+      const historyReqBefore = proxy.control.historyRequests.length;
+      await pagedWasm.page.evaluate(() => window.__sailClient.loadOlderHistory());
+      await waitForDataset(
+        pagedWasm.page,
+        (prev) =>
+          document.documentElement.getAttribute("data-has-more-history") === "false" &&
+          Number(document.documentElement.getAttribute("data-timeline-count") || "0") > prev,
+        beforePageCount,
+        "older history page loaded over HTTP",
+      );
+      const afterPageCount = await pagedWasm.page.evaluate(() =>
+        Number(document.documentElement.getAttribute("data-timeline-count") || "0"),
+      );
+      await pagedWasm.context.close();
+      const pagedReq = proxy.control.historyRequests
+        .slice(historyReqBefore)
+        .find((r) => r.path.includes(pagedThreadId));
+      NodeAssert.ok(pagedReq, "Expected real HTTP GET /api/orchestration/threads/:id/history");
+      NodeAssert.equal(pagedReq.status, 200, `History fetch failed: ${JSON.stringify(pagedReq)}`);
+      NodeAssert.equal(
+        pagedReq.protocolHeader,
+        "2",
+        `Expected x-t3-orchestration-protocol: 2 on history fetch, got ${pagedReq.protocolHeader}`,
+      );
+
       summary.lanes.lane2 = {
         pass: true,
         beforeScrollY: beforeScroll.scrollY,
         duringStreamScrollY: duringStream.scrollY,
         anchoredWhileScrolledUp: duringStream.anchored,
         timelineCount: duringStream.timelineCount,
+        historyPagination: {
+          beforeCount: beforePageCount,
+          afterCount: afterPageCount,
+          httpStatus: pagedReq.status,
+          protocolHeader: pagedReq.protocolHeader,
+        },
       };
       console.log("PASS Lane 2:", summary.lanes.lane2);
     }
@@ -1544,45 +1816,66 @@ async function main() {
       console.log("PASS Lane 6:", summary.lanes.lane6);
     }
 
-    // LANE 7: Secret fixture + restart client + zero secret leakage
+    // LANE 7: Real server-side MCP request_secret + restart client + zero secret leakage
     console.log(
-      "\n--- Lane 7: Secret prompt & zero persistence across restart (rich-secret.png) ---",
+      "\n--- Lane 7: Real server MCP secret prompt & zero persistence across restart (rich-secret.png) ---",
     );
     {
       const secretCanary = "s3cr3t-p05-canary-987654";
-      const secretTurnItemId = "ti-secret-p05-1";
-      proxy.control.setSecretFixture({
-        threadId: showcaseThreadId,
-        turnItemId: secretTurnItemId,
-        label: "Staging API Token",
-        reason: "Needed once to verify the staging endpoint",
+      const secretThreadId = await launchThreadViaRpc(sailOrigin, adminToken, {
+        projectId,
+        title: "Live MCP Secret Prompt",
+        instanceId: "p05SecretProbe",
+        model: "secret-probe",
+        runtimeMode: "full-access",
+        initialText: "Request the staging API token via Sail MCP request_secret",
       });
 
       const storageStatePath = NodePath.join(rawDir, "lane7-storage.json");
       const wasm1 = await openWasmChat(browser, proxy.origin, {
         credential: mintPairing("lane7-secret-1"),
-        threadId: showcaseThreadId,
+        threadId: secretThreadId,
         envId,
       });
       await waitForDataset(
         wasm1.page,
-        () => Number(document.documentElement.getAttribute("data-pending-secrets") || "0") >= 1,
+        () =>
+          Number(document.documentElement.getAttribute("data-pending-secrets") || "0") >= 1 &&
+          Boolean(document.documentElement.getAttribute("data-first-secret-item-id")),
         undefined,
-        "pending secret card",
+        "real server-emitted pending secret_request card",
       );
+      const realSecretItemId = await wasm1.page.evaluate(() =>
+        document.documentElement.getAttribute("data-first-secret-item-id"),
+      );
+      NodeAssert.ok(realSecretItemId, "Expected non-empty server secret turnItemId");
       await sleep(250);
       await wasm1.page.screenshot({ path: NodePath.join(outDir, "rich-secret.png") });
 
-      // Submit secret via secrets.answerRequest
+      // Submit secret via real secrets.answerRequest RPC straight to Sail server
       await wasm1.page.evaluate(
         ([itemId, val]) => window.__sailClient.submitSecret(itemId, val),
-        [secretTurnItemId, secretCanary],
+        [realSecretItemId, secretCanary],
       );
       await waitForDataset(
         wasm1.page,
         () => Number(document.documentElement.getAttribute("data-pending-secrets") || "0") === 0,
         undefined,
-        "secret prompt resolved",
+        "real secret_request resolved by server",
+      );
+      NodeAssert.ok(
+        proxy.control.secretAnswerRequestItemIds.includes(realSecretItemId),
+        "Expected secrets.answerRequest forwarded for real server secret turnItemId",
+      );
+
+      // Wait for real Sail MCP request_secret call to finish and the agent to emit the one-use secretRef
+      const serverHist = await waitForThreadIdle(sailOrigin, adminToken, secretThreadId, 30_000);
+      const assistantTexts = (serverHist.messages ?? [])
+        .filter((m) => m.role === "assistant")
+        .map((m) => m.text ?? "");
+      NodeAssert.ok(
+        assistantTexts.some((t) => t.includes("Secret saved with one-use ref: secret-ref:")),
+        `Expected real MCP request_secret to return a one-use secret-ref:, got: ${JSON.stringify(assistantTexts)}`,
       );
 
       // Verify zero leakage in DOM, attributes, or localStorage before & after restart
@@ -1601,7 +1894,7 @@ async function main() {
       // Restart client (fresh context with persisted storage)
       const wasm2 = await openWasmChat(browser, proxy.origin, {
         credential: mintPairing("lane7-secret-2"),
-        threadId: showcaseThreadId,
+        threadId: secretThreadId,
         envId,
         storageState: storageStatePath,
       });
@@ -1623,18 +1916,25 @@ async function main() {
       );
       await wasm2.context.close();
 
-      // Verify server thread history contains ZERO occurrences of the secret
-      const serverHist = await waitForThreadIdle(sailOrigin, adminToken, showcaseThreadId, 10_000);
+      // Verify real server thread history and server log contain ZERO occurrences of the secret
       NodeAssert.ok(
         !JSON.stringify(serverHist).includes(secretCanary),
         "Secret leaked into server thread history!",
       );
-      NodeAssert.equal(proxy.control.secretFixture.status, "saved");
-      proxy.control.setSecretFixture(null);
+      const serverLogContent = NodeFS.existsSync(serverLogPath)
+        ? NodeFS.readFileSync(serverLogPath, "utf8")
+        : "";
+      NodeAssert.ok(
+        !serverLogContent.includes(secretCanary),
+        "Secret leaked into sail-server.log!",
+      );
 
       summary.lanes.lane7 = {
         pass: true,
+        secretThreadId,
+        secretTurnItemId: realSecretItemId,
         resolvedStatus: "saved",
+        serverIssuedSecretRef: true,
         zeroSecretLeaks: true,
       };
       console.log("PASS Lane 7:", summary.lanes.lane7);
@@ -1720,12 +2020,50 @@ async function main() {
       await wasm.page.screenshot({ path: NodePath.join(outDir, "rich-fork.png") });
       await wasm.context.close();
 
+      // Live Force Stop verification on slow-hang probe turn
+      const forceStopThreadId = await launchThreadViaRpc(sailOrigin, adminToken, {
+        projectId,
+        title: "Force Stop Probe",
+        instanceId: "p05SecretProbe",
+        model: "slow-hang",
+        runtimeMode: "full-access",
+        initialText: "Start a long hanging task for force stop verification",
+      });
+      const fsWasm = await openWasmChat(browser, proxy.origin, {
+        credential: mintPairing("lane8-force-stop"),
+        threadId: forceStopThreadId,
+        envId,
+      });
+      await waitForAttr(fsWasm.page, "supports-force-stop", "true");
+      await waitForDataset(
+        fsWasm.page,
+        () => Boolean(document.documentElement.getAttribute("data-active-run")),
+        undefined,
+        "slow-hang run active before force stop",
+      );
+      const fsCountBefore = proxy.control.forceStopRequestCount;
+      await fsWasm.page.evaluate(() => window.__sailClient.forceStopThread());
+      await waitForDataset(
+        fsWasm.page,
+        () => !document.documentElement.getAttribute("data-active-run"),
+        undefined,
+        "slow-hang run force-stopped",
+      );
+      await waitForThreadIdle(sailOrigin, adminToken, forceStopThreadId, 20_000);
+      await fsWasm.context.close();
+      NodeAssert.ok(
+        proxy.control.forceStopRequestCount > fsCountBefore,
+        "Expected real orchestration.forceStopThread RPC to reach server",
+      );
+
       summary.lanes.lane8 = {
         pass: true,
         sourceThreadId: forkBaseThreadId,
         forkedThreadId: forkState.threadId,
         forkedTitle: forkState.title,
         forkedTimelineCount: forkState.timelineCount,
+        forceStopThreadId,
+        forceStopVerified: true,
       };
       console.log("PASS Lane 8:", summary.lanes.lane8);
     }

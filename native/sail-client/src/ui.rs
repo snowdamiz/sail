@@ -42,6 +42,23 @@ use crate::{FONT, NextFocus, PreviousFocus};
 /// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
 const WORKSPACE_TOPBAR_HEIGHT: f32 = 52.0;
 
+fn handle_titlebar_mouse_down(event: &gpui::MouseDownEvent, window: &mut Window) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    if cfg!(target_os = "macos") {
+        if event.click_count == 2 {
+            window.titlebar_double_click();
+        }
+    } else if matches!(window.window_decorations(), Decorations::Client { .. }) {
+        if event.click_count == 2 {
+            window.zoom_window();
+        } else {
+            window.start_window_move();
+        }
+    }
+}
+
 actions!(
     chat_app,
     [
@@ -85,7 +102,7 @@ pub fn bind_chat_keys(cx: &mut App) {
 }
 
 /// Programmatic UI actions exposed to the WASM loopback test harness and browser file picker.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum UiAction {
     SetTheme(ThemeMode),
     SetLocale(Locale),
@@ -161,6 +178,106 @@ pub enum UiAction {
     ToggleShortcuts,
 }
 
+impl std::fmt::Debug for UiAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SetTheme(mode) => f.debug_tuple("SetTheme").field(mode).finish(),
+            Self::SetLocale(locale) => f.debug_tuple("SetLocale").field(locale).finish(),
+            Self::SetDraft { caret_utf16, .. } => f
+                .debug_struct("SetDraft")
+                .field("caret_utf16", caret_utf16)
+                .finish(),
+            Self::SubmitComposer { mode } => f
+                .debug_struct("SubmitComposer")
+                .field("mode", mode)
+                .finish(),
+            Self::UploadAttachment {
+                name,
+                mime_type,
+                bytes,
+            } => f
+                .debug_struct("UploadAttachment")
+                .field("name", name)
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
+                .finish(),
+            Self::RemoveAttachment(id) => f.debug_tuple("RemoveAttachment").field(id).finish(),
+            Self::ScrollToY(y) => f.debug_tuple("ScrollToY").field(y).finish(),
+            Self::ScrollToBottom => f.write_str("ScrollToBottom"),
+            Self::SelectTranscriptRange { start, end } => f
+                .debug_struct("SelectTranscriptRange")
+                .field("start", start)
+                .field("end", end)
+                .finish(),
+            Self::CopyTranscriptSelection => f.write_str("CopyTranscriptSelection"),
+            Self::CopyFirstCodeBlock => f.write_str("CopyFirstCodeBlock"),
+            Self::ToggleWrapFirstCodeBlock => f.write_str("ToggleWrapFirstCodeBlock"),
+            Self::ExpandItem(id) => f.debug_tuple("ExpandItem").field(id).finish(),
+            Self::LoadOlderHistory => f.write_str("LoadOlderHistory"),
+            Self::RespondApproval {
+                request_id,
+                decision,
+            } => f
+                .debug_struct("RespondApproval")
+                .field("request_id", request_id)
+                .field("decision", decision)
+                .finish(),
+            Self::SubmitUserInput { request_id, .. } => f
+                .debug_struct("SubmitUserInput")
+                .field("request_id", request_id)
+                .finish(),
+            Self::DismissUserInput { request_id } => f
+                .debug_struct("DismissUserInput")
+                .field("request_id", request_id)
+                .finish(),
+            Self::SubmitSecret { turn_item_id, .. } => f
+                .debug_struct("SubmitSecret")
+                .field("turn_item_id", turn_item_id)
+                .field("secret", &"<redacted>")
+                .finish(),
+            Self::DeclineSecret { turn_item_id } => f
+                .debug_struct("DeclineSecret")
+                .field("turn_item_id", turn_item_id)
+                .finish(),
+            Self::ToggleSecretReveal { turn_item_id } => f
+                .debug_struct("ToggleSecretReveal")
+                .field("turn_item_id", turn_item_id)
+                .finish(),
+            Self::ForkThread { run_id, title } => f
+                .debug_struct("ForkThread")
+                .field("run_id", run_id)
+                .field("title", title)
+                .finish(),
+            Self::SetModel { instance_id, model } => f
+                .debug_struct("SetModel")
+                .field("instance_id", instance_id)
+                .field("model", model)
+                .finish(),
+            Self::SetRuntimeMode(mode) => f.debug_tuple("SetRuntimeMode").field(mode).finish(),
+            Self::SetInteractionMode(mode) => {
+                f.debug_tuple("SetInteractionMode").field(mode).finish()
+            }
+            Self::EditQueuedRun { run_id, .. } => f
+                .debug_struct("EditQueuedRun")
+                .field("run_id", run_id)
+                .finish(),
+            Self::CancelQueuedRun { run_id } => f
+                .debug_struct("CancelQueuedRun")
+                .field("run_id", run_id)
+                .finish(),
+            Self::SteerQueuedRun { run_id } => f
+                .debug_struct("SteerQueuedRun")
+                .field("run_id", run_id)
+                .finish(),
+            Self::ResumeQueue => f.write_str("ResumeQueue"),
+            Self::ResumeThread => f.write_str("ResumeThread"),
+            Self::ForceStopThread => f.write_str("ForceStopThread"),
+            Self::AcceptMention(idx) => f.debug_tuple("AcceptMention").field(idx).finish(),
+            Self::ToggleShortcuts => f.write_str("ToggleShortcuts"),
+        }
+    }
+}
+
 pub struct ChatApp {
     config: ClientLaunchConfig,
     incumbent_base: Option<Url>,
@@ -174,6 +291,7 @@ pub struct ChatApp {
     root_focus: FocusHandle,
     sidebar_focus: FocusHandle,
     transcript_scroll: ScrollHandle,
+    pending_scroll_to_bottom: bool,
     last_item_count: usize,
     last_text_len: usize,
     active_secret_field_index: usize,
@@ -389,6 +507,7 @@ impl ChatApp {
             root_focus,
             sidebar_focus,
             transcript_scroll: ScrollHandle::new(),
+            pending_scroll_to_bottom: false,
             last_item_count: 0,
             last_text_len: 0,
             active_secret_field_index: 0,
@@ -540,6 +659,7 @@ impl ChatApp {
                     let target = y.max(0.0);
                     (target, target <= 0.5)
                 };
+                self.pending_scroll_to_bottom = false;
                 self.transcript_scroll
                     .set_offset(point(px(0.), px(-target)));
                 self.state.scroll_anchored_to_bottom = next_anchored;
@@ -755,7 +875,7 @@ impl ChatApp {
                     self.last_item_count = items.len();
                     self.last_text_len = total_len;
                     if self.state.scroll_anchored_to_bottom {
-                        self.transcript_scroll.scroll_to_bottom();
+                        self.pending_scroll_to_bottom = true;
                     }
                 }
             }
@@ -1129,10 +1249,11 @@ impl ChatApp {
         let Some(thread_id) = self.state.selected_thread_id.clone() else {
             return;
         };
+        let run_id = self.state.active_run_id().map(ToOwned::to_owned);
         self.state.stop_in_flight = true;
         let _ = self
             .transport_tx
-            .unbounded_send(TransportCommand::ForceStopThread { thread_id });
+            .unbounded_send(TransportCommand::ForceStopThread { thread_id, run_id });
         self.publish_dom_state();
         cx.notify();
     }
@@ -1573,11 +1694,54 @@ impl ChatApp {
             .or_default();
         if let Some(q) = item.questions.get(draft.step_index) {
             draft.custom_answers.insert(q.id.clone(), trimmed);
+            if draft.step_index + 1 < item.questions.len() {
+                let next_step = draft.step_index + 1;
+                self.step_user_input(&item, next_step, window, cx);
+                return;
+            }
             self.custom_answer_input
                 .update(cx, |c, cx| c.clear(window, cx));
-            if draft.step_index + 1 < item.questions.len() {
-                draft.step_index += 1;
+        }
+        self.publish_dom_state();
+        cx.notify();
+    }
+
+    fn step_user_input(
+        &mut self,
+        item: &TurnItem,
+        next_step: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let request_id = item.request_id.clone().unwrap_or_else(|| item.id.clone());
+        let live_text = self.custom_answer_input.read(cx).text().trim().to_owned();
+        let total = item.questions.len().max(1);
+        let target_step = next_step.min(total - 1);
+        let next_prefill = {
+            let draft = self.state.user_input_drafts.entry(request_id).or_default();
+            if let Some(cur_q) = item.questions.get(draft.step_index) {
+                if live_text.is_empty() {
+                    draft.custom_answers.remove(&cur_q.id);
+                } else {
+                    draft.custom_answers.insert(cur_q.id.clone(), live_text);
+                }
             }
+            draft.step_index = target_step;
+            item.questions.get(target_step).and_then(|q| {
+                draft
+                    .custom_answers
+                    .get(&q.id)
+                    .cloned()
+                    .or_else(|| q.initial_answer.clone())
+            })
+        };
+        if let Some(prefill) = next_prefill.filter(|s| !s.is_empty()) {
+            let caret = prefill.encode_utf16().count();
+            self.custom_answer_input
+                .update(cx, |c, cx| c.set_text_and_caret(prefill, caret, window, cx));
+        } else {
+            self.custom_answer_input
+                .update(cx, |c, cx| c.clear(window, cx));
         }
         self.publish_dom_state();
         cx.notify();
@@ -1611,6 +1775,10 @@ impl ChatApp {
                 } else if let Some(first) = opts.first() {
                     answers_map.insert(q.id.clone(), json!(first));
                 }
+            } else if let Some(initial) =
+                q.initial_answer.as_deref().filter(|s| !s.trim().is_empty())
+            {
+                answers_map.insert(q.id.clone(), json!(initial.trim()));
             }
         }
         self.custom_answer_input
@@ -1677,6 +1845,66 @@ impl ChatApp {
         cx.notify();
     }
 
+    fn select_secret_field(
+        &mut self,
+        turn_item_id: &str,
+        fields: &[crate::wire::SecretRequestField],
+        target_index: usize,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if fields.is_empty() {
+            return;
+        }
+        let target_index = target_index.min(fields.len() - 1);
+        let mut live_val = self.secret_input.read(cx).text().to_owned();
+        let (next_val, next_masked, next_placeholder, next_label) = {
+            let draft = self
+                .state
+                .secret_drafts
+                .entry(turn_item_id.to_owned())
+                .or_default();
+            if let Some(prev_field) = fields.get(self.active_secret_field_index) {
+                if live_val.is_empty() {
+                    if let Some(mut old) = draft.field_values.remove(&prev_field.name) {
+                        crate::wire::zeroize_string(&mut old);
+                    }
+                } else if let Some(mut old) = draft
+                    .field_values
+                    .insert(prev_field.name.clone(), std::mem::take(&mut live_val))
+                {
+                    crate::wire::zeroize_string(&mut old);
+                }
+            }
+            crate::wire::zeroize_string(&mut live_val);
+            self.active_secret_field_index = target_index;
+            let next_field = &fields[target_index];
+            let val = draft
+                .field_values
+                .get(&next_field.name)
+                .cloned()
+                .unwrap_or_default();
+            let masked = !draft.revealed && next_field.secret.unwrap_or(true);
+            let label = if next_field.label.is_empty() {
+                next_field.name.clone()
+            } else {
+                next_field.label.clone()
+            };
+            let placeholder = next_field
+                .placeholder
+                .clone()
+                .unwrap_or_else(|| label.clone());
+            (val, masked, placeholder, label)
+        };
+        let caret = next_val.encode_utf16().count();
+        self.secret_input.update(cx, |c, cx| {
+            c.set_masked(next_masked, cx);
+            c.set_placeholder_and_label(next_placeholder, next_label, cx);
+            c.set_text_and_caret(next_val, caret, window, cx);
+        });
+        cx.notify();
+    }
+
     fn submit_active_secret(&mut self, window: &Window, cx: &mut Context<Self>) {
         let pending_item = self
             .state
@@ -1687,29 +1915,47 @@ impl ChatApp {
         let Some(item) = pending_item else {
             return;
         };
-        let live_val = self.secret_input.read(cx).text().to_owned();
+        let mut live_val = self.secret_input.read(cx).text().to_owned();
         if item.fields.is_empty() {
             if live_val.trim().is_empty() {
+                crate::wire::zeroize_string(&mut live_val);
                 return;
             }
             self.submit_secret_value(item.id, live_val, window, cx);
         } else {
-            let draft = self.state.secret_drafts.entry(item.id.clone()).or_default();
-            if let Some(field) = item.fields.get(self.active_secret_field_index)
-                && !live_val.is_empty()
-            {
-                draft.field_values.insert(field.name.clone(), live_val);
-            }
-            let values = draft.field_values.clone();
-            if values.is_empty() {
-                return;
-            }
+            let mut values = {
+                let draft = self.state.secret_drafts.entry(item.id.clone()).or_default();
+                if let Some(field) = item.fields.get(self.active_secret_field_index)
+                    && !live_val.trim().is_empty()
+                    && let Some(mut old) = draft
+                        .field_values
+                        .insert(field.name.clone(), std::mem::take(&mut live_val))
+                {
+                    crate::wire::zeroize_string(&mut old);
+                }
+                crate::wire::zeroize_string(&mut live_val);
+                let taken = std::mem::take(&mut draft.field_values);
+                if taken.is_empty() {
+                    return;
+                }
+                // Immediately zeroize any remaining draft buffers so failed/disconnected submits
+                // never retain plaintext secrets in memory.
+                draft.clear_and_zero();
+                draft.submitting = true;
+                taken
+            };
+            self.active_secret_field_index = 0;
+            self.secret_input.update(cx, |c, cx| c.clear(window, cx));
             let Some(thread_id) = self.state.selected_thread_id.clone() else {
+                for v in values.values_mut() {
+                    crate::wire::zeroize_string(v);
+                }
+                values.clear();
+                if let Some(draft) = self.state.secret_drafts.get_mut(&item.id) {
+                    draft.submitting = false;
+                }
                 return;
             };
-            draft.submitting = true;
-            draft.error = None;
-            self.secret_input.update(cx, |c, cx| c.clear(window, cx));
             let _ = self
                 .transport_tx
                 .unbounded_send(TransportCommand::AnswerSecretRequest {
@@ -1725,11 +1971,14 @@ impl ChatApp {
     fn submit_secret_value(
         &mut self,
         turn_item_id: String,
-        secret: String,
+        mut secret: String,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        // Clear & zero UI input and any in-memory draft immediately before dispatching.
+        self.secret_input.update(cx, |c, cx| c.clear(window, cx));
         let Some(thread_id) = self.state.selected_thread_id.clone() else {
+            crate::wire::zeroize_string(&mut secret);
             return;
         };
         let draft = self
@@ -1737,10 +1986,8 @@ impl ChatApp {
             .secret_drafts
             .entry(turn_item_id.clone())
             .or_default();
+        draft.clear_and_zero();
         draft.submitting = true;
-        draft.error = None;
-        // Clear & zero UI input immediately before dispatching.
-        self.secret_input.update(cx, |c, cx| c.clear(window, cx));
         let _ = self
             .transport_tx
             .unbounded_send(TransportCommand::AnswerSecretRequest {
@@ -1778,6 +2025,9 @@ impl ChatApp {
         let scrolled_from_top = (-offset_y - delta_y).clamp(0.0, max_y);
         let at_bottom = max_y <= 4.0 || scrolled_from_top >= max_y - 36.0;
         let next_anchored = if delta_y > 0.5 { false } else { at_bottom };
+        if !next_anchored {
+            self.pending_scroll_to_bottom = false;
+        }
         if self.state.scroll_anchored_to_bottom != next_anchored {
             self.state.scroll_anchored_to_bottom = next_anchored;
             self.publish_scroll_dom_state();
@@ -1787,7 +2037,7 @@ impl ChatApp {
 
     fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.state.scroll_anchored_to_bottom = true;
-        self.transcript_scroll.scroll_to_bottom();
+        self.pending_scroll_to_bottom = true;
         self.publish_dom_state();
         cx.notify();
     }
@@ -1969,6 +2219,14 @@ impl ChatApp {
                 },
             );
             crate::web::attribute(
+                "supports-force-stop",
+                if self.state.environment.supports_force_stop {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            crate::web::attribute(
                 "read-only",
                 if self.state.is_read_only() {
                     "true"
@@ -2015,6 +2273,14 @@ impl ChatApp {
                             .first()
                             .and_then(|i| i.request_id.as_deref())
                     })
+                    .unwrap_or(""),
+            );
+            crate::web::attribute(
+                "first-secret-item-id",
+                self.state
+                    .thread
+                    .as_ref()
+                    .and_then(|t| t.pending_secret_requests().first().map(|i| i.id.as_str()))
                     .unwrap_or(""),
             );
             crate::web::attribute(
@@ -2320,9 +2586,7 @@ impl ChatApp {
                     .pr_3()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        }
+                        handle_titlebar_mouse_down(event, window);
                     })
                     .flex()
                     .items_center()
@@ -2773,11 +3037,7 @@ impl ChatApp {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.load_older_history(cx);
                         }))
-                        .child(if loading {
-                            "Loading…"
-                        } else {
-                            s.load_earlier
-                        }),
+                        .child(if loading { s.loading } else { s.load_earlier }),
                 ),
             );
         }
@@ -2823,7 +3083,9 @@ impl ChatApp {
             } else {
                 total_y
             };
-            let win_top = (scroll_top - 900.0).max(0.0);
+            let win_top = (scroll_top - 900.0)
+                .max(0.0)
+                .min((total_y - 1200.0).max(0.0));
             let win_bottom = scroll_top + 1800.0;
 
             let mut acc = 0.0f32;
@@ -2977,10 +3239,59 @@ impl ChatApp {
             .clone()
             .or_else(|| item.title.clone())
             .unwrap_or_else(|| s.approval_needed.to_owned());
-        let req_accept = req_id.clone();
-        let req_session = req_id.clone();
-        let req_always = req_id.clone();
-        let req_decline = req_id.clone();
+        let options_to_render: Vec<(String, String)> = if !item.options.is_empty() {
+            item.options
+                .iter()
+                .map(|o| (o.decision.clone(), o.label.clone()))
+                .collect()
+        } else {
+            vec![
+                ("accept".to_owned(), s.approve.to_owned()),
+                ("acceptForSession".to_owned(), s.allow_session.to_owned()),
+                ("acceptAlways".to_owned(), s.allow_always.to_owned()),
+                ("decline".to_owned(), s.decline.to_owned()),
+            ]
+        };
+
+        let mut btn_row = div().flex().flex_wrap().items_center().gap_2();
+        for (opt_idx, (decision, label)) in options_to_render.into_iter().enumerate() {
+            let req_target = req_id.clone();
+            let decision_click = decision.clone();
+            let is_primary = decision == "accept";
+            let is_danger = matches!(decision.as_str(), "decline" | "cancel");
+            let mut btn = div()
+                .id(SharedString::from(format!(
+                    "approval-opt-{req_id}-{opt_idx}"
+                )))
+                .role(Role::Button)
+                .aria_label(label.clone())
+                .px_2p5()
+                .py_1()
+                .rounded_md()
+                .text_size(px(12.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.respond_approval(req_target.clone(), &decision_click, cx);
+                }))
+                .child(label);
+            btn = if is_primary {
+                btn.px_3()
+                    .bg(rgb(palette.primary))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.primary_fg))
+            } else if is_danger {
+                btn.border_1()
+                    .border_color(rgb(palette.error_border))
+                    .bg(rgb(palette.error_bg))
+                    .text_color(rgb(palette.error_fg))
+            } else {
+                btn.border_1()
+                    .border_color(rgb(palette.border_input))
+                    .bg(rgb(palette.bg_card))
+                    .text_color(rgb(palette.fg_primary))
+            };
+            btn_row = btn_row.child(btn);
+        }
 
         div()
             .w_full()
@@ -3031,88 +3342,7 @@ impl ChatApp {
                         .child(reason),
                 )
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("approve-{req_id}")))
-                            .role(Role::Button)
-                            .aria_label(s.approve)
-                            .px_3()
-                            .py_1()
-                            .rounded_md()
-                            .bg(rgb(palette.primary))
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.primary_fg))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.respond_approval(req_accept.clone(), "accept", cx);
-                            }))
-                            .child(s.approve),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("allow-session-{req_id}")))
-                            .role(Role::Button)
-                            .aria_label(s.allow_session)
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(palette.border_input))
-                            .bg(rgb(palette.bg_card))
-                            .text_size(px(12.))
-                            .text_color(rgb(palette.fg_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.respond_approval(req_session.clone(), "acceptForSession", cx);
-                            }))
-                            .child(s.allow_session),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("allow-always-{req_id}")))
-                            .role(Role::Button)
-                            .aria_label(s.allow_always)
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(palette.border_input))
-                            .bg(rgb(palette.bg_card))
-                            .text_size(px(12.))
-                            .text_color(rgb(palette.fg_primary))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.respond_approval(req_always.clone(), "acceptAlways", cx);
-                            }))
-                            .child(s.allow_always),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("decline-{req_id}")))
-                            .role(Role::Button)
-                            .aria_label(s.decline)
-                            .px_2p5()
-                            .py_1()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(rgb(palette.error_border))
-                            .bg(rgb(palette.error_bg))
-                            .text_size(px(12.))
-                            .text_color(rgb(palette.error_fg))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.respond_approval(req_decline.clone(), "decline", cx);
-                            }))
-                            .child(s.decline),
-                    ),
-            )
+            .child(btn_row)
             .into_any_element()
     }
 
@@ -3129,9 +3359,9 @@ impl ChatApp {
         let step = draft.map_or(0, |d| d.step_index).min(total - 1);
         let question = item.questions.get(step);
         let item_clone = item.clone();
+        let prev_item = item.clone();
+        let next_item = item.clone();
         let dismiss_req_id = req_id.clone();
-        let prev_req_id = req_id.clone();
-        let next_req_id = req_id.clone();
 
         let mut card = div()
             .w_full()
@@ -3305,16 +3535,15 @@ impl ChatApp {
                                     .text_size(px(12.))
                                     .text_color(rgb(palette.fg_primary))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let d = this
-                                            .state
-                                            .user_input_drafts
-                                            .entry(prev_req_id.clone())
-                                            .or_default();
-                                        d.step_index = d.step_index.saturating_sub(1);
-                                        cx.notify();
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.step_user_input(
+                                            &prev_item,
+                                            step.saturating_sub(1),
+                                            window,
+                                            cx,
+                                        );
                                     }))
-                                    .child("← Back"),
+                                    .child(s.back),
                             )
                         })
                         .when(step + 1 < total, |el| {
@@ -3332,16 +3561,15 @@ impl ChatApp {
                                     .text_size(px(12.))
                                     .text_color(rgb(palette.fg_primary))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let d = this
-                                            .state
-                                            .user_input_drafts
-                                            .entry(next_req_id.clone())
-                                            .or_default();
-                                        d.step_index = (d.step_index + 1).min(total - 1);
-                                        cx.notify();
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.step_user_input(
+                                            &next_item,
+                                            (step + 1).min(total - 1),
+                                            window,
+                                            cx,
+                                        );
                                     }))
-                                    .child("Next →"),
+                                    .child(s.next),
                             )
                         }),
                 )
@@ -3387,6 +3615,80 @@ impl ChatApp {
             .unwrap_or_else(|| s.secret_needed.to_owned());
         let reveal_id = item_id.clone();
         let decline_id = item_id.clone();
+        let active_field_idx = if item.fields.is_empty() {
+            0
+        } else {
+            self.active_secret_field_index.min(item.fields.len() - 1)
+        };
+        let active_field_label = item.fields.get(active_field_idx).map(|f| {
+            if f.label.is_empty() {
+                f.name.clone()
+            } else {
+                f.label.clone()
+            }
+        });
+
+        let field_tabs = if item.fields.len() > 1 {
+            let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+            for (f_idx, field) in item.fields.iter().enumerate() {
+                let is_active = f_idx == active_field_idx;
+                let has_val = draft
+                    .and_then(|d| d.field_values.get(&field.name))
+                    .is_some_and(|v| !v.is_empty());
+                let tab_label = if field.label.is_empty() {
+                    field.name.clone()
+                } else {
+                    field.label.clone()
+                };
+                let display = if has_val {
+                    format!("{tab_label} ✓")
+                } else {
+                    tab_label.clone()
+                };
+                let target_item_id = item_id.clone();
+                let all_fields = item.fields.clone();
+                row = row.child(
+                    div()
+                        .id(("secret-field-tab", f_idx))
+                        .role(Role::Button)
+                        .aria_label(tab_label)
+                        .px_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(if is_active {
+                            palette.primary
+                        } else {
+                            palette.border_subtle
+                        }))
+                        .bg(rgb(if is_active {
+                            palette.info_bg
+                        } else {
+                            palette.bg_chip
+                        }))
+                        .text_size(px(11.5))
+                        .text_color(rgb(if is_active {
+                            palette.fg_primary
+                        } else {
+                            palette.fg_secondary
+                        }))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_secret_field(
+                                &target_item_id,
+                                &all_fields,
+                                f_idx,
+                                window,
+                                cx,
+                            );
+                        }))
+                        .child(display),
+                );
+            }
+            Some(row)
+        } else {
+            None
+        };
 
         div()
             .w_full()
@@ -3431,6 +3733,16 @@ impl ChatApp {
                     .text_color(rgb(palette.fg_muted))
                     .child(s.secret_never_saved_hint),
             )
+            .when_some(field_tabs, |el, tabs| el.child(tabs))
+            .when_some(active_field_label, |el, field_label| {
+                el.child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.fg_secondary))
+                        .child(field_label),
+                )
+            })
             .when_some(error, |el, err| {
                 el.child(
                     div()
@@ -3508,11 +3820,7 @@ impl ChatApp {
                                     this.submit_active_secret(window, cx);
                                 }
                             }))
-                            .child(if submitting {
-                                "Saving…"
-                            } else {
-                                s.save_secret
-                            }),
+                            .child(if submitting { s.saving } else { s.save_secret }),
                     ),
             )
             .into_any_element()
@@ -3817,7 +4125,7 @@ impl ChatApp {
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(palette.info_fg))
-                            .child("Editing queued message"),
+                            .child(s.editing_queued),
                     )
                     .child(
                         div()
@@ -4362,6 +4670,7 @@ impl ChatApp {
     fn render_relink_screen(
         &self,
         reason: String,
+        window: &Window,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -4379,12 +4688,18 @@ impl ChatApp {
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
                     .w_full()
                     .flex_shrink_0()
+                    .px_4()
+                    .flex()
+                    .items_center()
+                    .justify_end()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        if event.click_count == 2 {
-                            window.titlebar_double_click();
-                        }
-                    }),
+                        handle_titlebar_mouse_down(event, window);
+                    })
+                    .when_some(
+                        self.render_window_controls(window, palette),
+                        |el, controls| el.child(controls),
+                    ),
             )
             .child(
                 div()
@@ -4565,8 +4880,12 @@ impl Render for ChatApp {
         let palette = self.state.theme.palette();
         if let ConnectionPhase::Revoked { reason } = &self.state.connection {
             return self
-                .render_relink_screen(reason.clone(), palette, cx)
+                .render_relink_screen(reason.clone(), window, palette, cx)
                 .into_any_element();
+        }
+        if self.pending_scroll_to_bottom && self.state.scroll_anchored_to_bottom {
+            self.pending_scroll_to_bottom = false;
+            self.transcript_scroll.scroll_to_bottom();
         }
 
         let s = self.state.locale.strings();
@@ -4658,9 +4977,7 @@ impl Render for ChatApp {
                     .flex_col()
                     .child(
                         div()
-                            .id("thread-heading")
-                            .role(Role::Heading)
-                            .aria_label(title.clone())
+                            .id("thread-header-bar")
                             .h(px(WORKSPACE_TOPBAR_HEIGHT))
                             .flex_shrink_0()
                             .px_5()
@@ -4668,9 +4985,7 @@ impl Render for ChatApp {
                             .border_color(rgb(palette.border_subtle))
                             .window_control_area(WindowControlArea::Drag)
                             .on_mouse_down(MouseButton::Left, |event, window, _| {
-                                if event.click_count == 2 {
-                                    window.titlebar_double_click();
-                                }
+                                handle_titlebar_mouse_down(event, window);
                             })
                             .flex()
                             .items_center()
@@ -4684,6 +4999,9 @@ impl Render for ChatApp {
                                     .min_w_0()
                                     .child(
                                         div()
+                                            .id("thread-heading")
+                                            .role(Role::Heading)
+                                            .aria_label(title.clone())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_size(px(14.))
                                             .text_color(rgb(palette.fg_primary))
@@ -4724,7 +5042,7 @@ impl Render for ChatApp {
                                                 .bg(rgb(palette.warning_bg))
                                                 .text_size(px(11.))
                                                 .text_color(rgb(palette.warning_fg))
-                                                .child("Read-only"),
+                                                .child(s.read_only_badge),
                                         )
                                     })
                                     .when(stale, |el| {
@@ -4738,7 +5056,7 @@ impl Render for ChatApp {
                                                 .bg(rgb(palette.bg_chip))
                                                 .text_size(px(11.))
                                                 .text_color(rgb(palette.fg_muted))
-                                                .child("Stale"),
+                                                .child(s.stale_badge),
                                         )
                                     }),
                             )

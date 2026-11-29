@@ -33,7 +33,7 @@ actions!(
     ]
 );
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ComposerEvent {
     Submit(String),
     SubmitAlternate(String),
@@ -42,6 +42,27 @@ pub enum ComposerEvent {
     NavigateDown,
     AcceptCompletion,
     Escape,
+}
+
+impl std::fmt::Debug for ComposerEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Submit(_) => f.debug_tuple("Submit").field(&"<redacted>").finish(),
+            Self::SubmitAlternate(_) => f
+                .debug_tuple("SubmitAlternate")
+                .field(&"<redacted>")
+                .finish(),
+            Self::Changed { caret_utf16, .. } => f
+                .debug_struct("Changed")
+                .field("text", &"<redacted>")
+                .field("caret_utf16", caret_utf16)
+                .finish(),
+            Self::NavigateUp => f.write_str("NavigateUp"),
+            Self::NavigateDown => f.write_str("NavigateDown"),
+            Self::AcceptCompletion => f.write_str("AcceptCompletion"),
+            Self::Escape => f.write_str("Escape"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +150,14 @@ pub struct Composer {
 }
 
 impl EventEmitter<ComposerEvent> for Composer {}
+
+impl Drop for Composer {
+    fn drop(&mut self) {
+        if self.is_secret {
+            crate::wire::zeroize_string(&mut self.draft);
+        }
+    }
+}
 
 impl Composer {
     pub fn new(focus: FocusHandle) -> Self {
@@ -226,6 +255,9 @@ impl Composer {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        if self.is_secret {
+            crate::wire::zeroize_string(&mut self.draft);
+        }
         self.draft = text;
         let offset = byte_offset(&self.draft, caret_utf16);
         self.anchor = offset;
@@ -241,13 +273,10 @@ impl Composer {
             return;
         }
         if self.is_secret {
-            unsafe {
-                for b in self.draft.as_bytes_mut() {
-                    *b = 0;
-                }
-            }
+            crate::wire::zeroize_string(&mut self.draft);
+        } else {
+            self.draft.clear();
         }
-        self.draft.clear();
         self.anchor = 0;
         self.caret = 0;
         self.marked = None;
@@ -388,6 +417,10 @@ impl EntityInputHandler for Composer {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.is_secret {
+            *actual = None;
+            return None;
+        }
         let bytes = self.bytes(range);
         *actual = Some(self.utf16(bytes.clone()));
         Some(self.draft[bytes].to_owned())

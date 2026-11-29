@@ -13,7 +13,10 @@ use crate::theme::ThemePalette;
 use crate::ui::ChatApp;
 use crate::wire::TurnItem;
 
+#[cfg(target_os = "macos")]
 pub const MONO_FONT: &str = "Menlo";
+#[cfg(not(target_os = "macos"))]
+pub const MONO_FONT: &str = "monospace";
 
 /// Estimates vertical pixel height of a timeline item for viewport windowing on long threads.
 pub fn estimate_item_height(item: &TurnItem, expanded: bool) -> f32 {
@@ -1176,6 +1179,7 @@ fn render_file_change_card(
                                     .text_color(rgb(palette.fg_secondary))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
                                         this.copy_text_to_clipboard(diff_copy.clone(), None, cx);
                                     }))
                                     .child(s.copy),
@@ -1386,14 +1390,18 @@ fn render_dynamic_tool_card(
     palette: ThemePalette,
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
+    let s = app.state.locale.strings();
     let expanded = app.state.expanded_items.contains(&item.id);
+    let loading = app.state.loading_turn_items.contains(&item.id);
     let item_id = item.id.clone();
+    let load_item_id = item.id.clone();
     let name = item
         .tool_name
         .clone()
         .or_else(|| item.title.clone())
         .unwrap_or_else(|| "Tool call".to_owned());
     let output = item.command_output_text();
+    let needs_load = item.output_omitted && output.is_none();
 
     div()
         .w_full()
@@ -1415,7 +1423,7 @@ fn render_dynamic_tool_card(
                 .justify_between()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_item_expanded(item_id.clone(), false, cx);
+                    this.toggle_item_expanded(item_id.clone(), needs_load, cx);
                 }))
                 .child(
                     div()
@@ -1436,7 +1444,49 @@ fn render_dynamic_tool_card(
                 ),
         )
         .when(expanded, |card| {
-            card.when_some(output, |el, out| {
+            card.when(loading, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(palette.border_subtle))
+                        .bg(rgb(palette.bg_code))
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.fg_muted))
+                        .child(s.loading),
+                )
+            })
+            .when(!loading && needs_load, |el| {
+                el.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(rgb(palette.border_subtle))
+                        .bg(rgb(palette.bg_code))
+                        .child(
+                            div()
+                                .id(("load-tool-output", index))
+                                .role(Role::Button)
+                                .aria_label(s.load_output)
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(rgb(palette.border_input))
+                                .bg(rgb(palette.bg_chip))
+                                .text_size(px(12.))
+                                .text_color(rgb(palette.fg_primary))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request_turn_item_load(load_item_id.clone(), cx);
+                                }))
+                                .child(s.load_output),
+                        ),
+                )
+            })
+            .when_some(output, |el, out| {
                 el.child(
                     div()
                         .px_3()

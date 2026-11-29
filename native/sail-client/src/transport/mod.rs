@@ -81,7 +81,7 @@ impl ClientLaunchConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum TransportCommand {
     SelectThread {
         thread_id: String,
@@ -115,6 +115,7 @@ pub enum TransportCommand {
     },
     ForceStopThread {
         thread_id: String,
+        run_id: Option<String>,
     },
     LoadTurnItem {
         thread_id: String,
@@ -152,6 +153,123 @@ pub enum TransportCommand {
     ForceDisconnect,
     CancelThreadStream,
     Shutdown,
+}
+
+impl std::fmt::Debug for TransportCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SelectThread {
+                thread_id,
+                after_sequence,
+            } => f
+                .debug_struct("SelectThread")
+                .field("thread_id", thread_id)
+                .field("after_sequence", after_sequence)
+                .finish(),
+            Self::SendMessage {
+                command_id,
+                thread_id,
+                message_id,
+                ..
+            } => f
+                .debug_struct("SendMessage")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("message_id", message_id)
+                .finish(),
+            Self::SendMessageFull {
+                command_id,
+                thread_id,
+                message_id,
+                ..
+            } => f
+                .debug_struct("SendMessageFull")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("message_id", message_id)
+                .finish(),
+            Self::DispatchCommand { command_id, .. } => f
+                .debug_struct("DispatchCommand")
+                .field("command_id", command_id)
+                .finish(),
+            Self::StopThread {
+                command_id,
+                thread_id,
+                active_run_id,
+                supports_thread_stop,
+            } => f
+                .debug_struct("StopThread")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("active_run_id", active_run_id)
+                .field("supports_thread_stop", supports_thread_stop)
+                .finish(),
+            Self::ForceStopThread { thread_id, run_id } => f
+                .debug_struct("ForceStopThread")
+                .field("thread_id", thread_id)
+                .field("run_id", run_id)
+                .finish(),
+            Self::LoadTurnItem { thread_id, item_id } => f
+                .debug_struct("LoadTurnItem")
+                .field("thread_id", thread_id)
+                .field("item_id", item_id)
+                .finish(),
+            Self::LoadOlderHistory {
+                thread_id,
+                before_cursor,
+            } => f
+                .debug_struct("LoadOlderHistory")
+                .field("thread_id", thread_id)
+                .field("before_cursor", before_cursor)
+                .finish(),
+            Self::SearchProjectEntries {
+                query_id,
+                cwd,
+                query,
+                limit,
+            } => f
+                .debug_struct("SearchProjectEntries")
+                .field("query_id", query_id)
+                .field("cwd", cwd)
+                .field("query", query)
+                .field("limit", limit)
+                .finish(),
+            Self::UploadAttachment {
+                local_id,
+                name,
+                mime_type,
+                bytes,
+            } => f
+                .debug_struct("UploadAttachment")
+                .field("local_id", local_id)
+                .field("name", name)
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
+                .finish(),
+            Self::DeleteAttachment { attachment_id } => f
+                .debug_struct("DeleteAttachment")
+                .field("attachment_id", attachment_id)
+                .finish(),
+            Self::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                answer,
+            } => f
+                .debug_struct("AnswerSecretRequest")
+                .field("thread_id", thread_id)
+                .field("turn_item_id", turn_item_id)
+                .field("answer", answer)
+                .finish(),
+            Self::SubmitCredential { .. } => f
+                .debug_struct("SubmitCredential")
+                .field("credential", &"<redacted>")
+                .finish(),
+            Self::RetryNow => f.write_str("RetryNow"),
+            Self::ForceDisconnect => f.write_str("ForceDisconnect"),
+            Self::CancelThreadStream => f.write_str("CancelThreadStream"),
+            Self::Shutdown => f.write_str("Shutdown"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

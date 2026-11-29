@@ -14,6 +14,37 @@ where
     Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
+/// Overwrites a String's UTF-8 buffer with zeroes using volatile writes and a compiler fence
+/// so dead-store elimination cannot elide secret wiping in release builds.
+pub fn zeroize_string(s: &mut String) {
+    // SAFETY: Overwriting every byte with 0x00 keeps valid UTF-8 before `.clear()`.
+    unsafe {
+        for b in s.as_bytes_mut() {
+            std::ptr::write_volatile(b, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    s.clear();
+}
+
+/// Recursively overwrites every `Value::String` inside a JSON value with volatile zeroes.
+pub fn zeroize_json_value(value: &mut Value) {
+    match value {
+        Value::String(s) => zeroize_string(s),
+        Value::Array(arr) => {
+            for item in arr {
+                zeroize_json_value(item);
+            }
+        }
+        Value::Object(map) => {
+            for val in map.values_mut() {
+                zeroize_json_value(val);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub const ORCHESTRATION_PROTOCOL_VERSION: u32 = 2;
 pub const ORCHESTRATION_PROTOCOL_QUERY_PARAM: &str = "orchestrationProtocol";
 pub const ORCHESTRATION_PROTOCOL_HEADER: &str = "x-t3-orchestration-protocol";
@@ -520,7 +551,10 @@ impl ServerEnvironmentInfo {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let supports_force_stop = caps
-            .and_then(|c| c.get("forceStopThread"))
+            .and_then(|c| {
+                c.get("threadForceStop")
+                    .or_else(|| c.get("forceStopThread"))
+            })
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
@@ -868,6 +902,16 @@ pub struct UserInputQuestion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ApprovalOption {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub decision: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub label: String,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SecretRequestField {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
@@ -1007,6 +1051,8 @@ pub struct TurnItem {
     pub prompt: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub options: Vec<ApprovalOption>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub questions: Vec<UserInputQuestion>,
     // Secret request (NEVER contains secret values — only metadata & status)
@@ -1268,11 +1314,42 @@ impl DispatchMode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum SecretAnswer {
     SaveSingle { secret: String },
     SaveFields { values: HashMap<String, String> },
     Decline,
+}
+
+impl std::fmt::Debug for SecretAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SaveSingle { .. } => f
+                .debug_struct("SaveSingle")
+                .field("secret", &"<redacted>")
+                .finish(),
+            Self::SaveFields { values } => f
+                .debug_struct("SaveFields")
+                .field("field_count", &values.len())
+                .finish(),
+            Self::Decline => f.write_str("Decline"),
+        }
+    }
+}
+
+impl Drop for SecretAnswer {
+    fn drop(&mut self) {
+        match self {
+            Self::SaveSingle { secret } => zeroize_string(secret),
+            Self::SaveFields { values } => {
+                for val in values.values_mut() {
+                    zeroize_string(val);
+                }
+                values.clear();
+            }
+            Self::Decline => {}
+        }
+    }
 }
 
 impl SecretAnswer {
@@ -1310,6 +1387,7 @@ pub fn subscribe_thread_payload(thread_id: &str, after_sequence: Option<u64>) ->
         map.insert("afterSequence".to_owned(), json!(seq));
     }
     map.insert("requestCompletionMarker".to_owned(), json!(true));
+    map.insert("acceptBoundedSnapshot".to_owned(), json!(true));
     Value::Object(map)
 }
 
@@ -1552,15 +1630,11 @@ pub fn build_get_turn_item_payload(thread_id: &str, item_id: &str) -> Value {
     })
 }
 
-pub fn build_force_stop_thread_payload(thread_id: &str) -> Value {
-    json!({ "threadId": thread_id })
-}
-
-pub fn build_get_thread_projection_payload(thread_id: &str, before_cursor: Option<&str>) -> Value {
+pub fn build_force_stop_thread_payload(thread_id: &str, run_id: Option<&str>) -> Value {
     let mut map = serde_json::Map::new();
     map.insert("threadId".to_owned(), json!(thread_id));
-    if let Some(cursor) = before_cursor {
-        map.insert("beforeCursor".to_owned(), json!(cursor));
+    if let Some(run_id) = run_id.filter(|s| !s.trim().is_empty()) {
+        map.insert("runId".to_owned(), json!(run_id));
     }
     Value::Object(map)
 }
@@ -1578,14 +1652,15 @@ pub fn build_attachments_create_upload_url_payload(
     mime_type: &str,
     size_bytes: u64,
 ) -> Value {
+    let normalized_mime = mime_type.trim().to_ascii_lowercase();
     let is_supported_image = matches!(
-        mime_type.to_ascii_lowercase().as_str(),
+        normalized_mime.as_str(),
         "image/png" | "image/jpeg" | "image/gif" | "image/webp"
     );
     json!({
         "type": if is_supported_image { "image" } else { "file" },
         "name": name,
-        "mimeType": mime_type,
+        "mimeType": if is_supported_image { normalized_mime.as_str() } else { mime_type.trim() },
         "sizeBytes": size_bytes.max(1)
     })
 }

@@ -511,8 +511,8 @@ async fn run_wasm_loop(
                                 }
                             }
                         }
-                        TransportCommand::ForceStopThread { thread_id } => {
-                            let step = driver.force_stop_thread(thread_id);
+                        TransportCommand::ForceStopThread { thread_id, run_id } => {
+                            let step = driver.force_stop_thread(thread_id, run_id);
                             for frame in step.outbound {
                                 if socket.send_with_str(&frame.to_json_text()).is_err() {
                                     disconnect_reason = "Connection lost force-stopping thread.".to_owned();
@@ -580,9 +580,16 @@ async fn run_wasm_loop(
                             }
                         }
                         TransportCommand::AnswerSecretRequest { thread_id, turn_item_id, answer } => {
-                            let step = driver.answer_secret_request(thread_id, turn_item_id, &answer);
-                            for frame in step.outbound {
-                                if socket.send_with_str(&frame.to_json_text()).is_err() {
+                            let mut step = driver.answer_secret_request(thread_id, turn_item_id, &answer);
+                            drop(answer);
+                            for mut frame in step.outbound.drain(..) {
+                                let mut payload_text = frame.to_json_text();
+                                if let crate::wire::ClientFrame::Request { payload, .. } = &mut frame {
+                                    crate::wire::zeroize_json_value(payload);
+                                }
+                                let send_res = socket.send_with_str(&payload_text);
+                                crate::wire::zeroize_string(&mut payload_text);
+                                if send_res.is_err() {
                                     disconnect_reason = "Connection lost answering secret request.".to_owned();
                                     break 'session;
                                 }
@@ -895,6 +902,16 @@ async fn fetch_json(
     bearer: Option<&str>,
     body: Option<String>,
 ) -> Result<(u16, String), String> {
+    fetch_json_with_headers(url, method, bearer, body, &[]).await
+}
+
+async fn fetch_json_with_headers(
+    url: &Url,
+    method: &str,
+    bearer: Option<&str>,
+    body: Option<String>,
+    extra_headers: &[(&str, &str)],
+) -> Result<(u16, String), String> {
     let window = web_sys::window().ok_or_else(|| "Browser window unavailable".to_owned())?;
     let init = RequestInit::new();
     init.set_method(method);
@@ -906,6 +923,9 @@ async fn fetch_json(
         headers
             .set("Authorization", &format!("Bearer {tok}"))
             .map_err(|e| format!("{e:?}"))?;
+    }
+    for (name, val) in extra_headers {
+        headers.set(name, val).map_err(|e| format!("{e:?}"))?;
     }
     if let Some(payload) = body {
         headers
@@ -1300,7 +1320,14 @@ fn spawn_wasm_history_fetch(
                 return;
             }
         };
-        match fetch_json(&url, "GET", bearer_token.as_deref(), None).await {
+        let proto_ver = crate::wire::ORCHESTRATION_PROTOCOL_VERSION.to_string();
+        let extra_headers = [(
+            crate::wire::ORCHESTRATION_PROTOCOL_HEADER,
+            proto_ver.as_str(),
+        )];
+        match fetch_json_with_headers(&url, "GET", bearer_token.as_deref(), None, &extra_headers)
+            .await
+        {
             Ok((status, body)) if (200..300).contains(&status) => {
                 let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
                 let (projection, history_cursor, has_more_history) =

@@ -9,13 +9,12 @@ use crate::transport::TransportEvent;
 use crate::wire::{
     AttachmentUploadUrlResult, ChatAttachment, ClientFrame, DispatchMode,
     METHOD_ATTACHMENTS_CREATE_UPLOAD_URL, METHOD_ATTACHMENTS_DELETE, METHOD_DISPATCH_COMMAND,
-    METHOD_FORCE_STOP_THREAD, METHOD_GET_THREAD_PROJECTION, METHOD_GET_TURN_ITEM,
-    METHOD_PROJECTS_SEARCH_ENTRIES, METHOD_SECRETS_ANSWER_REQUEST, METHOD_SERVER_GET_CONFIG,
-    METHOD_SUBSCRIBE_SHELL, METHOD_SUBSCRIBE_THREAD, ModelSelection, ProjectSearchEntry, RpcExit,
-    RpcFailure, SecretAnswer, ServerEnvironmentInfo, ServerFrame, ShellStreamItem,
-    ThreadProjection, ThreadStreamItem, TurnItem, build_attachments_create_upload_url_payload,
-    build_attachments_delete_payload, build_force_stop_thread_payload,
-    build_get_thread_projection_payload, build_get_turn_item_payload,
+    METHOD_FORCE_STOP_THREAD, METHOD_GET_TURN_ITEM, METHOD_PROJECTS_SEARCH_ENTRIES,
+    METHOD_SECRETS_ANSWER_REQUEST, METHOD_SERVER_GET_CONFIG, METHOD_SUBSCRIBE_SHELL,
+    METHOD_SUBSCRIBE_THREAD, ModelSelection, ProjectSearchEntry, RpcExit, RpcFailure, SecretAnswer,
+    ServerEnvironmentInfo, ServerFrame, ShellStreamItem, ThreadStreamItem, TurnItem,
+    build_attachments_create_upload_url_payload, build_attachments_delete_payload,
+    build_force_stop_thread_payload, build_get_turn_item_payload,
     build_message_dispatch_command_full, build_projects_search_entries_payload,
     build_run_interrupt_command, build_secrets_answer_request_payload, build_thread_stop_command,
     subscribe_shell_payload, subscribe_thread_payload,
@@ -33,9 +32,6 @@ enum RequestKind {
     },
     ForceStopThread,
     GetTurnItem {
-        thread_id: String,
-    },
-    LoadOlderHistory {
         thread_id: String,
     },
     SearchProjectEntries {
@@ -333,10 +329,10 @@ impl RpcProtocolDriver {
         self.dispatch_command(command_id, payload)
     }
 
-    pub fn force_stop_thread(&mut self, thread_id: String) -> DriverStep {
+    pub fn force_stop_thread(&mut self, thread_id: String, run_id: Option<String>) -> DriverStep {
         let mut step = DriverStep::default();
         let req_id = self.alloc_id();
-        let payload = build_force_stop_thread_payload(&thread_id);
+        let payload = build_force_stop_thread_payload(&thread_id, run_id.as_deref());
         self.in_flight
             .insert(req_id.clone(), RequestKind::ForceStopThread);
         step.outbound.push(ClientFrame::request(
@@ -355,20 +351,6 @@ impl RpcProtocolDriver {
             .insert(req_id.clone(), RequestKind::GetTurnItem { thread_id });
         step.outbound
             .push(ClientFrame::request(req_id, METHOD_GET_TURN_ITEM, payload));
-        step
-    }
-
-    pub fn load_older_history(&mut self, thread_id: String, before_cursor: String) -> DriverStep {
-        let mut step = DriverStep::default();
-        let req_id = self.alloc_id();
-        let payload = build_get_thread_projection_payload(&thread_id, Some(&before_cursor));
-        self.in_flight
-            .insert(req_id.clone(), RequestKind::LoadOlderHistory { thread_id });
-        step.outbound.push(ClientFrame::request(
-            req_id,
-            METHOD_GET_THREAD_PROJECTION,
-            payload,
-        ));
         step
     }
 
@@ -715,27 +697,6 @@ impl RpcProtocolDriver {
                         step.events.push(TransportEvent::TurnItemLoaded {
                             thread_id,
                             item: Box::new(item),
-                        });
-                    }
-                }
-            }
-            RequestKind::LoadOlderHistory { thread_id } => {
-                if let RpcExit::Success { value } = exit {
-                    let proj_val = value.get("projection").cloned().unwrap_or(value.clone());
-                    if let Ok(projection) = serde_json::from_value::<ThreadProjection>(proj_val) {
-                        let history_cursor = value
-                            .get("historyCursor")
-                            .and_then(Value::as_str)
-                            .map(ToOwned::to_owned);
-                        let has_more_history = value
-                            .get("hasMoreHistory")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        step.events.push(TransportEvent::OlderHistoryLoaded {
-                            thread_id,
-                            projection: Box::new(projection),
-                            history_cursor,
-                            has_more_history,
                         });
                     }
                 }

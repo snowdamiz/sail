@@ -848,22 +848,20 @@ impl std::fmt::Debug for SecretDraft {
 
 impl SecretDraft {
     pub fn clear_and_zero(&mut self) {
-        // Overwrite backing buffers before clearing to minimize lifetime in memory.
-        unsafe {
-            for b in self.single_value.as_bytes_mut() {
-                *b = 0;
-            }
-            for val in self.field_values.values_mut() {
-                for b in val.as_bytes_mut() {
-                    *b = 0;
-                }
-            }
+        crate::wire::zeroize_string(&mut self.single_value);
+        for val in self.field_values.values_mut() {
+            crate::wire::zeroize_string(val);
         }
-        self.single_value.clear();
         self.field_values.clear();
         self.revealed = false;
         self.submitting = false;
         self.error = None;
+    }
+}
+
+impl Drop for SecretDraft {
+    fn drop(&mut self) {
+        self.clear_and_zero();
     }
 }
 
@@ -1697,13 +1695,9 @@ mod tests {
     #[test]
     fn secret_drafts_are_zeroed_on_answer_and_never_formatted_in_debug() {
         let mut state = ChatState::new("Local Sail", Some("t-1".to_owned()));
-        state.secret_drafts.insert(
-            "item-sec".to_owned(),
-            SecretDraft {
-                single_value: "super-secret-token-123".to_owned(),
-                ..Default::default()
-            },
-        );
+        let mut draft = SecretDraft::default();
+        draft.single_value = "super-secret-token-123".to_owned();
+        state.secret_drafts.insert("item-sec".to_owned(), draft);
         let dbg = format!("{:?}", state.secret_drafts);
         assert!(!dbg.contains("super-secret-token-123"));
 

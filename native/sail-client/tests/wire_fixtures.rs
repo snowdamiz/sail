@@ -622,3 +622,131 @@ fn parses_p05_rich_timeline_approvals_secrets_queues_and_history_pages() {
     assert_eq!(fork_cmd["sourcePoint"]["type"], "run");
     assert_eq!(fork_cmd["sourcePoint"]["runId"], "r1");
 }
+
+#[test]
+fn force_stop_capability_secret_redaction_and_wire_contracts() {
+    use sail_client::composer::ComposerEvent;
+    use sail_client::state::SecretDraft;
+    use sail_client::transport::TransportCommand;
+    use sail_client::ui::UiAction;
+    use sail_client::wire::{
+        SecretAnswer, ServerEnvironmentInfo, TurnItem, build_attachments_create_upload_url_payload,
+        build_force_stop_thread_payload, zeroize_json_value, zeroize_string,
+    };
+    use std::collections::HashMap;
+
+    // Real Sail server capability key `threadForceStop` must enable Force Stop.
+    let env = ServerEnvironmentInfo::from_config_value(&json!({
+        "environment": {
+            "environmentId": "env-local",
+            "label": "Local",
+            "capabilities": {
+                "threadStop": true,
+                "threadForceStop": true
+            }
+        }
+    }));
+    assert!(env.supports_thread_stop);
+    assert!(env.supports_force_stop);
+
+    // subscribeThread requests bounded snapshots so older history pagination activates.
+    let sub = sail_client::wire::subscribe_thread_payload("thread-1", None);
+    assert_eq!(sub["threadId"], "thread-1");
+    assert_eq!(sub["requestCompletionMarker"], true);
+    assert_eq!(sub["acceptBoundedSnapshot"], true);
+
+    // Optional runId is forwarded on forceStopThread payload.
+    assert_eq!(
+        build_force_stop_thread_payload("thread-1", Some("run-9")),
+        json!({ "threadId": "thread-1", "runId": "run-9" })
+    );
+    assert_eq!(
+        build_force_stop_thread_payload("thread-1", None),
+        json!({ "threadId": "thread-1" })
+    );
+
+    // Image attachment MIME types are lowercased to satisfy strict schema literals.
+    let img = build_attachments_create_upload_url_payload("SHOT.PNG", "IMAGE/PNG", 128);
+    assert_eq!(img["type"], "image");
+    assert_eq!(img["mimeType"], "image/png");
+    assert_eq!(img["sizeBytes"], 128);
+
+    // Approval requests preserve server-supplied options.
+    let approval: TurnItem = serde_json::from_value(json!({
+        "id": "item-ap-1",
+        "type": "approval_request",
+        "threadId": "thread-1",
+        "ordinal": 1,
+        "status": "in_progress",
+        "requestId": "req-1",
+        "requestKind": "command",
+        "prompt": "Run deploy?",
+        "options": [
+            { "decision": "accept", "label": "Run once" },
+            { "decision": "decline", "label": "Deny", "warning": "Stops deployment" }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(approval.options.len(), 2);
+    assert_eq!(approval.options[0].decision, "accept");
+    assert_eq!(approval.options[0].label, "Run once");
+    assert_eq!(
+        approval.options[1].warning.as_deref(),
+        Some("Stops deployment")
+    );
+
+    // Plaintext secrets MUST NEVER appear in Debug formatting of any type.
+    let sentinel = "SAIL-SUPER-SECRET-TOKEN-9911";
+    let single_answer = SecretAnswer::SaveSingle {
+        secret: sentinel.to_owned(),
+    };
+    assert!(!format!("{single_answer:?}").contains(sentinel));
+
+    let mut fields_map = HashMap::new();
+    fields_map.insert("api_key".to_owned(), sentinel.to_owned());
+    let fields_answer = SecretAnswer::SaveFields { values: fields_map };
+    assert!(!format!("{fields_answer:?}").contains(sentinel));
+
+    let cmd_secret = TransportCommand::AnswerSecretRequest {
+        thread_id: "thread-1".to_owned(),
+        turn_item_id: "item-sec-1".to_owned(),
+        answer: single_answer.clone(),
+    };
+    assert!(!format!("{cmd_secret:?}").contains(sentinel));
+
+    let cmd_cred = TransportCommand::SubmitCredential {
+        credential: sentinel.to_owned(),
+    };
+    assert!(!format!("{cmd_cred:?}").contains(sentinel));
+
+    let ui_act = UiAction::SubmitSecret {
+        turn_item_id: "item-sec-1".to_owned(),
+        secret: sentinel.to_owned(),
+    };
+    assert!(!format!("{ui_act:?}").contains(sentinel));
+
+    let comp_ev = ComposerEvent::Submit(sentinel.to_owned());
+    assert!(!format!("{comp_ev:?}").contains(sentinel));
+    let comp_chg = ComposerEvent::Changed {
+        text: sentinel.to_owned(),
+        caret_utf16: 5,
+    };
+    assert!(!format!("{comp_chg:?}").contains(sentinel));
+
+    let mut draft = SecretDraft::default();
+    draft.single_value = sentinel.to_owned();
+    assert!(!format!("{draft:?}").contains(sentinel));
+    draft.clear_and_zero();
+    assert!(draft.single_value.is_empty());
+
+    // Volatile string & JSON zeroizers clear contents.
+    let mut s = sentinel.to_owned();
+    zeroize_string(&mut s);
+    assert!(s.is_empty());
+
+    let mut payload = json!({
+        "answer": { "type": "save", "secret": sentinel }
+    });
+    zeroize_json_value(&mut payload);
+    assert_eq!(payload["answer"]["secret"], "");
+}
