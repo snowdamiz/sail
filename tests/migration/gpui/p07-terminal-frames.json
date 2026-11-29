@@ -23,6 +23,11 @@
     { "kind": "append", "data": "\u001b[?1049l" },
     { "kind": "append", "data": "\u001b]10;#778899\u0007\u001b]11;#121212\u0007" },
     { "kind": "reset", "data": "fresh\r\n\u001b[?25l" },
-    { "kind": "snapshot" }
+    { "kind": "snapshot" },
+    {
+      "kind": "reset",
+      "data": "\u001b[36m\ue0b0\ue0b1\ue0b2\ue0b3\ue0b4\ue0b5\ue0b6\ue0b7\r\n\ue0b8\ue0b9\ue0ba\ue0bb\ue0bc\ue0bd\ue0be\ue0bf\u001b[0m\u001b[6 q"
+    },
+    { "kind": "append", "data": "\r\n\u001b[1;3mwide 界\u001b[0m\u001b[1 q" }
   ]
 }

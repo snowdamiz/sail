@@ -86,6 +86,8 @@ node tests/migration/gpui/compare-p07-terminal-core.mjs \
 
 This compares every viewport cell, resolved colors, text styles, wrapping, cursor and dirty-row state exactly. It is an engine-state check, not a terminal renderer pixel or interactive PTY qualification.
 
+For an isolated macOS renderer comparison, also build `--example terminal_viewport`, compile the native chat driver above, and add `--viewport native/sail-client/target/debug/examples/terminal_viewport --driver "$scratch/native-chat-driver"` to the comparison command. The Electron fixture draws the same frames using its Canvas renderer; the GPUI fixture draws them in an actual native window. The harness requires consecutive identical captures, extracts the fixed viewport rectangle, converts the native display ICC profile to sRGB, and checks every pixel and each frame region without a tolerance. This fixture does not qualify the interactive drawer or main-window parity.
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 

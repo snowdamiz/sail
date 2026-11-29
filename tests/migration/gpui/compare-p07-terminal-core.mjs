@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as NodeURL from "node:url";
 
 const { values: args } = NodeUtil.parseArgs({
   options: {
@@ -10,10 +11,18 @@ const { values: args } = NodeUtil.parseArgs({
     thread: { type: "string" },
     native: { type: "string" },
     out: { type: "string" },
+    viewport: { type: "string" },
+    driver: { type: "string" },
+    python: { type: "string", default: "python3" },
   },
 });
 for (const name of ["cdp", "thread", "native", "out"])
   NodeAssert.ok(args[name], `Missing --${name}`);
+NodeAssert.equal(
+  Boolean(args.viewport),
+  Boolean(args.driver),
+  "Supply both --viewport and --driver for rendered comparisons",
+);
 NodeAssert.ok(
   ["127.0.0.1", "localhost", "[::1]"].includes(new URL(args.cdp).hostname),
   "Use the isolated Electron development fixture",
@@ -59,10 +68,12 @@ await new Promise((resolve, reject) => {
 });
 
 let incumbent;
+let rendered;
 try {
   const expression = `(async () => {
     const fixture = ${JSON.stringify(fixture)};
     const { GhosttyTerminalCore } = await import('/src/terminal/ghostty/core.ts');
+    const { renderGhosttySnapshot } = await import('/src/terminal/ghostty/renderer.ts');
     const rgb = n => ({ r: n >>> 16 & 255, g: n >>> 8 & 255, b: n & 255 });
     const pack = c => c.r * 65536 + c.g * 256 + c.b;
     const core = await GhosttyTerminalCore.create(fixture.cols, fixture.rows,
@@ -72,11 +83,28 @@ try {
       }, () => {});
     try {
       const states = [];
+      const capturePixels = ${Boolean(args.viewport)};
+      const canvas = document.createElement('canvas');
+      canvas.width = 128 * 4 * 2;
+      canvas.height = 96 * Math.ceil(fixture.steps.length / 4) * 2;
+      const context = canvas.getContext('2d', {colorSpace: 'srgb'});
+      context.fillStyle = '#080808';
+      context.fillRect(0, 0, canvas.width, canvas.height);
       for (const step of fixture.steps) {
         if (step.kind === 'append') core.write(step.data);
         else if (step.kind === 'reset') core.resetAndWrite(step.data);
         else if (step.kind === 'resize') core.resize(step.cols, step.rows, fixture.cellWidth, fixture.cellHeight);
         const frame = core.snapshot();
+        if (capturePixels) {
+          const tile = document.createElement('canvas');
+          tile.width = 256; tile.height = 192;
+          const tileContext = tile.getContext('2d', {colorSpace: 'srgb'});
+          tileContext.scale(2, 2);
+          renderGhosttySnapshot({ context: tileContext, snapshot: frame,
+            metrics: { width: 8, height: 16, baseline: 12 }, fontSize: 12, fontFamily: 'Menlo',
+            padding: 4, forceFull: true, cursorOn: true, focused: true });
+          context.drawImage(tile, (states.length % 4) * 256, Math.floor(states.length / 4) * 192);
+        }
         states.push({
           cols: frame.cols, rows: frame.rows, foreground: pack(frame.foreground), background: pack(frame.background),
           cursor: frame.cursorX < 0 ? null : {col: frame.cursorX, row: frame.cursorY,
@@ -87,10 +115,10 @@ try {
           })),
         });
       }
-      return states;
+      return {states, png: capturePixels ? canvas.toDataURL('image/png').split(',')[1] : null};
     } finally { core.dispose(); }
   })()`;
-  incumbent = await new Promise((resolve, reject) => {
+  const receipt = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Ghostty fixture timed out")), 15_000);
     socket.addEventListener("message", (event) => {
       const message = JSON.parse(event.data);
@@ -114,6 +142,8 @@ try {
       }),
     );
   });
+  incumbent = receipt.states;
+  rendered = receipt.png;
 } finally {
   socket.close();
 }
@@ -145,3 +175,87 @@ console.log(
   `${results.filter((result) => result.pass).length}/${results.length} exact terminal snapshots match`,
 );
 if (!pass) process.exitCode = 1;
+
+if (args.viewport) {
+  NodeAssert.ok(rendered, "Incumbent renderer did not return pixels");
+  const baseline = NodePath.join(out, "electron-terminal-viewport.png");
+  NodeFS.writeFileSync(baseline, Buffer.from(rendered, "base64"));
+  const gridHeight = 96 * Math.ceil(fixture.steps.length / 4);
+  const captures = [0, 1, 2, 3, 4].map((index) => NodePath.join(out, `native-window-${index}.png`));
+  const driver = NodeChildProcess.spawnSync(
+    NodePath.resolve(args.driver),
+    [NodePath.resolve(args.viewport)],
+    {
+      encoding: "utf8",
+      input:
+        [
+          { cmd: "resize", width: 544, height: gridHeight + 64 },
+          ...captures.map((path) => ({ cmd: "capture", path })),
+          { cmd: "quit" },
+        ]
+          .map((command) => JSON.stringify(command))
+          .join("\n") + "\n",
+      timeout: 30_000,
+      maxBuffer: 1024 * 1024,
+    },
+  );
+  NodeAssert.equal(driver.status, 0, driver.stderr || "Native viewport driver failed");
+  const replies = driver.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  NodeAssert.ok(
+    replies[0]?.ready && replies.slice(1).every((reply) => reply.ok),
+    "Native viewport capture failed",
+  );
+  const candidatePng = NodePath.join(out, "gpui-terminal-viewport.png");
+  const crop = NodeChildProcess.spawnSync(
+    args.python,
+    [
+      NodeURL.fileURLToPath(new URL("./normalize-native-viewport.py", import.meta.url)),
+      "--size",
+      "1088",
+      String((gridHeight + 64) * 2),
+      "--rect",
+      "32",
+      "96",
+      "1056",
+      String(96 + gridHeight * 2),
+      "--out",
+      candidatePng,
+      ...captures,
+    ],
+    { stdio: "inherit" },
+  );
+  NodeAssert.equal(crop.status, 0, "Native viewport crop failed");
+  const spec = NodePath.join(out, "viewport-spec.json");
+  NodeFS.writeFileSync(
+    spec,
+    JSON.stringify(
+      {
+        surface: "terminal-viewport-fixtures",
+        viewport: { width: 512, height: 96 * Math.ceil(fixture.steps.length / 4) },
+        components: fixture.steps.map((step, index) => ({
+          id: `frame-${index}-${step.kind}`,
+          rect: { x: (index % 4) * 128, y: Math.floor(index / 4) * 96, width: 128, height: 96 },
+        })),
+      },
+      null,
+      2,
+    ),
+  );
+  const comparison = NodeChildProcess.spawnSync(
+    args.python,
+    [
+      NodeURL.fileURLToPath(new URL("./region-parity.py", import.meta.url)),
+      baseline,
+      candidatePng,
+      "--spec",
+      spec,
+      "--out",
+      NodePath.join(out, "pixel-audit"),
+    ],
+    { stdio: "inherit" },
+  );
+  if (comparison.status !== 0) process.exitCode = 1;
+}

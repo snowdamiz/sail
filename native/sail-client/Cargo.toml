@@ -18,6 +18,10 @@ cc = "1.12"
 name = "terminal_snapshot"
 required-features = ["ghostty-native"]
 
+[[example]]
+name = "terminal_viewport"
+required-features = ["ghostty-native"]
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
