@@ -3,6 +3,7 @@ pub mod connection;
 pub mod deeplink;
 pub mod diff_panel;
 pub mod dpop;
+pub mod file_editor;
 pub mod i18n;
 pub mod icons;
 pub mod keybindings;
