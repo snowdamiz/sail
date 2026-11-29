@@ -127,6 +127,16 @@ const validateSuppliedTransferCoordinates = Effect.fn(
       });
     }
   }
+  if (effectiveDirection === "boat_to_local" && input.target?.environmentId !== undefined) {
+    const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+    const descriptor = yield* serverEnvironment.getDescriptor;
+    if (input.target.environmentId !== descriptor.environmentId) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: `boat_to_local transfer target.environmentId (${input.target.environmentId}) must match the local environment (${descriptor.environmentId}).`,
+      });
+    }
+  }
 });
 
 function assertRecordMatchesSuppliedCoordinates(
@@ -180,15 +190,22 @@ function assertRecordMatchesSuppliedCoordinates(
         }),
       );
     }
+    if (input.target.kind === "boat" && record.destinationMachineId !== input.target.machineId) {
+      return Effect.fail(
+        new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Session transfer '${record.transferId}' already exists for target machine '${record.destinationMachineId ?? "unresolved"}', not '${input.target.machineId}'.`,
+        }),
+      );
+    }
     if (
-      input.target.kind === "boat" &&
-      record.destinationMachineId !== null &&
-      record.destinationMachineId !== input.target.machineId
+      input.target.environmentId !== undefined &&
+      record.destinationEnvironmentId !== input.target.environmentId
     ) {
       return Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: `Session transfer '${record.transferId}' already exists for target machine '${record.destinationMachineId}', not '${input.target.machineId}'.`,
+          message: `Session transfer '${record.transferId}' already exists for target environment '${record.destinationEnvironmentId ?? "unresolved"}', not '${input.target.environmentId}'.`,
         }),
       );
     }

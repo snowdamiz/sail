@@ -2956,6 +2956,15 @@ const make = Effect.gen(function* () {
         );
       }
     }
+    if (input.direction === "boat_to_local" && input.target.environmentId !== undefined) {
+      const localEnv = yield* serverEnvironment.getDescriptor;
+      if (input.target.environmentId !== localEnv.environmentId) {
+        return yield* toSessionTransferError(
+          "invalid_request",
+          `boat_to_local transfer target.environmentId (${input.target.environmentId}) must match the local environment (${localEnv.environmentId}).`,
+        );
+      }
+    }
 
     const boatAccess = yield* input.target.kind === "boat"
       ? getMachineProxyAccess({
@@ -4683,6 +4692,17 @@ const make = Effect.gen(function* () {
         transferId,
       );
     }
+    if (
+      input.direction === "boat_to_local" &&
+      input.target.environmentId !== undefined &&
+      input.target.environmentId !== localEnv.environmentId
+    ) {
+      return yield* toSessionTransferError(
+        "invalid_request",
+        `boat_to_local transfer target.environmentId (${input.target.environmentId}) must match the local environment (${localEnv.environmentId}).`,
+        transferId,
+      );
+    }
 
     // Idempotent retry by transferId.
     const existingById = yield* repository
@@ -4999,6 +5019,16 @@ const make = Effect.gen(function* () {
         return yield* toSessionTransferError(
           "invalid_request",
           `local_to_boat transfer sourceEnvironmentId (${input.sourceEnvironmentId}) must match the local environment (${localEnv.environmentId}).`,
+          input.transferId,
+        );
+      }
+    }
+    if (input.direction === "boat_to_local" && input.target.environmentId !== undefined) {
+      const localEnv = yield* serverEnvironment.getDescriptor;
+      if (input.target.environmentId !== localEnv.environmentId) {
+        return yield* toSessionTransferError(
+          "invalid_request",
+          `boat_to_local transfer target.environmentId (${input.target.environmentId}) must match the local environment (${localEnv.environmentId}).`,
           input.transferId,
         );
       }

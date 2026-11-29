@@ -4252,6 +4252,47 @@ describe("SessionTransferCoordinator", () => {
   );
 
   it.effect(
+    "rejects boat_to_local preflight and start when target.environmentId does not match the local environment",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        const mismatchedEnvId = EnvironmentId.make("env-different-local-target");
+
+        yield* Effect.gen(function* () {
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+          const preflightError = yield* Effect.flip(
+            coordinator.preflight({
+              direction: "boat_to_local",
+              sourceEnvironmentId: BOAT_ENV_ID,
+              sourceThreadId: BOAT_THREAD_ID,
+              target: { kind: "local", environmentId: mismatchedEnvId },
+            }),
+          );
+          expect(preflightError).toBeInstanceOf(SessionTransferError);
+          expect(preflightError.code).toBe("invalid_request");
+          expect(preflightError.message).toContain(mismatchedEnvId);
+
+          const startError = yield* Effect.flip(
+            coordinator.start({
+              direction: "boat_to_local",
+              sourceEnvironmentId: BOAT_ENV_ID,
+              sourceThreadId: BOAT_THREAD_ID,
+              target: { kind: "local", environmentId: mismatchedEnvId },
+            }),
+          );
+          expect(startError).toBeInstanceOf(SessionTransferError);
+          expect(startError.code).toBe("invalid_request");
+          expect(startError.message).toContain(mismatchedEnvId);
+
+          expect(harness.calls.boatInvoke).toHaveLength(0);
+          const listed = yield* coordinator.list({ activeOnly: false });
+          expect(listed.transfers).toHaveLength(0);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
     "rejects mismatched local_to_boat sourceEnvironmentId before joining an in-flight keyed start",
     () =>
       Effect.gen(function* () {

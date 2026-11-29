@@ -1575,3 +1575,349 @@ it.effect(
       expect(harness.startCalls).toHaveLength(1);
     }),
 );
+
+it.effect(
+  "enforces target.environmentId alignment on persisted replays and concurrent start winners for both boat and local targets",
+  () =>
+    Effect.gen(function* () {
+      const boatEnvA = EnvironmentId.make("env-boat-target-a");
+      const boatEnvB = EnvironmentId.make("env-boat-target-b");
+      const otherLocalEnv = EnvironmentId.make("env-local-other");
+
+      const persistedBoatRecord: SessionTransferRecord = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-replay-boat-env"),
+          direction: "local_to_boat",
+          sourceEnvironmentId: LOCAL_ENV_ID,
+          sourceThreadId: CALLER_THREAD_ID,
+          target: {
+            kind: "boat",
+            machineId: TrimmedNonEmptyString.make("machine-1"),
+            environmentId: boatEnvA,
+          },
+        },
+        10,
+      );
+      const persistedBoatUnresolvedEnvRecord: SessionTransferRecord = {
+        ...makeTransferRecord(
+          {
+            transferId: SessionTransferId.make("tx-replay-boat-env-null"),
+            direction: "local_to_boat",
+            sourceEnvironmentId: LOCAL_ENV_ID,
+            sourceThreadId: CALLER_THREAD_ID,
+            target: {
+              kind: "boat",
+              machineId: TrimmedNonEmptyString.make("machine-1"),
+            },
+          },
+          11,
+        ),
+        destinationEnvironmentId: null,
+      };
+      const persistedLocalRecord: SessionTransferRecord = makeTransferRecord(
+        {
+          transferId: SessionTransferId.make("tx-replay-local-env"),
+          direction: "boat_to_local",
+          sourceEnvironmentId: BOAT_ENV_ID,
+          sourceThreadId: BOAT_THREAD_ID,
+          target: { kind: "local", environmentId: LOCAL_ENV_ID },
+        },
+        12,
+      );
+      const persistedLocalOtherEnvRecord: SessionTransferRecord = {
+        ...makeTransferRecord(
+          {
+            transferId: SessionTransferId.make("tx-replay-local-env-other"),
+            direction: "boat_to_local",
+            sourceEnvironmentId: BOAT_ENV_ID,
+            sourceThreadId: BOAT_THREAD_ID,
+            target: { kind: "local" },
+          },
+          13,
+        ),
+        destinationEnvironmentId: otherLocalEnv,
+      };
+      const persistedLocalUnresolvedEnvRecord: SessionTransferRecord = {
+        ...makeTransferRecord(
+          {
+            transferId: SessionTransferId.make("tx-replay-local-env-null"),
+            direction: "boat_to_local",
+            sourceEnvironmentId: BOAT_ENV_ID,
+            sourceThreadId: BOAT_THREAD_ID,
+            target: { kind: "local" },
+          },
+          14,
+        ),
+        destinationEnvironmentId: null,
+      };
+
+      const replayHarness = yield* makeBoatsHarness({
+        initialRecords: [
+          persistedBoatRecord,
+          persistedBoatUnresolvedEnvRecord,
+          persistedLocalRecord,
+          persistedLocalOtherEnvRecord,
+          persistedLocalUnresolvedEnvRecord,
+        ],
+      });
+
+      // Probe 1: Persisted replay (local_to_boat, Boat target) with mismatched or unresolved target.environmentId.
+      const replayBoatMismatch = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        transferId: persistedBoatRecord.transferId,
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1", environmentId: boatEnvB },
+      });
+      expect(replayBoatMismatch.isFailure).toBe(true);
+      expect(replayBoatMismatch.result.code).toBe("invalid_request");
+      expect(replayBoatMismatch.result.message).toContain(boatEnvA);
+      expect(replayBoatMismatch.result.message).toContain(boatEnvB);
+
+      const replayBoatNullMismatch = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        transferId: persistedBoatUnresolvedEnvRecord.transferId,
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1", environmentId: boatEnvB },
+      });
+      expect(replayBoatNullMismatch.isFailure).toBe(true);
+      expect(replayBoatNullMismatch.result.code).toBe("invalid_request");
+      expect(replayBoatNullMismatch.result.message).toContain("unresolved");
+      expect(replayBoatNullMismatch.result.message).toContain(boatEnvB);
+
+      // Matching and omitted target.environmentId still succeed cleanly on Boat replay.
+      const replayBoatMatch = yield* replayHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        transferId: persistedBoatRecord.transferId,
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1", environmentId: boatEnvA },
+      });
+      expect(replayBoatMatch.isFailure).toBe(false);
+      expect(replayBoatMatch.result.replayed).toBe(true);
+      expect(replayBoatMatch.result.transferId).toBe(persistedBoatRecord.transferId);
+
+      const replayBoatOmitted = yield* replayHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        transferId: persistedBoatUnresolvedEnvRecord.transferId,
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+      });
+      expect(replayBoatOmitted.isFailure).toBe(false);
+      expect(replayBoatOmitted.result.replayed).toBe(true);
+      expect(replayBoatOmitted.result.transferId).toBe(persistedBoatUnresolvedEnvRecord.transferId);
+
+      // Probe 2: Persisted replay (boat_to_local, Local target) with mismatched target.environmentId.
+      // 2a. Caller supplies non-local environment B against record targeting local environment A.
+      const replayLocalNonLocalEnv = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        transferId: persistedLocalRecord.transferId,
+        direction: "boat_to_local",
+        target: { kind: "local", environmentId: otherLocalEnv },
+      });
+      expect(replayLocalNonLocalEnv.isFailure).toBe(true);
+      expect(replayLocalNonLocalEnv.result.code).toBe("invalid_request");
+      expect(replayLocalNonLocalEnv.result.message).toContain(otherLocalEnv);
+
+      // 2b. Caller supplies valid local environment B against persisted record targeting otherLocalEnv (or null),
+      // exercising assertRecordMatchesSuppliedCoordinates directly for local targets.
+      const replayLocalRecordMismatch = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        transferId: persistedLocalOtherEnvRecord.transferId,
+        direction: "boat_to_local",
+        target: { kind: "local", environmentId: LOCAL_ENV_ID },
+      });
+      expect(replayLocalRecordMismatch.isFailure).toBe(true);
+      expect(replayLocalRecordMismatch.result.code).toBe("invalid_request");
+      expect(replayLocalRecordMismatch.result.message).toContain(otherLocalEnv);
+      expect(replayLocalRecordMismatch.result.message).toContain(LOCAL_ENV_ID);
+
+      const replayLocalNullMismatch = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        transferId: persistedLocalUnresolvedEnvRecord.transferId,
+        direction: "boat_to_local",
+        target: { kind: "local", environmentId: LOCAL_ENV_ID },
+      });
+      expect(replayLocalNullMismatch.isFailure).toBe(true);
+      expect(replayLocalNullMismatch.result.code).toBe("invalid_request");
+      expect(replayLocalNullMismatch.result.message).toContain("unresolved");
+      expect(replayLocalNullMismatch.result.message).toContain(LOCAL_ENV_ID);
+
+      // Up-front preflight/start validation rejects mismatched boat_to_local target.environmentId too.
+      const preflightBadLocalTarget = yield* replayHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        action: "preflight",
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+        target: { kind: "local", environmentId: otherLocalEnv },
+      });
+      expect(preflightBadLocalTarget.isFailure).toBe(true);
+      expect(preflightBadLocalTarget.result.code).toBe("invalid_request");
+      expect(preflightBadLocalTarget.result.message).toContain(otherLocalEnv);
+
+      // Matching and omitted target.environmentId still succeed cleanly on Local replay.
+      const replayLocalMatch = yield* replayHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        transferId: persistedLocalRecord.transferId,
+        direction: "boat_to_local",
+        target: { kind: "local", environmentId: LOCAL_ENV_ID },
+      });
+      expect(replayLocalMatch.isFailure).toBe(false);
+      expect(replayLocalMatch.result.replayed).toBe(true);
+      expect(replayLocalMatch.result.transferId).toBe(persistedLocalRecord.transferId);
+
+      const replayLocalOmitted = yield* replayHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        transferId: persistedLocalRecord.transferId,
+        direction: "boat_to_local",
+        target: { kind: "local" },
+      });
+      expect(replayLocalOmitted.isFailure).toBe(false);
+      expect(replayLocalOmitted.result.replayed).toBe(true);
+      expect(replayLocalOmitted.result.transferId).toBe(persistedLocalRecord.transferId);
+
+      expect(replayHarness.preflightCalls).toHaveLength(0);
+      expect(replayHarness.startCalls).toHaveLength(0);
+
+      // Probe 3: Concurrent start winner (local_to_boat, Boat target) returning environment A (or null)
+      // when caller supplied target.environmentId = B.
+      const racedBoatEnvHarness = yield* makeBoatsHarness({
+        startHandler: (input) =>
+          Effect.succeed(
+            makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: CALLER_THREAD_ID,
+                target: {
+                  kind: "boat",
+                  machineId: TrimmedNonEmptyString.make("machine-1"),
+                  environmentId: boatEnvA,
+                },
+              },
+              20,
+            ),
+          ),
+      });
+
+      const racedBoatMismatch = yield* racedBoatEnvHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1", environmentId: boatEnvB },
+        requestId: "raced-boat-env-mismatch",
+      });
+      expect(racedBoatMismatch.isFailure).toBe(true);
+      expect(racedBoatMismatch.result.code).toBe("invalid_request");
+      expect(racedBoatMismatch.result.message).toContain(boatEnvA);
+      expect(racedBoatMismatch.result.message).toContain(boatEnvB);
+      expect(racedBoatEnvHarness.startCalls).toHaveLength(1);
+
+      // Matching target.environmentId = A and omitted target.environmentId succeed on start.
+      const racedBoatMatch = yield* racedBoatEnvHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1", environmentId: boatEnvA },
+        requestId: "raced-boat-env-match",
+      });
+      expect(racedBoatMatch.isFailure).toBe(false);
+      expect(racedBoatMatch.result.replayed).toBe(false);
+
+      const racedBoatOmitted = yield* racedBoatEnvHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "local_to_boat",
+        target: { kind: "boat", machineId: "machine-1" },
+        requestId: "raced-boat-env-omitted",
+      });
+      expect(racedBoatOmitted.isFailure).toBe(false);
+      expect(racedBoatOmitted.result.replayed).toBe(false);
+
+      // Probe 4: Concurrent start winner (boat_to_local, Local target) returning environment A (or null)
+      // when caller supplied target.environmentId = B (LOCAL_ENV_ID).
+      const racedLocalEnvHarness = yield* makeBoatsHarness({
+        startHandler: (input) =>
+          Effect.succeed({
+            ...makeTransferRecord(
+              {
+                ...(input.transferId !== undefined ? { transferId: input.transferId } : {}),
+                direction: "boat_to_local",
+                sourceEnvironmentId: BOAT_ENV_ID,
+                sourceThreadId: BOAT_THREAD_ID,
+                target: { kind: "local" },
+              },
+              30,
+            ),
+            destinationEnvironmentId: otherLocalEnv,
+          }),
+      });
+
+      const racedLocalMismatch = yield* racedLocalEnvHarness.call<{
+        readonly code: string;
+        readonly message: string;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+        target: { kind: "local", environmentId: LOCAL_ENV_ID },
+        requestId: "raced-local-env-mismatch",
+      });
+      expect(racedLocalMismatch.isFailure).toBe(true);
+      expect(racedLocalMismatch.result.code).toBe("invalid_request");
+      expect(racedLocalMismatch.result.message).toContain(otherLocalEnv);
+      expect(racedLocalMismatch.result.message).toContain(LOCAL_ENV_ID);
+      expect(racedLocalEnvHarness.startCalls).toHaveLength(1);
+
+      // Matching local target.environmentId and omitted target.environmentId succeed on start.
+      const normalLocalStartHarness = yield* makeBoatsHarness();
+      const localStartMatch = yield* normalLocalStartHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+        target: { kind: "local", environmentId: LOCAL_ENV_ID },
+        requestId: "local-env-start-match",
+      });
+      expect(localStartMatch.isFailure).toBe(false);
+      expect(localStartMatch.result.replayed).toBe(false);
+
+      const localStartOmitted = yield* normalLocalStartHarness.call<{
+        readonly transferId: SessionTransferId;
+        readonly replayed: boolean;
+      }>("t3_session_transfer", {
+        direction: "boat_to_local",
+        sourceEnvironmentId: BOAT_ENV_ID,
+        sourceThreadId: BOAT_THREAD_ID,
+        target: { kind: "local" },
+        requestId: "local-env-start-omitted",
+      });
+      expect(localStartOmitted.isFailure).toBe(false);
+      expect(localStartOmitted.result.replayed).toBe(false);
+    }),
+);
