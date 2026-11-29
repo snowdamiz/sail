@@ -24,7 +24,7 @@ use crate::icons::{
     ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_RIGHT,
     ICON_CIRCLE_ARROW_UP, ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN,
     ICON_EXTERNAL_LINK, ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE,
-    ICON_KEYBOARD, ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM,
+    ICON_KEYBOARD, ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT,
     ICON_PANEL_LEFT_CLOSE, ICON_PANEL_RIGHT, ICON_PAPERCLIP, ICON_PENCIL, ICON_SAILBOAT,
     ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN,
     ICON_SUBMIT_ARROW, ICON_SUN, ICON_X, icon, sail_brand_mark,
@@ -57,6 +57,37 @@ use crate::{FONT, NextFocus, PreviousFocus};
 /// Matches `--workspace-topbar-height: 52px` in `apps/web/src/index.css`
 /// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
 const WORKSPACE_TOPBAR_HEIGHT: f32 = 52.0;
+const SIDEBAR_TRIGGER_SIZE: f32 = 28.0;
+
+fn sidebar_control_inset(macos: bool, fullscreen: bool) -> f32 {
+    if macos && !fullscreen { 90. } else { 12. }
+}
+
+fn sidebar_titlebar_positions(macos: bool, fullscreen: bool) -> (f32, f32) {
+    let inset = sidebar_control_inset(macos, fullscreen);
+    (inset + 1., inset + SIDEBAR_TRIGGER_SIZE + 12.)
+}
+
+fn sidebar_control_contains(
+    position: gpui::Point<gpui::Pixels>,
+    macos: bool,
+    fullscreen: bool,
+) -> bool {
+    let (left, _) = sidebar_titlebar_positions(macos, fullscreen);
+    let top = (WORKSPACE_TOPBAR_HEIGHT - SIDEBAR_TRIGGER_SIZE) / 2.;
+    position.x >= px(left)
+        && position.x < px(left + SIDEBAR_TRIGGER_SIZE)
+        && position.y >= px(top)
+        && position.y < px(top + SIDEBAR_TRIGGER_SIZE)
+}
+
+pub(crate) fn workspace_header_left(window: &Window, sidebar_collapsed: bool) -> gpui::Pixels {
+    if sidebar_collapsed {
+        px(sidebar_titlebar_positions(cfg!(target_os = "macos"), window.is_fullscreen()).1)
+    } else {
+        px(20.)
+    }
+}
 
 /// Mirrors `providerInstanceInitials` in `@t3tools/client-runtime/state/provider-instance-display`:
 /// first letter of up to two words (e.g. "Replay Demo" -> "RD"), or first two letters of a single word.
@@ -129,8 +160,21 @@ fn render_provider_instance_icon(
         .into_any_element()
 }
 
-fn handle_titlebar_mouse_down(event: &gpui::MouseDownEvent, window: &mut Window) {
+fn handle_titlebar_mouse_down(
+    event: &gpui::MouseDownEvent,
+    window: &mut Window,
+    has_sidebar_control: bool,
+) {
     if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    if has_sidebar_control
+        && sidebar_control_contains(
+            event.position,
+            cfg!(target_os = "macos"),
+            window.is_fullscreen(),
+        )
+    {
         return;
     }
     if cfg!(target_os = "macos") {
@@ -3464,7 +3508,6 @@ impl ChatApp {
             }
         }
 
-        let macos_traffic_light_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
         let is_desktop = !cfg!(target_arch = "wasm32");
 
         div()
@@ -3481,39 +3524,15 @@ impl ChatApp {
                 div()
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
                     .flex_shrink_0()
-                    .pl(if macos_traffic_light_inset {
-                        px(78.)
-                    } else {
-                        px(12.)
-                    })
+                    .pl(workspace_header_left(window, true))
                     .pr_3()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        handle_titlebar_mouse_down(event, window);
+                        handle_titlebar_mouse_down(event, window, true);
                     })
                     .flex()
                     .items_center()
-                    .gap(if is_desktop { px(8.) } else { px(12.) })
-                    .child(
-                        div()
-                            .id("sidebar-toggle-btn")
-                            .role(Role::Button)
-                            .aria_label("Toggle sidebar")
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded_lg()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
-                                cx.notify();
-                            }))
-                            .child(icon(ICON_PANEL_LEFT_CLOSE, 16., palette.fg_sidebar_icon)),
-                    )
+                    .gap_1()
                     .child(
                         div()
                             .flex()
@@ -3532,17 +3551,15 @@ impl ChatApp {
                     .when(is_desktop, |bar| {
                         bar.child(
                             div()
-                                .ml_auto()
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
                                 .child(
                                     div()
                                         .id("nav-back-btn")
                                         .role(Role::Button)
                                         .aria_label("Back")
-                                        .w(px(24.))
-                                        .h(px(24.))
+                                        .w(px(28.))
+                                        .h(px(28.))
                                         .rounded_md()
                                         .flex()
                                         .items_center()
@@ -3555,15 +3572,15 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.navigate_back(window, cx);
                                         }))
-                                        .child(icon(ICON_ARROW_LEFT, 14., palette.fg_muted)),
+                                        .child(icon(ICON_ARROW_LEFT, 16., palette.fg_muted)),
                                 )
                                 .child(
                                     div()
                                         .id("nav-forward-btn")
                                         .role(Role::Button)
                                         .aria_label("Forward")
-                                        .w(px(24.))
-                                        .h(px(24.))
+                                        .w(px(28.))
+                                        .h(px(28.))
                                         .rounded_md()
                                         .flex()
                                         .items_center()
@@ -3576,7 +3593,7 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.navigate_forward(window, cx);
                                         }))
-                                        .child(icon(ICON_ARROW_RIGHT, 14., palette.fg_muted)),
+                                        .child(icon(ICON_ARROW_RIGHT, 16., palette.fg_muted)),
                                 ),
                         )
                     }),
@@ -6333,7 +6350,7 @@ impl ChatApp {
                     .justify_end()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        handle_titlebar_mouse_down(event, window);
+                        handle_titlebar_mouse_down(event, window, false);
                     })
                     .when_some(
                         self.render_window_controls(window, palette),
@@ -6523,6 +6540,54 @@ impl ChatApp {
             )
     }
 
+    fn render_sidebar_control(
+        &self,
+        id: &'static str,
+        window: &Window,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let collapsed = self.state.sidebar_collapsed;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(if collapsed {
+                "Expand sidebar"
+            } else {
+                "Toggle sidebar"
+            })
+            .occlude()
+            .absolute()
+            .left(px(sidebar_titlebar_positions(
+                cfg!(target_os = "macos"),
+                window.is_fullscreen(),
+            )
+            .0))
+            .top(px((WORKSPACE_TOPBAR_HEIGHT - SIDEBAR_TRIGGER_SIZE) / 2.))
+            .w(px(SIDEBAR_TRIGGER_SIZE))
+            .h(px(SIDEBAR_TRIGGER_SIZE))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
+                cx.notify();
+            }))
+            .child(icon(
+                if collapsed {
+                    ICON_PANEL_LEFT
+                } else {
+                    ICON_PANEL_LEFT_CLOSE
+                },
+                16.,
+                palette.fg_primary,
+            ))
+    }
+
     pub(crate) fn render_window_controls(
         &self,
         window: &Window,
@@ -6621,6 +6686,7 @@ impl Render for ChatApp {
         }
 
         let palette = self.state.theme.palette();
+        let sidebar_collapsed = self.state.sidebar_collapsed;
         if let ConnectionPhase::Revoked { reason } = &self.state.connection {
             return self
                 .render_relink_screen(reason.clone(), window, palette, cx)
@@ -6761,11 +6827,11 @@ impl Render for ChatApp {
                             .id("thread-header-bar")
                             .h(px(WORKSPACE_TOPBAR_HEIGHT))
                             .flex_shrink_0()
-                            .pl_5()
+                            .pl(workspace_header_left(window, self.state.sidebar_collapsed))
                             .pr(px(13.))
                             .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                                handle_titlebar_mouse_down(event, window);
+                            .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                                handle_titlebar_mouse_down(event, window, sidebar_collapsed);
                             })
                             .flex()
                             .items_center()
@@ -6777,34 +6843,6 @@ impl Render for ChatApp {
                                     .items_center()
                                     .gap_3()
                                     .min_w_0()
-                                    .when(self.state.sidebar_collapsed, |el| {
-                                        el.child(
-                                            div()
-                                                .id("sidebar-expand-btn")
-                                                .role(Role::Button)
-                                                .aria_label("Expand sidebar")
-                                                .w(px(28.))
-                                                .h(px(28.))
-                                                .rounded_lg()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                                .cursor_pointer()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.state.sidebar_collapsed = false;
-                                                    cx.notify();
-                                                }))
-                                                .child(icon(
-                                                    ICON_PANEL_LEFT_CLOSE,
-                                                    16.,
-                                                    palette.fg_muted,
-                                                )),
-                                        )
-                                    })
                                     .when_some(project_title, |el, proj| {
                                         el.child(
                                             div()
@@ -7064,6 +7102,7 @@ impl Render for ChatApp {
                     .child(self.render_composer_dock(palette, cx))
                     .into_any_element()
             })
+            .child(self.render_sidebar_control("sidebar-toggle-btn", window, palette, cx))
             .when_some(
                 self.render_notification_toasts(palette, cx),
                 |root, toasts| root.child(toasts),
@@ -7117,6 +7156,28 @@ fn guess_mime_type(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsed_sidebar_reserves_native_titlebar_controls() {
+        assert_eq!(sidebar_titlebar_positions(true, false), (91., 130.));
+        assert_eq!(sidebar_titlebar_positions(true, true), (13., 52.));
+        assert_eq!(sidebar_titlebar_positions(false, false), (13., 52.));
+        assert!(sidebar_control_contains(
+            gpui::point(px(105.), px(26.)),
+            true,
+            false
+        ));
+        assert!(!sidebar_control_contains(
+            gpui::point(px(80.), px(26.)),
+            true,
+            false
+        ));
+        assert!(!sidebar_control_contains(
+            gpui::point(px(130.), px(26.)),
+            true,
+            false
+        ));
+    }
 
     #[test]
     fn detects_at_mentions_at_caret_boundaries() {

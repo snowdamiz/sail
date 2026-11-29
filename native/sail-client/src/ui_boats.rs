@@ -5,12 +5,12 @@
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::icons::{
-    ICON_CHEVRON_RIGHT, ICON_ELLIPSIS, ICON_PANEL_LEFT_CLOSE, ICON_PLUS, ICON_SAILBOAT,
-    ICON_SERVER, ICON_SETTINGS_2, icon, sail_brand_mark,
+    ICON_CHEVRON_RIGHT, ICON_ELLIPSIS, ICON_PLUS, ICON_SAILBOAT, ICON_SERVER, ICON_SETTINGS_2,
+    icon, sail_brand_mark,
 };
 use crate::state::SettingsSection;
 use crate::theme::ThemePalette;
-use crate::ui::ChatApp;
+use crate::ui::{ChatApp, workspace_header_left};
 
 impl ChatApp {
     /// Inline banner rendered at the top of a forwarded Boat thread when its host machine is
@@ -647,7 +647,7 @@ impl ChatApp {
                     .id("boats-workspace-header")
                     .h(px(52.0))
                     .flex_shrink_0()
-                    .pl_5()
+                    .pl(workspace_header_left(window, self.state.sidebar_collapsed))
                     .pr_3()
                     .border_b_1()
                     .border_color(rgb(palette.border_subtle))
@@ -660,27 +660,6 @@ impl ChatApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(self.state.sidebar_collapsed, |el| {
-                                el.child(
-                                    div()
-                                        .id("boats-sidebar-expand-btn")
-                                        .role(Role::Button)
-                                        .aria_label("Expand sidebar")
-                                        .w(px(28.0))
-                                        .h(px(28.0))
-                                        .rounded_lg()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.state.sidebar_collapsed = false;
-                                            cx.notify();
-                                        }))
-                                        .child(icon(ICON_PANEL_LEFT_CLOSE, 16.0, palette.fg_muted)),
-                                )
-                            })
                             .child(sail_brand_mark(16.0))
                             .child(
                                 div()

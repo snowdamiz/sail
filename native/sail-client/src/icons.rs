@@ -114,6 +114,7 @@ pub const ICON_MIC: &str = "icons/mic.svg";
 pub const ICON_MOON: &str = "icons/moon.svg";
 pub const ICON_PALETTE: &str = "icons/palette.svg";
 pub const ICON_PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
+pub const ICON_PANEL_LEFT: &str = "icons/panel-left.svg";
 pub const ICON_PANEL_LEFT_CLOSE: &str = "icons/panel-left-close.svg";
 pub const ICON_PANEL_RIGHT: &str = "icons/panel-right.svg";
 pub const ICON_PANELS_TOP_LEFT: &str = "icons/panels-top-left.svg";
@@ -190,6 +191,7 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_MOON,
     ICON_PALETTE,
     ICON_PANEL_BOTTOM,
+    ICON_PANEL_LEFT,
     ICON_PANEL_LEFT_CLOSE,
     ICON_PANEL_RIGHT,
     ICON_PANELS_TOP_LEFT,
@@ -227,6 +229,9 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ),
         ICON_SUBMIT_ARROW => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"/></svg>"##,
+        ),
+        ICON_PANEL_LEFT => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##,
         ),
         ICON_PANEL_LEFT_CLOSE => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>"##,
