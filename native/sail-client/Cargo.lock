@@ -4421,6 +4421,7 @@ name = "sail-client"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "futures-channel",
  "futures-util",
  "gpui",
@@ -4428,8 +4429,10 @@ dependencies = [
  "gpui_web",
  "js-sys",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite",
  "unicode-segmentation",

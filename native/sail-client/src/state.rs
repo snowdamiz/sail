@@ -9,14 +9,33 @@ use std::ops::RangeInclusive;
 
 use serde_json::Value;
 
+use crate::connection::{
+    CloudAccountState, ConnectionCatalogDocument, ConnectionRoute, RelayHostRegistration,
+    SshTargetConfig, merge_learned_routes,
+};
+use crate::deeplink::DeepLinkAction;
 use crate::i18n::Locale;
-use crate::persistence::{PersistedClientState, load_state, save_state};
+use crate::keybindings::{KeymapState, default_keybinding_descriptors};
+use crate::notifications::{NotificationMode, NotificationState, ToastSeverity};
+use crate::palette::{
+    PaletteCandidate, PaletteCategory, PaletteItemAction, RankedPaletteItem,
+    rank_palette_candidates,
+};
+use crate::persistence::{
+    CredentialStore, PersistedClientState, is_shared_preference_key, load_credentials, load_state,
+    save_credentials, save_state,
+};
 use crate::theme::ThemeMode;
+use crate::transport::TransportCommand;
 use crate::wire::{
     AuthSessionState, ChatAttachment, ConversationMessage, DomainEvent, ModelSelection,
     OrchestrationRun, ProjectSearchEntry, ProjectShell, RpcFailure, RuntimeRequest,
     ServerEnvironmentInfo, ShellSnapshot, ShellStreamItem, ThreadProjection, ThreadShell,
     ThreadStreamItem, TurnItem, VisibleTurnItem,
+};
+use crate::wire_p06::{
+    BoatMachineEntry, BoatStreamEvent, ScheduledTaskEntry, ScheduledTaskStreamEvent,
+    ServerConfigSnapshot, ServerConfigStreamItem, VcsRefEntry, VcsWorktreeEntry,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -218,6 +237,22 @@ impl ShellState {
             b.updated_at
                 .cmp(&a.updated_at)
                 .then_with(|| b.created_at.cmp(&a.created_at))
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        threads
+    }
+
+    pub fn settled_threads(&self) -> Vec<&ThreadShell> {
+        let mut threads: Vec<&ThreadShell> = self
+            .threads
+            .iter()
+            .filter(|t| {
+                t.deleted_at.is_none() && (t.settled_at.is_some() || t.archived_at.is_some())
+            })
+            .collect();
+        threads.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
                 .then_with(|| b.id.cmp(&a.id))
         });
         threads
@@ -835,6 +870,82 @@ pub enum ActivePopover {
     ThreadDetailsMenu,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsSection {
+    #[default]
+    General,
+    Appearance,
+    Chat,
+    Keybindings,
+    Providers,
+    Automations,
+    Projects,
+    Environments,
+}
+
+impl SettingsSection {
+    pub const ALL: &'static [SettingsSection] = &[
+        SettingsSection::General,
+        SettingsSection::Appearance,
+        SettingsSection::Chat,
+        SettingsSection::Keybindings,
+        SettingsSection::Providers,
+        SettingsSection::Automations,
+        SettingsSection::Projects,
+        SettingsSection::Environments,
+    ];
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Appearance => "appearance",
+            Self::Chat => "chat",
+            Self::Keybindings => "keybindings",
+            Self::Providers => "providers",
+            Self::Automations => "automations",
+            Self::Projects => "projects",
+            Self::Environments => "environments",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "appearance" | "theme" => Self::Appearance,
+            "chat" | "composer" => Self::Chat,
+            "keybindings" | "shortcuts" => Self::Keybindings,
+            "providers" | "integrations" => Self::Providers,
+            "automations" | "scheduled" | "scheduled-tasks" => Self::Automations,
+            "projects" | "worktrees" => Self::Projects,
+            "environments" | "connections" | "hosts" => Self::Environments,
+            _ => Self::General,
+        }
+    }
+
+    pub fn label(self, locale: Locale) -> &'static str {
+        let p = locale.p06();
+        match self {
+            Self::General => p.general,
+            Self::Appearance => p.appearance,
+            Self::Chat => p.chat,
+            Self::Keybindings => p.keybindings,
+            Self::Providers => p.providers,
+            Self::Automations => p.automations,
+            Self::Projects => p.projects,
+            Self::Environments => p.environments,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ActiveModal {
+    #[default]
+    None,
+    CommandPalette,
+    Settings(SettingsSection),
+    Boats,
+    Projects,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UserInputDraft {
     pub step_index: usize,
@@ -989,6 +1100,38 @@ pub struct ChatState {
     pub active_popover: ActivePopover,
     pub pending_fork_target_id: Option<String>,
     pub scroll_anchored_to_bottom: bool,
+    // P06 modals, navigation, palette, keymap, synced prefs, environments, worktrees, boats, automations, notifications
+    pub active_modal: ActiveModal,
+    pub settings_search_query: String,
+    pub nav_back_stack: Vec<String>,
+    pub nav_forward_stack: Vec<String>,
+    pub show_settled_threads: bool,
+    pub selected_project_id: Option<String>,
+    pub palette_query: String,
+    pub palette_selected_index: usize,
+    pub palette_results: Vec<RankedPaletteItem>,
+    pub keymap: KeymapState,
+    pub rebinding_command: Option<String>,
+    pub rebind_conflict: Option<String>,
+    pub catalog: ConnectionCatalogDocument,
+    pub credentials: CredentialStore,
+    pub active_server_url: String,
+    pub route_verification_error: Option<String>,
+    pub vcs_refs_by_cwd: HashMap<String, Vec<VcsRefEntry>>,
+    pub vcs_worktrees_by_cwd: HashMap<String, Vec<VcsWorktreeEntry>>,
+    pub worktree_busy_cwd: Option<String>,
+    pub worktree_status: Option<String>,
+    pub boats_phase: String,
+    pub boats_machines: Vec<BoatMachineEntry>,
+    pub boats_error: Option<String>,
+    pub boats_waking_machine_id: Option<String>,
+    pub forwarded_boat_machine_id: Option<String>,
+    pub scheduled_tasks: Vec<ScheduledTaskEntry>,
+    pub scheduled_tasks_loaded: bool,
+    pub notifications: NotificationState,
+    pub window_focused: bool,
+    pub pending_deep_link: Option<DeepLinkAction>,
+    pub server_config_revision: u64,
 }
 
 impl ChatState {
@@ -1012,8 +1155,25 @@ impl ChatState {
         state_dir: Option<String>,
     ) -> Self {
         let persisted = load_state(state_dir.as_deref());
+        let credentials = load_credentials(state_dir.as_deref());
         let theme = theme_override.or(persisted.theme).unwrap_or(system_theme);
-        let locale = locale_override.unwrap_or(persisted.locale);
+        let synced_locale = persisted
+            .sync_client_preferences
+            .then(|| {
+                persisted
+                    .synced_preferences
+                    .get_str("language")
+                    .and_then(Locale::parse)
+            })
+            .flatten();
+        let locale = locale_override
+            .or(synced_locale)
+            .unwrap_or(persisted.locale);
+        let mut keymap = KeymapState::default();
+        keymap.apply_server_rules(&persisted.keybindings);
+        let catalog = persisted.catalog.clone();
+        let notifications = NotificationState::default();
+        let sidebar_collapsed = persisted.sidebar_collapsed;
         let thread = initial_thread_id.as_deref().map(ThreadState::new);
         Self {
             server_label: server_label.into(),
@@ -1040,7 +1200,7 @@ impl ChatState {
             mention_query_id: 0,
             mention_results: Vec::new(),
             mention_selected_index: 0,
-            sidebar_collapsed: false,
+            sidebar_collapsed,
             expanded_work_groups: HashSet::new(),
             expanded_items: HashSet::new(),
             loading_turn_items: HashSet::new(),
@@ -1053,12 +1213,50 @@ impl ChatState {
             active_popover: ActivePopover::None,
             pending_fork_target_id: None,
             scroll_anchored_to_bottom: true,
+            active_modal: ActiveModal::None,
+            settings_search_query: String::new(),
+            nav_back_stack: Vec::new(),
+            nav_forward_stack: Vec::new(),
+            show_settled_threads: false,
+            selected_project_id: None,
+            palette_query: String::new(),
+            palette_selected_index: 0,
+            palette_results: Vec::new(),
+            keymap,
+            rebinding_command: None,
+            rebind_conflict: None,
+            catalog,
+            credentials,
+            active_server_url: String::new(),
+            route_verification_error: None,
+            vcs_refs_by_cwd: HashMap::new(),
+            vcs_worktrees_by_cwd: HashMap::new(),
+            worktree_busy_cwd: None,
+            worktree_status: None,
+            boats_phase: "disabled".to_owned(),
+            boats_machines: Vec::new(),
+            boats_error: None,
+            boats_waking_machine_id: None,
+            forwarded_boat_machine_id: None,
+            scheduled_tasks: Vec::new(),
+            scheduled_tasks_loaded: false,
+            notifications,
+            window_focused: true,
+            pending_deep_link: None,
+            server_config_revision: 0,
         }
     }
 
     pub fn persist_preferences(&mut self) {
         self.persisted.locale = self.locale;
+        self.persisted.sidebar_collapsed = self.sidebar_collapsed;
+        self.persisted.keybindings = self.keymap.overrides.values().cloned().collect();
+        self.persisted.catalog = self.catalog.clone();
         save_state(&self.persisted, self.state_dir.as_deref());
+    }
+
+    pub fn persist_credentials(&self) {
+        save_credentials(&self.credentials, self.state_dir.as_deref());
     }
 
     pub fn set_theme(&mut self, theme: ThemeMode) {
@@ -1250,14 +1448,29 @@ impl ChatState {
     }
 
     pub fn select_thread(&mut self, thread_id: String) -> bool {
+        self.select_thread_with_history(thread_id, true)
+    }
+
+    pub fn select_thread_with_history(&mut self, thread_id: String, record_history: bool) -> bool {
         if self.selected_thread_id.as_deref() == Some(thread_id.as_str()) {
+            self.notifications.mark_thread_read(&thread_id);
             return false;
+        }
+        if record_history && let Some(prev_id) = self.selected_thread_id.clone() {
+            if self.nav_back_stack.last().map(String::as_str) != Some(prev_id.as_str()) {
+                self.nav_back_stack.push(prev_id);
+                if self.nav_back_stack.len() > 50 {
+                    self.nav_back_stack.remove(0);
+                }
+            }
+            self.nav_forward_stack.clear();
         }
         if let Some(prev) = self.thread.take()
             && prev.projection.is_some()
         {
             self.thread_cache.insert(prev.thread_id.clone(), prev);
         }
+        self.notifications.mark_thread_read(&thread_id);
         self.selected_thread_id = Some(thread_id.clone());
         let next = self
             .thread_cache
@@ -1307,6 +1520,14 @@ impl ChatState {
     pub fn mark_live(&mut self) {
         self.connection = ConnectionPhase::Live;
         self.error_banner = None;
+        if let Some(active_id) = self.catalog.active_environment_id.clone()
+            && let Some(entry) = self.catalog.get_mut(&active_id)
+            && entry.revoked
+        {
+            entry.revoked = false;
+            entry.revoked_reason = None;
+            self.persist_preferences();
+        }
     }
 
     pub fn mark_disconnected(&mut self, attempt: u32, reason: String, offline: bool) {
@@ -1504,6 +1725,607 @@ impl ChatState {
         }
         self.stop_in_flight = false;
         self.error_banner = Some(failure.display_message());
+    }
+
+    // ── P06 Navigation History ──────────────────────────────────────────────────────────────
+
+    pub fn can_go_back(&self) -> bool {
+        !self.nav_back_stack.is_empty()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        !self.nav_forward_stack.is_empty()
+    }
+
+    pub fn navigate_back(&mut self) -> Option<String> {
+        let target = self.nav_back_stack.pop()?;
+        if let Some(curr) = self.selected_thread_id.clone() {
+            self.nav_forward_stack.push(curr);
+        }
+        self.select_thread_with_history(target.clone(), false);
+        Some(target)
+    }
+
+    pub fn navigate_forward(&mut self) -> Option<String> {
+        let target = self.nav_forward_stack.pop()?;
+        if let Some(curr) = self.selected_thread_id.clone() {
+            self.nav_back_stack.push(curr);
+        }
+        self.select_thread_with_history(target.clone(), false);
+        Some(target)
+    }
+
+    // ── P06 Modals & Command Palette ────────────────────────────────────────────────────────
+
+    pub fn open_modal(&mut self, modal: ActiveModal) {
+        self.active_popover = ActivePopover::None;
+        self.rebinding_command = None;
+        self.rebind_conflict = None;
+        self.active_modal = modal;
+        if modal == ActiveModal::CommandPalette {
+            self.palette_query.clear();
+            self.palette_selected_index = 0;
+            self.refresh_palette_results();
+        } else if modal == ActiveModal::Projects && self.selected_project_id.is_none() {
+            self.selected_project_id = self.shell.projects.first().map(|p| p.id.clone());
+        }
+    }
+
+    pub fn close_modal(&mut self) {
+        self.active_modal = ActiveModal::None;
+        self.rebinding_command = None;
+        self.rebind_conflict = None;
+    }
+
+    pub fn set_palette_query(&mut self, query: String) {
+        self.palette_query = query;
+        self.palette_selected_index = 0;
+        self.refresh_palette_results();
+    }
+
+    pub fn move_palette_selection(&mut self, delta: isize) {
+        let len = self.palette_results.len();
+        if len == 0 {
+            self.palette_selected_index = 0;
+            return;
+        }
+        let next = (self.palette_selected_index as isize + delta).rem_euclid(len as isize);
+        self.palette_selected_index = next as usize;
+    }
+
+    pub fn refresh_palette_results(&mut self) {
+        let mut candidates: Vec<PaletteCandidate> = Vec::new();
+        let locale = self.locale;
+        let is_mac = cfg!(target_os = "macos");
+
+        for project in &self.shell.projects {
+            candidates.push(PaletteCandidate {
+                id: format!("project:{}", project.id),
+                category: PaletteCategory::Project,
+                title: project.title.clone(),
+                subtitle: Some(project.workspace_root.clone()),
+                keywords: vec![project.workspace_root.clone()],
+                shortcut: None,
+                activity_at_ms: None,
+                action: PaletteItemAction::OpenProject {
+                    project_id: project.id.clone(),
+                },
+            });
+        }
+
+        for thread in &self.shell.threads {
+            if thread.deleted_at.is_some() {
+                continue;
+            }
+            let project_title = self
+                .shell
+                .project_by_id(&thread.project_id)
+                .map(|p| p.title.clone());
+            let mut keywords = Vec::new();
+            if let Some(branch) = &thread.branch {
+                keywords.push(branch.clone());
+            }
+            if let Some(proj) = &project_title {
+                keywords.push(proj.clone());
+            }
+            candidates.push(PaletteCandidate {
+                id: format!("thread:{}", thread.id),
+                category: PaletteCategory::Thread,
+                title: if thread.title.trim().is_empty() {
+                    thread.id.clone()
+                } else {
+                    thread.title.clone()
+                },
+                subtitle: project_title,
+                keywords,
+                shortcut: None,
+                activity_at_ms: None,
+                action: PaletteItemAction::OpenThread {
+                    thread_id: thread.id.clone(),
+                },
+            });
+        }
+
+        for (cwd, worktrees) in &self.vcs_worktrees_by_cwd {
+            let project_id = self
+                .shell
+                .projects
+                .iter()
+                .find(|p| &p.workspace_root == cwd)
+                .map(|p| p.id.clone())
+                .unwrap_or_else(|| cwd.clone());
+            for wt in worktrees {
+                let branch = wt.branch.clone().unwrap_or_else(|| "detached".to_owned());
+                candidates.push(PaletteCandidate {
+                    id: format!("worktree:{}", wt.path),
+                    category: PaletteCategory::Worktree,
+                    title: branch.clone(),
+                    subtitle: Some(wt.path.clone()),
+                    keywords: vec![cwd.clone(), wt.path.clone(), branch],
+                    shortcut: None,
+                    activity_at_ms: None,
+                    action: PaletteItemAction::OpenWorktree {
+                        project_id: project_id.clone(),
+                        path: wt.path.clone(),
+                    },
+                });
+            }
+        }
+
+        for env in &self.catalog.entries {
+            let route_badge = env
+                .primary_route()
+                .map(|r| r.kind().slug().to_owned())
+                .unwrap_or_else(|| "offline".to_owned());
+            candidates.push(PaletteCandidate {
+                id: format!("env:{}", env.environment_id),
+                category: PaletteCategory::Environment,
+                title: env.label.clone(),
+                subtitle: Some(format!("{} · {route_badge}", env.environment_id)),
+                keywords: vec![env.environment_id.clone(), route_badge],
+                shortcut: None,
+                activity_at_ms: env.last_connected_at_ms,
+                action: PaletteItemAction::SwitchEnvironment {
+                    environment_id: env.environment_id.clone(),
+                },
+            });
+        }
+
+        for desc in default_keybinding_descriptors() {
+            let sc = self.keymap.display_shortcut(&desc.command, is_mac);
+            candidates.push(PaletteCandidate {
+                id: format!("cmd:{}", desc.command),
+                category: PaletteCategory::Command,
+                title: desc.label.clone(),
+                subtitle: Some(desc.category.clone()),
+                keywords: vec![desc.command.clone(), desc.category.clone()],
+                shortcut: (!sc.is_empty()).then_some(sc),
+                activity_at_ms: None,
+                action: PaletteItemAction::RunCommand {
+                    command_id: desc.command,
+                },
+            });
+        }
+
+        for section in SettingsSection::ALL {
+            candidates.push(PaletteCandidate {
+                id: format!("settings:{}", section.slug()),
+                category: PaletteCategory::Setting,
+                title: format!("{} › {}", locale.p06().settings, section.label(locale)),
+                subtitle: Some(section.slug().to_owned()),
+                keywords: vec!["settings".to_owned(), section.slug().to_owned()],
+                shortcut: None,
+                activity_at_ms: None,
+                action: PaletteItemAction::OpenSettingsSection {
+                    section: section.slug().to_owned(),
+                },
+            });
+        }
+
+        self.palette_results = rank_palette_candidates(&candidates, &self.palette_query, 0, 40);
+        if self.palette_selected_index >= self.palette_results.len() {
+            self.palette_selected_index = 0;
+        }
+    }
+
+    // ── P06 Synced vs Device-Local Preferences ──────────────────────────────────────────────
+
+    pub fn set_sync_client_preferences(&mut self, enabled: bool) {
+        self.persisted.sync_client_preferences = enabled;
+        self.persist_preferences();
+    }
+
+    pub fn set_notification_mode(&mut self, mode: NotificationMode) {
+        self.persisted.notification_mode = mode;
+        self.persist_preferences();
+    }
+
+    pub fn set_in_app_notifications(&mut self, enabled: bool) {
+        self.persisted.in_app_notifications_enabled = enabled;
+        self.persist_preferences();
+    }
+
+    /// Updates a preference key. Only keys in `SHARED_PREFERENCE_KEYS` emit a
+    /// `server.updateSettings({ writeClientPreferences })` RPC when `sync_client_preferences`
+    /// is enabled; device-local settings (`theme`, `notification_mode`, etc.) stay local.
+    pub fn update_synced_preference(
+        &mut self,
+        key: &str,
+        value: Value,
+    ) -> Option<TransportCommand> {
+        if !is_shared_preference_key(key) {
+            return None;
+        }
+        if key == "language"
+            && let Some(code) = value.as_str()
+            && let Some(parsed) = Locale::parse(code)
+        {
+            self.locale = parsed;
+        }
+        let write = self
+            .persisted
+            .synced_preferences
+            .set_shared_value(key, value)?;
+        self.persist_preferences();
+        if !self.persisted.sync_client_preferences {
+            return None;
+        }
+        let (writer_id, sequence, changes) = write;
+        Some(TransportCommand::UpdateClientPreferences {
+            writer_id,
+            sequence,
+            changes,
+            initialize: None,
+        })
+    }
+
+    pub fn synced_pref_str(&self, key: &str, default: &str) -> String {
+        self.persisted
+            .synced_preferences
+            .get_str(key)
+            .unwrap_or(default)
+            .to_owned()
+    }
+
+    pub fn synced_pref_bool(&self, key: &str, default: bool) -> bool {
+        self.persisted.synced_preferences.get_bool(key, default)
+    }
+
+    pub fn apply_server_preferences(
+        &mut self,
+        revision: u64,
+        values: &serde_json::Map<String, Value>,
+    ) {
+        if !self.persisted.sync_client_preferences {
+            return;
+        }
+        let changed = self
+            .persisted
+            .synced_preferences
+            .reconcile_server_snapshot(revision, values);
+        if changed {
+            if let Some(code) = self.persisted.synced_preferences.get_str("language")
+                && let Some(parsed) = Locale::parse(code)
+            {
+                self.locale = parsed;
+            }
+            self.persist_preferences();
+        }
+    }
+
+    pub fn apply_server_config_snapshot(&mut self, snapshot: ServerConfigSnapshot) {
+        self.apply_environment(snapshot.environment);
+        self.server_config_revision = self
+            .server_config_revision
+            .max(snapshot.client_preferences_revision);
+        self.apply_server_preferences(
+            snapshot.client_preferences_revision,
+            &snapshot.client_preferences_values,
+        );
+        self.keymap.apply_server_rules(&snapshot.keybindings);
+
+        // Learn shareable direct endpoints without adding loopback or downgrading HTTPS tokens.
+        if !snapshot.direct_endpoints.is_empty()
+            && let Some(active_id) = self.catalog.active_environment_id.clone()
+            && let Some(entry) = self.catalog.get_mut(&active_id)
+            && let Some(active_route) = entry.primary_route().cloned()
+            && let Some(merged) =
+                merge_learned_routes(entry, &active_route, &snapshot.direct_endpoints, false)
+        {
+            entry.routes = merged;
+        }
+        self.persist_preferences();
+    }
+
+    pub fn apply_server_config_event(&mut self, item: ServerConfigStreamItem) {
+        match item {
+            ServerConfigStreamItem::Snapshot(snapshot) => {
+                self.apply_server_config_snapshot(snapshot);
+            }
+            ServerConfigStreamItem::KeybindingsUpdated { keybindings } => {
+                self.keymap.apply_server_rules(&keybindings);
+                self.persist_preferences();
+            }
+            ServerConfigStreamItem::SettingsUpdated { revision, values } => {
+                self.server_config_revision = self.server_config_revision.max(revision);
+                self.apply_server_preferences(revision, &values);
+            }
+            ServerConfigStreamItem::ProvidersUpdated { providers } => {
+                self.environment.providers = providers;
+            }
+            ServerConfigStreamItem::Unknown => {}
+        }
+    }
+
+    // ── P06 Keybindings ─────────────────────────────────────────────────────────────────────
+
+    pub fn rebind_command(&mut self, command: &str, key: &str) -> Result<TransportCommand, String> {
+        let previous = self.keymap.overrides.get(command).cloned();
+        let conflict = self.keymap.find_conflict(command, key);
+        self.rebind_conflict =
+            conflict.map(|other| format!("{} {other}", self.locale.p06().conflict_warning));
+        let rule = self
+            .keymap
+            .rebind(command, key)
+            .ok_or_else(|| format!("Invalid keybinding shortcut: {key}"))?;
+        self.rebinding_command = None;
+        self.status_toast = Some(self.locale.p06().keybinding_saved.to_owned());
+        self.persist_preferences();
+        Ok(TransportCommand::UpsertKeybinding {
+            rule,
+            replace: previous,
+        })
+    }
+
+    pub fn reset_keybinding(&mut self, command: &str) -> Option<TransportCommand> {
+        let existing = self.keymap.reset_command(command)?;
+        self.rebind_conflict = None;
+        self.persist_preferences();
+        Some(TransportCommand::RemoveKeybinding { rule: existing })
+    }
+
+    // ── P06 Multi-Environment Catalog, Direct Pairing, Cloud Relay & Revocation ─────────────
+
+    pub fn ensure_active_catalog_entry(&mut self, server_url: &str, environment_id: Option<&str>) {
+        self.active_server_url = server_url.to_owned();
+        let env_id = environment_id
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                self.environment
+                    .environment_id
+                    .clone()
+                    .filter(|id| !id.is_empty())
+            })
+            .unwrap_or_else(|| {
+                url::Url::parse(server_url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| format!("env-{h}")))
+                    .unwrap_or_else(|| "env-local".to_owned())
+            });
+        let label = self
+            .environment
+            .label
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.server_label.clone());
+        let prev_revoked = self
+            .catalog
+            .get(&env_id)
+            .map(|e| (e.revoked, e.revoked_reason.clone()));
+        let route = ConnectionRoute::bearer(format!("direct:{env_id}"), server_url, None);
+        self.catalog.upsert_direct_environment(
+            env_id.clone(),
+            label,
+            route,
+            self.session.scopes.clone(),
+        );
+        if let Some((true, reason)) = prev_revoked
+            && let Some(entry) = self.catalog.get_mut(&env_id)
+        {
+            entry.revoked = true;
+            entry.revoked_reason = reason;
+        }
+        if self.catalog.active_environment_id.is_none() {
+            self.catalog.active_environment_id = Some(env_id);
+        }
+        self.persist_preferences();
+    }
+
+    pub fn pair_direct_environment(
+        &mut self,
+        environment_id: String,
+        label: String,
+        http_base_url: String,
+        ssh_target: Option<SshTargetConfig>,
+        token: Option<String>,
+    ) {
+        let route_id = format!("direct:{environment_id}");
+        let mut route = match ssh_target {
+            Some(target) => ConnectionRoute::ssh(&route_id, target),
+            None => ConnectionRoute::bearer(&route_id, &http_base_url, None),
+        };
+        if let crate::connection::RouteTransport::Ssh {
+            forwarded_http_base_url,
+            ..
+        } = &mut route.transport
+            && !http_base_url.is_empty()
+        {
+            *forwarded_http_base_url = Some(http_base_url);
+        }
+        if let Some(tok) = token {
+            self.credentials.set_token(&environment_id, &route.id, tok);
+            self.persist_credentials();
+        }
+        self.catalog.upsert_direct_environment(
+            environment_id.clone(),
+            label,
+            route,
+            vec![
+                crate::wire::SCOPE_ORCHESTRATION_READ.to_owned(),
+                crate::wire::SCOPE_ORCHESTRATION_OPERATE.to_owned(),
+            ],
+        );
+        self.catalog.active_environment_id = Some(environment_id);
+        self.persist_preferences();
+    }
+
+    pub fn switch_cloud_account(
+        &mut self,
+        account: CloudAccountState,
+        relay_hosts: Vec<RelayHostRegistration>,
+    ) {
+        self.catalog
+            .switch_cloud_account(account, relay_hosts, false);
+        self.persist_preferences();
+    }
+
+    pub fn revoke_active_environment(&mut self, reason: String) {
+        if let Some(env_id) = self.catalog.active_environment_id.clone() {
+            self.catalog.revoke_environment(&env_id, reason.clone());
+            self.credentials.clear_environment(&env_id);
+            self.persist_credentials();
+        }
+        self.mark_revoked(reason);
+        self.persist_preferences();
+    }
+
+    pub fn has_revoked_active_environment(&self) -> bool {
+        self.connection.is_revoked()
+            || self
+                .catalog
+                .active_entry()
+                .is_some_and(|entry| entry.revoked)
+    }
+
+    // ── P06 Worktrees, Boats, Automations & Notifications ───────────────────────────────────
+
+    pub fn apply_vcs_refs(
+        &mut self,
+        cwd: String,
+        refs: Vec<VcsRefEntry>,
+        worktrees: Vec<VcsWorktreeEntry>,
+    ) {
+        self.vcs_refs_by_cwd.insert(cwd.clone(), refs);
+        self.vcs_worktrees_by_cwd.insert(cwd.clone(), worktrees);
+        if self.worktree_busy_cwd.as_deref() == Some(cwd.as_str()) {
+            self.worktree_busy_cwd = None;
+        }
+    }
+
+    pub fn apply_worktree_created(&mut self, cwd: String, worktree: VcsWorktreeEntry) {
+        let list = self.vcs_worktrees_by_cwd.entry(cwd.clone()).or_default();
+        if !list.iter().any(|w| w.path == worktree.path) {
+            list.push(worktree.clone());
+        }
+        if self.worktree_busy_cwd.as_deref() == Some(cwd.as_str()) {
+            self.worktree_busy_cwd = None;
+        }
+        let branch = worktree.branch.as_deref().unwrap_or(&worktree.path);
+        self.worktree_status = Some(format!("Worktree created: {branch}"));
+        self.status_toast = self.worktree_status.clone();
+    }
+
+    pub fn apply_worktree_removed(&mut self, cwd: String, path: String) {
+        if let Some(list) = self.vcs_worktrees_by_cwd.get_mut(&cwd) {
+            list.retain(|w| w.path != path);
+        }
+        if self.worktree_busy_cwd.as_deref() == Some(cwd.as_str()) {
+            self.worktree_busy_cwd = None;
+        }
+        self.worktree_status = Some(format!("Worktree removed: {path}"));
+        self.status_toast = self.worktree_status.clone();
+    }
+
+    pub fn apply_worktree_error(&mut self, cwd: String, message: String) {
+        if self.worktree_busy_cwd.as_deref() == Some(cwd.as_str()) {
+            self.worktree_busy_cwd = None;
+        }
+        self.error_banner = Some(message);
+    }
+
+    pub fn apply_boat_event(&mut self, event: BoatStreamEvent) {
+        match event {
+            BoatStreamEvent::Status { phase, error } => {
+                self.boats_phase = phase;
+                self.boats_error = error;
+            }
+            BoatStreamEvent::State { machines } => {
+                self.boats_machines = machines;
+                if let Some(waking) = &self.boats_waking_machine_id
+                    && self
+                        .boats_machines
+                        .iter()
+                        .any(|m| &m.id == waking && m.status.eq_ignore_ascii_case("running"))
+                {
+                    self.boats_waking_machine_id = None;
+                    self.status_toast = Some(self.locale.p06().boat_ready.to_owned());
+                }
+            }
+            BoatStreamEvent::Unknown => {}
+        }
+    }
+
+    pub fn active_forwarded_boat(&self) -> Option<&BoatMachineEntry> {
+        if let Some(id) = &self.forwarded_boat_machine_id
+            && let Some(machine) = self.boats_machines.iter().find(|m| &m.id == id)
+        {
+            return Some(machine);
+        }
+        if let Some(thread_id) = &self.selected_thread_id {
+            return self
+                .boats_machines
+                .iter()
+                .find(|m| m.latest_thread_id.as_deref() == Some(thread_id.as_str()));
+        }
+        None
+    }
+
+    pub fn apply_scheduled_task_event(&mut self, event: ScheduledTaskStreamEvent) {
+        match event {
+            ScheduledTaskStreamEvent::Snapshot(tasks) => {
+                self.scheduled_tasks = tasks;
+                self.scheduled_tasks_loaded = true;
+            }
+            ScheduledTaskStreamEvent::Upserted(task) => {
+                if let Some(existing) = self.scheduled_tasks.iter_mut().find(|t| t.id == task.id) {
+                    *existing = task;
+                } else {
+                    self.scheduled_tasks.push(task);
+                }
+            }
+            ScheduledTaskStreamEvent::Deleted(task_id) => {
+                self.scheduled_tasks.retain(|t| t.id != task_id);
+            }
+            ScheduledTaskStreamEvent::Unknown => {}
+        }
+    }
+
+    pub fn observe_background_thread_update(
+        &mut self,
+        thread_id: &str,
+        thread_title: &str,
+        is_running: bool,
+    ) {
+        let is_selected = self.selected_thread_id.as_deref() == Some(thread_id);
+        self.notifications.observe_thread_running(
+            thread_id,
+            thread_title,
+            is_running,
+            is_selected,
+            self.window_focused,
+            self.persisted.notification_mode,
+            self.persisted.in_app_notifications_enabled,
+        );
+    }
+
+    pub fn push_toast(
+        &mut self,
+        title: impl Into<String>,
+        body: Option<String>,
+        severity: ToastSeverity,
+    ) {
+        self.notifications.push_toast(title, body, severity, None);
     }
 }
 
@@ -1817,5 +2639,107 @@ mod tests {
         assert!(copied.contains("Check src/math.ts"));
         assert!(copied.contains("$ npm test\n12 passed"));
         assert!(copied.contains("All green."));
+    }
+
+    #[test]
+    fn synced_preferences_update_shared_keys_and_keep_local_settings_isolated() {
+        let tmp =
+            std::env::temp_dir().join(format!("sail-state-p06-pref-{}", uuid::Uuid::new_v4()));
+        let dir_str = tmp.to_string_lossy().into_owned();
+        let mut state = ChatState::with_options(
+            "local",
+            None,
+            None,
+            ThemeMode::Dark,
+            None,
+            Some(dir_str.clone()),
+        );
+        // Theme is strictly local-only.
+        state.set_theme(ThemeMode::Light);
+        assert!(
+            state
+                .update_synced_preference("theme", json!("dark"))
+                .is_none()
+        );
+        assert_eq!(state.theme, ThemeMode::Light);
+
+        // Shared preference emits UpdateClientPreferences RPC.
+        let cmd = state.update_synced_preference("chatWidth", json!("wide"));
+        assert!(matches!(
+            cmd,
+            Some(TransportCommand::UpdateClientPreferences { sequence: 1, .. })
+        ));
+        assert_eq!(state.synced_pref_str("chatWidth", "comfortable"), "wide");
+
+        // Incoming server snapshot updates synced preference without clobbering local theme.
+        let mut server_vals = serde_json::Map::new();
+        server_vals.insert("chatWidth".to_owned(), json!("full"));
+        server_vals.insert("language".to_owned(), json!("de"));
+        server_vals.insert("theme".to_owned(), json!("dark")); // must be ignored!
+        state.apply_server_preferences(2, &server_vals);
+        assert_eq!(state.synced_pref_str("chatWidth", "comfortable"), "full");
+        assert_eq!(state.locale, Locale::De);
+        assert_eq!(state.theme, ThemeMode::Light);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn revocation_persists_across_restart_and_clears_credentials() {
+        let tmp =
+            std::env::temp_dir().join(format!("sail-state-p06-revoke-{}", uuid::Uuid::new_v4()));
+        let dir_str = tmp.to_string_lossy().into_owned();
+        let mut state = ChatState::with_options(
+            "host-1",
+            None,
+            None,
+            ThemeMode::Dark,
+            None,
+            Some(dir_str.clone()),
+        );
+        state.pair_direct_environment(
+            "env-1".to_owned(),
+            "Work Mac".to_owned(),
+            "https://work.example.ts.net".to_owned(),
+            None,
+            Some("secret-token-123".to_owned()),
+        );
+        assert_eq!(
+            state.credentials.get_token("env-1", "direct:env-1"),
+            Some("secret-token-123")
+        );
+
+        state.revoke_active_environment("Revoked by operator".to_owned());
+        assert!(state.has_revoked_active_environment());
+        assert_eq!(state.credentials.get_token("env-1", "direct:env-1"), None);
+
+        // Restart client from same isolated state_dir: revoked state persists -> Re-pair appears.
+        let restarted = ChatState::with_options(
+            "host-1",
+            None,
+            None,
+            ThemeMode::Dark,
+            None,
+            Some(dir_str.clone()),
+        );
+        assert!(restarted.has_revoked_active_environment());
+        assert_eq!(
+            restarted.credentials.get_token("env-1", "direct:env-1"),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn navigation_history_tracks_back_and_forward() {
+        let mut state = ChatState::new("local", Some("t-1".to_owned()));
+        assert!(!state.can_go_back());
+        assert!(state.select_thread("t-2".to_owned()));
+        assert!(state.select_thread("t-3".to_owned()));
+        assert!(state.can_go_back());
+        assert_eq!(state.navigate_back().as_deref(), Some("t-2"));
+        assert!(state.can_go_forward());
+        assert_eq!(state.navigate_forward().as_deref(), Some("t-3"));
     }
 }

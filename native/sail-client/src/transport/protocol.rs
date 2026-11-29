@@ -5,24 +5,41 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::transport::TransportEvent;
+use crate::transport::{TransportCommand, TransportEvent};
 use crate::wire::{
     AttachmentUploadUrlResult, ChatAttachment, ClientFrame, DispatchMode,
     METHOD_ATTACHMENTS_CREATE_UPLOAD_URL, METHOD_ATTACHMENTS_DELETE, METHOD_DISPATCH_COMMAND,
     METHOD_FORCE_STOP_THREAD, METHOD_GET_TURN_ITEM, METHOD_PROJECTS_SEARCH_ENTRIES,
     METHOD_SECRETS_ANSWER_REQUEST, METHOD_SERVER_GET_CONFIG, METHOD_SUBSCRIBE_SHELL,
     METHOD_SUBSCRIBE_THREAD, ModelSelection, ProjectSearchEntry, RpcExit, RpcFailure, SecretAnswer,
-    ServerEnvironmentInfo, ServerFrame, ShellStreamItem, ThreadStreamItem, TurnItem,
+    ServerFrame, ShellStreamItem, ThreadStreamItem, TurnItem,
     build_attachments_create_upload_url_payload, build_attachments_delete_payload,
     build_force_stop_thread_payload, build_get_turn_item_payload,
     build_message_dispatch_command_full, build_projects_search_entries_payload,
     build_run_interrupt_command, build_secrets_answer_request_payload, build_thread_stop_command,
     subscribe_shell_payload, subscribe_thread_payload,
 };
+use crate::wire_p06::{
+    BoatStreamEvent, METHOD_BOATS_INVOKE, METHOD_PROJECTS_MUTATE, METHOD_PROVIDER_AUTH_LOGOUT,
+    METHOD_PROVIDER_AUTH_START, METHOD_SCHEDULED_TASKS_DELETE, METHOD_SCHEDULED_TASKS_RUN_NOW,
+    METHOD_SCHEDULED_TASKS_SET_ENABLED, METHOD_SCHEDULED_TASKS_SUBSCRIBE,
+    METHOD_SERVER_REFRESH_PROVIDERS, METHOD_SERVER_REMOVE_KEYBINDING,
+    METHOD_SERVER_UPDATE_SETTINGS, METHOD_SERVER_UPSERT_KEYBINDING, METHOD_SUBSCRIBE_BOATS,
+    METHOD_SUBSCRIBE_SERVER_CONFIG, METHOD_VCS_CREATE_WORKTREE, METHOD_VCS_LIST_REFS,
+    METHOD_VCS_REMOVE_WORKTREE, ScheduledTaskStreamEvent, ServerConfigSnapshot,
+    ServerConfigStreamItem, build_boats_invoke_payload, build_remove_keybinding_payload,
+    build_scheduled_task_delete_payload, build_scheduled_task_run_now_payload,
+    build_scheduled_task_set_enabled_payload, build_update_client_preferences_payload,
+    build_upsert_keybinding_payload, build_vcs_create_worktree_payload,
+    build_vcs_list_refs_payload, build_vcs_remove_worktree_payload,
+    parse_client_preferences_from_settings, parse_created_worktree, parse_keybinding_rules,
+    parse_vcs_refs_result,
+};
 
 #[derive(Debug, Clone)]
 enum RequestKind {
     ServerConfig,
+    ServerConfigStream,
     ShellStream,
     ThreadStream {
         thread_id: String,
@@ -48,6 +65,34 @@ enum RequestKind {
         turn_item_id: String,
         saved: bool,
     },
+    // P06 single-WS RPCs & streams
+    UpdateClientPreferences,
+    UpsertKeybinding,
+    RemoveKeybinding,
+    RefreshProviders,
+    ProjectsMutate {
+        command_id: String,
+    },
+    VcsListRefs {
+        cwd: String,
+    },
+    VcsCreateWorktree {
+        cwd: String,
+    },
+    VcsRemoveWorktree {
+        cwd: String,
+        path: String,
+    },
+    BoatsStream,
+    BoatsInvoke {
+        command: String,
+    },
+    ScheduledTasksStream,
+    ScheduledTaskAction,
+    ProviderAuth {
+        instance_id: String,
+        action: &'static str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -72,6 +117,9 @@ pub struct RpcProtocolDriver {
     in_flight: HashMap<String, RequestKind>,
     shell_request_id: Option<String>,
     thread_request_id: Option<String>,
+    config_stream_request_id: Option<String>,
+    boats_stream_request_id: Option<String>,
+    scheduled_tasks_stream_request_id: Option<String>,
     active_thread_id: Option<String>,
     shell_sequence: Option<u64>,
     thread_sequences: HashMap<String, u64>,
@@ -86,6 +134,9 @@ impl RpcProtocolDriver {
             in_flight: HashMap::new(),
             shell_request_id: None,
             thread_request_id: None,
+            config_stream_request_id: None,
+            boats_stream_request_id: None,
+            scheduled_tasks_stream_request_id: None,
             active_thread_id: initial_thread_id,
             shell_sequence: None,
             thread_sequences: HashMap::new(),
@@ -112,6 +163,13 @@ impl RpcProtocolDriver {
         self.thread_sequences.get(thread_id).copied()
     }
 
+    /// Resets cursors when switching to a different environment.
+    pub fn reset_for_environment_switch(&mut self) {
+        self.shell_sequence = None;
+        self.thread_sequences.clear();
+        self.pending_send = None;
+    }
+
     /// Called right after a new WebSocket connection opens.
     /// Resets per-socket request IDs while preserving monotonic replay cursors.
     pub fn on_socket_open(&mut self) -> DriverStep {
@@ -119,10 +177,13 @@ impl RpcProtocolDriver {
         self.in_flight.clear();
         self.shell_request_id = None;
         self.thread_request_id = None;
+        self.config_stream_request_id = None;
+        self.boats_stream_request_id = None;
+        self.scheduled_tasks_stream_request_id = None;
 
         let mut step = DriverStep::default();
 
-        // 1. Fetch server config (environment ID, label, capabilities, providers & models).
+        // 1. Fetch server config (environment ID, label, capabilities, providers, settings, keybindings).
         let config_id = self.alloc_id();
         self.in_flight
             .insert(config_id.clone(), RequestKind::ServerConfig);
@@ -142,6 +203,22 @@ impl RpcProtocolDriver {
         }
 
         step
+    }
+
+    fn start_server_config_subscription(&mut self, step: &mut DriverStep) {
+        if let Some(old_id) = self.config_stream_request_id.take() {
+            self.in_flight.remove(&old_id);
+            step.outbound.push(ClientFrame::interrupt(old_id));
+        }
+        let req_id = self.alloc_id();
+        self.config_stream_request_id = Some(req_id.clone());
+        self.in_flight
+            .insert(req_id.clone(), RequestKind::ServerConfigStream);
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_SUBSCRIBE_SERVER_CONFIG,
+            json!({}),
+        ));
     }
 
     fn start_shell_subscription(&mut self, step: &mut DriverStep, after_sequence: Option<u64>) {
@@ -226,13 +303,17 @@ impl RpcProtocolDriver {
 
     pub fn shutdown_frames(&mut self) -> Vec<ClientFrame> {
         let mut frames = Vec::new();
-        if let Some(id) = self.thread_request_id.take() {
-            self.in_flight.remove(&id);
-            frames.push(ClientFrame::interrupt(id));
-        }
-        if let Some(id) = self.shell_request_id.take() {
-            self.in_flight.remove(&id);
-            frames.push(ClientFrame::interrupt(id));
+        for slot in [
+            &mut self.thread_request_id,
+            &mut self.shell_request_id,
+            &mut self.config_stream_request_id,
+            &mut self.boats_stream_request_id,
+            &mut self.scheduled_tasks_stream_request_id,
+        ] {
+            if let Some(id) = slot.take() {
+                self.in_flight.remove(&id);
+                frames.push(ClientFrame::interrupt(id));
+            }
         }
         frames
     }
@@ -440,6 +521,254 @@ impl RpcProtocolDriver {
         step
     }
 
+    /// Multiplexes all P06 RPC requests & subscriptions over the single active WebSocket.
+    /// Returns `None` for non-P06 or socket-lifecycle commands.
+    pub fn handle_p06_command(&mut self, cmd: &TransportCommand) -> Option<DriverStep> {
+        let mut step = DriverStep::default();
+        match cmd {
+            TransportCommand::UpdateClientPreferences {
+                writer_id,
+                sequence,
+                changes,
+                initialize,
+            } => {
+                let req_id = self.alloc_id();
+                let payload = build_update_client_preferences_payload(
+                    writer_id,
+                    *sequence,
+                    changes,
+                    initialize.as_ref(),
+                );
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::UpdateClientPreferences);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SERVER_UPDATE_SETTINGS,
+                    payload,
+                ));
+                Some(step)
+            }
+            TransportCommand::UpsertKeybinding { rule, replace } => {
+                let req_id = self.alloc_id();
+                let payload = build_upsert_keybinding_payload(rule, replace.as_ref());
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::UpsertKeybinding);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SERVER_UPSERT_KEYBINDING,
+                    payload,
+                ));
+                Some(step)
+            }
+            TransportCommand::RemoveKeybinding { rule } => {
+                let req_id = self.alloc_id();
+                let payload = build_remove_keybinding_payload(rule);
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::RemoveKeybinding);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SERVER_REMOVE_KEYBINDING,
+                    payload,
+                ));
+                Some(step)
+            }
+            TransportCommand::RefreshProviders => {
+                let req_id = self.alloc_id();
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::RefreshProviders);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SERVER_REFRESH_PROVIDERS,
+                    json!({ "fresh": true }),
+                ));
+                Some(step)
+            }
+            TransportCommand::ProjectsMutate {
+                command_id,
+                payload,
+            } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::ProjectsMutate {
+                        command_id: command_id.clone(),
+                    },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_PROJECTS_MUTATE,
+                    payload.clone(),
+                ));
+                Some(step)
+            }
+            TransportCommand::VcsListRefs { cwd } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::VcsListRefs { cwd: cwd.clone() },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_VCS_LIST_REFS,
+                    build_vcs_list_refs_payload(cwd),
+                ));
+                Some(step)
+            }
+            TransportCommand::VcsCreateWorktree {
+                cwd,
+                ref_name,
+                new_ref_name,
+                base_ref_name,
+            } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::VcsCreateWorktree { cwd: cwd.clone() },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_VCS_CREATE_WORKTREE,
+                    build_vcs_create_worktree_payload(
+                        cwd,
+                        ref_name,
+                        new_ref_name.as_deref(),
+                        base_ref_name.as_deref(),
+                    ),
+                ));
+                Some(step)
+            }
+            TransportCommand::VcsRemoveWorktree { cwd, path, force } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::VcsRemoveWorktree {
+                        cwd: cwd.clone(),
+                        path: path.clone(),
+                    },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_VCS_REMOVE_WORKTREE,
+                    build_vcs_remove_worktree_payload(cwd, path, *force),
+                ));
+                Some(step)
+            }
+            TransportCommand::SubscribeBoats => {
+                if let Some(old_id) = self.boats_stream_request_id.take() {
+                    self.in_flight.remove(&old_id);
+                    step.outbound.push(ClientFrame::interrupt(old_id));
+                }
+                let req_id = self.alloc_id();
+                self.boats_stream_request_id = Some(req_id.clone());
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::BoatsStream);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SUBSCRIBE_BOATS,
+                    json!({}),
+                ));
+                Some(step)
+            }
+            TransportCommand::BoatsInvoke { command, args } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::BoatsInvoke {
+                        command: command.clone(),
+                    },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_BOATS_INVOKE,
+                    build_boats_invoke_payload(command, args.clone()),
+                ));
+                Some(step)
+            }
+            TransportCommand::SubscribeScheduledTasks => {
+                if let Some(old_id) = self.scheduled_tasks_stream_request_id.take() {
+                    self.in_flight.remove(&old_id);
+                    step.outbound.push(ClientFrame::interrupt(old_id));
+                }
+                let req_id = self.alloc_id();
+                self.scheduled_tasks_stream_request_id = Some(req_id.clone());
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::ScheduledTasksStream);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SCHEDULED_TASKS_SUBSCRIBE,
+                    json!({}),
+                ));
+                Some(step)
+            }
+            TransportCommand::ScheduledTaskSetEnabled { task_id, enabled } => {
+                let req_id = self.alloc_id();
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::ScheduledTaskAction);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SCHEDULED_TASKS_SET_ENABLED,
+                    build_scheduled_task_set_enabled_payload(task_id, *enabled),
+                ));
+                Some(step)
+            }
+            TransportCommand::ScheduledTaskRunNow { task_id } => {
+                let req_id = self.alloc_id();
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::ScheduledTaskAction);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SCHEDULED_TASKS_RUN_NOW,
+                    build_scheduled_task_run_now_payload(task_id),
+                ));
+                Some(step)
+            }
+            TransportCommand::ScheduledTaskDelete { task_id } => {
+                let req_id = self.alloc_id();
+                self.in_flight
+                    .insert(req_id.clone(), RequestKind::ScheduledTaskAction);
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_SCHEDULED_TASKS_DELETE,
+                    build_scheduled_task_delete_payload(task_id),
+                ));
+                Some(step)
+            }
+            TransportCommand::ProviderAuthStart { instance_id } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::ProviderAuth {
+                        instance_id: instance_id.clone(),
+                        action: "start",
+                    },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_PROVIDER_AUTH_START,
+                    json!({ "instanceId": instance_id }),
+                ));
+                Some(step)
+            }
+            TransportCommand::ProviderAuthLogout { instance_id } => {
+                let req_id = self.alloc_id();
+                self.in_flight.insert(
+                    req_id.clone(),
+                    RequestKind::ProviderAuth {
+                        instance_id: instance_id.clone(),
+                        action: "logout",
+                    },
+                );
+                step.outbound.push(ClientFrame::request(
+                    req_id,
+                    METHOD_PROVIDER_AUTH_LOGOUT,
+                    json!({ "instanceId": instance_id }),
+                ));
+                Some(step)
+            }
+            _ => None,
+        }
+    }
+
     pub fn on_server_frame(&mut self, frame: ServerFrame) -> DriverStep {
         let mut step = DriverStep::default();
         match frame {
@@ -501,6 +830,30 @@ impl RpcProtocolDriver {
                             }
                         }
                     }
+                    RequestKind::ServerConfigStream => {
+                        for val in values {
+                            let item = ServerConfigStreamItem::from_value(&val);
+                            if !matches!(item, ServerConfigStreamItem::Unknown) {
+                                step.events.push(TransportEvent::ServerConfigEvent(item));
+                            }
+                        }
+                    }
+                    RequestKind::BoatsStream => {
+                        for val in values {
+                            let ev = BoatStreamEvent::from_value(&val);
+                            if !matches!(ev, BoatStreamEvent::Unknown) {
+                                step.events.push(TransportEvent::BoatEvent(ev));
+                            }
+                        }
+                    }
+                    RequestKind::ScheduledTasksStream => {
+                        for val in values {
+                            let ev = ScheduledTaskStreamEvent::from_value(&val);
+                            if !matches!(ev, ScheduledTaskStreamEvent::Unknown) {
+                                step.events.push(TransportEvent::ScheduledTaskEvent(ev));
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -513,6 +866,15 @@ impl RpcProtocolDriver {
                 }
                 if self.thread_request_id.as_deref() == Some(request_id.as_str()) {
                     self.thread_request_id = None;
+                }
+                if self.config_stream_request_id.as_deref() == Some(request_id.as_str()) {
+                    self.config_stream_request_id = None;
+                }
+                if self.boats_stream_request_id.as_deref() == Some(request_id.as_str()) {
+                    self.boats_stream_request_id = None;
+                }
+                if self.scheduled_tasks_stream_request_id.as_deref() == Some(request_id.as_str()) {
+                    self.scheduled_tasks_stream_request_id = None;
                 }
                 self.handle_exit(kind, exit, &mut step);
             }
@@ -592,8 +954,6 @@ impl RpcProtocolDriver {
                 }
             }
             ThreadStreamItem::Synchronized => {
-                // If we reconnected while a message dispatch had no Exit AND did not appear
-                // in the resumed replay stream, retry once using the exact same commandId.
                 if let Some(pending) = self.pending_send.clone()
                     && pending.thread_id == thread_id
                     && !self.has_in_flight_command(&pending.command_id)
@@ -628,8 +988,14 @@ impl RpcProtocolDriver {
         match kind {
             RequestKind::ServerConfig => match exit {
                 RpcExit::Success { value } => {
-                    let info = ServerEnvironmentInfo::from_config_value(&value);
-                    step.events.push(TransportEvent::EnvironmentInfo(info));
+                    let snapshot = ServerConfigSnapshot::from_value(&value);
+                    step.events.push(TransportEvent::EnvironmentInfo(
+                        snapshot.environment.clone(),
+                    ));
+                    step.events
+                        .push(TransportEvent::ServerConfigLoaded(Box::new(snapshot)));
+                    // Multiplex live config stream on the same single WebSocket.
+                    self.start_server_config_subscription(step);
                 }
                 RpcExit::Failure { .. } => {
                     if let Some(failure) = RpcFailure::from_exit(&exit) {
@@ -648,7 +1014,8 @@ impl RpcProtocolDriver {
                     }
                 }
             },
-            RequestKind::DispatchCommand { command_id } => match exit {
+            RequestKind::DispatchCommand { command_id }
+            | RequestKind::ProjectsMutate { command_id } => match exit {
                 RpcExit::Success { value } => {
                     if self
                         .pending_send
@@ -680,7 +1047,9 @@ impl RpcProtocolDriver {
                     });
                 }
             },
-            RequestKind::ForceStopThread => {
+            RequestKind::ForceStopThread
+            | RequestKind::RefreshProviders
+            | RequestKind::ScheduledTaskAction => {
                 if let Some(failure) = RpcFailure::from_exit(&exit)
                     && !matches!(failure, RpcFailure::Interrupted)
                 {
@@ -690,6 +1059,119 @@ impl RpcProtocolDriver {
                     });
                 }
             }
+            RequestKind::UpdateClientPreferences => match exit {
+                RpcExit::Success { value } => {
+                    let (revision, values) = parse_client_preferences_from_settings(&value);
+                    step.events
+                        .push(TransportEvent::ClientPreferencesSynced { revision, values });
+                }
+                RpcExit::Failure { .. } => {
+                    if let Some(failure) = RpcFailure::from_exit(&exit)
+                        && !matches!(failure, RpcFailure::Interrupted)
+                    {
+                        step.events.push(TransportEvent::CommandFailed {
+                            command_id: String::new(),
+                            failure,
+                        });
+                    }
+                }
+            },
+            RequestKind::UpsertKeybinding | RequestKind::RemoveKeybinding => match exit {
+                RpcExit::Success { value } => {
+                    let rules = parse_keybinding_rules(value.get("keybindings"));
+                    step.events.push(TransportEvent::KeybindingsUpdated(rules));
+                }
+                RpcExit::Failure { .. } => {
+                    if let Some(failure) = RpcFailure::from_exit(&exit)
+                        && !matches!(failure, RpcFailure::Interrupted)
+                    {
+                        step.events.push(TransportEvent::CommandFailed {
+                            command_id: String::new(),
+                            failure,
+                        });
+                    }
+                }
+            },
+            RequestKind::VcsListRefs { cwd } => match exit {
+                RpcExit::Success { value } => {
+                    let (refs, worktrees) = parse_vcs_refs_result(&value);
+                    step.events.push(TransportEvent::VcsRefsLoaded {
+                        cwd,
+                        refs,
+                        worktrees,
+                    });
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| "Could not list git refs.".to_owned());
+                    step.events
+                        .push(TransportEvent::WorktreeError { cwd, message });
+                }
+            },
+            RequestKind::VcsCreateWorktree { cwd } => match exit {
+                RpcExit::Success { value } => {
+                    if let Some(worktree) = parse_created_worktree(&value) {
+                        step.events
+                            .push(TransportEvent::WorktreeCreated { cwd, worktree });
+                    }
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| "Could not create worktree.".to_owned());
+                    step.events
+                        .push(TransportEvent::WorktreeError { cwd, message });
+                }
+            },
+            RequestKind::VcsRemoveWorktree { cwd, path } => match exit {
+                RpcExit::Success { .. } => {
+                    step.events
+                        .push(TransportEvent::WorktreeRemoved { cwd, path });
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| "Could not remove worktree.".to_owned());
+                    step.events
+                        .push(TransportEvent::WorktreeError { cwd, message });
+                }
+            },
+            RequestKind::BoatsInvoke { command } => match exit {
+                RpcExit::Success { value } => {
+                    step.events.push(TransportEvent::BoatInvokeResult {
+                        command,
+                        result: value,
+                    });
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| format!("Boat command `{command}` failed."));
+                    step.events
+                        .push(TransportEvent::BoatInvokeFailed { command, message });
+                }
+            },
+            RequestKind::ProviderAuth {
+                instance_id,
+                action,
+            } => match exit {
+                RpcExit::Success { .. } => {
+                    step.events.push(TransportEvent::ProviderAuthUpdated {
+                        instance_id,
+                        message: format!("Provider auth `{action}` completed."),
+                    });
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| format!("Provider auth `{action}` failed."));
+                    step.events.push(TransportEvent::ProviderAuthUpdated {
+                        instance_id,
+                        message,
+                    });
+                }
+            },
             RequestKind::GetTurnItem { thread_id } => {
                 if let RpcExit::Success { value } = exit {
                     let item_val = value.get("item").cloned().unwrap_or(value);
@@ -768,6 +1250,11 @@ impl RpcProtocolDriver {
                     });
                 }
             },
+            RequestKind::ServerConfigStream
+            | RequestKind::BoatsStream
+            | RequestKind::ScheduledTasksStream => {
+                // Optional auxiliary streams degrade gracefully if unsupported by a server build.
+            }
             RequestKind::ShellStream | RequestKind::ThreadStream { .. } => {
                 if let Some(failure) = RpcFailure::from_exit(&exit) {
                     match failure {
@@ -791,6 +1278,7 @@ impl RpcProtocolDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybindings::KeybindingRule;
     use crate::wire::decode_server_frames;
 
     #[test]
@@ -1011,6 +1499,93 @@ mod tests {
                 turn_item_id,
                 saved: true
             }) if thread_id == "t1" && turn_item_id == "item-sec"
+        ));
+    }
+
+    #[test]
+    fn multiplexes_p06_config_sync_worktrees_keybindings_and_boats_over_single_ws() {
+        let mut driver = RpcProtocolDriver::new(None, "desktop");
+        let _ = driver.on_socket_open();
+
+        // Server config exit automatically subscribes to `subscribeServerConfig` on the same WS.
+        let cfg_exit = json!({
+            "_tag": "Exit",
+            "requestId": "1",
+            "exit": {
+                "_tag": "Success",
+                "value": {
+                    "environment": { "environmentId": "env-1", "label": "Local" },
+                    "settings": { "clientPreferences": { "revision": 2, "values": { "timestampFormat": "24-hour" } } },
+                    "keybindings": [{ "command": "commandPalette.toggle", "key": "mod+p" }]
+                }
+            }
+        });
+        let step = driver.on_server_frame(
+            decode_server_frames(&cfg_exit.to_string())
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert!(step.outbound.iter().any(|f| matches!(
+            f,
+            ClientFrame::Request { tag, .. } if tag == METHOD_SUBSCRIBE_SERVER_CONFIG
+        )));
+        assert!(
+            step.events
+                .iter()
+                .any(|e| matches!(e, TransportEvent::ServerConfigLoaded(_)))
+        );
+
+        // Keybinding upsert over the same socket.
+        let kb_cmd = TransportCommand::UpsertKeybinding {
+            rule: KeybindingRule {
+                key: "mod+shift+k".to_owned(),
+                command: "commandPalette.toggle".to_owned(),
+                when: None,
+            },
+            replace: None,
+        };
+        let kb_step = driver.handle_p06_command(&kb_cmd).expect("handled");
+        let kb_id = match &kb_step.outbound[0] {
+            ClientFrame::Request { id, tag, .. } => {
+                assert_eq!(tag, METHOD_SERVER_UPSERT_KEYBINDING);
+                id.clone()
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        let kb_exit = json!({
+            "_tag": "Exit",
+            "requestId": kb_id,
+            "exit": {
+                "_tag": "Success",
+                "value": {
+                    "keybindings": [{ "command": "commandPalette.toggle", "key": "mod+shift+k" }]
+                }
+            }
+        });
+        let kb_res = driver.on_server_frame(
+            decode_server_frames(&kb_exit.to_string())
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert!(matches!(
+            kb_res.events.first(),
+            Some(TransportEvent::KeybindingsUpdated(rules)) if rules.len() == 1
+        ));
+
+        // Worktree create over the same socket.
+        let wt_cmd = TransportCommand::VcsCreateWorktree {
+            cwd: "/tmp/repo".to_owned(),
+            ref_name: "main".to_owned(),
+            new_ref_name: Some("t3/test-wt".to_owned()),
+            base_ref_name: None,
+        };
+        let wt_step = driver.handle_p06_command(&wt_cmd).expect("handled");
+        assert!(matches!(
+            &wt_step.outbound[0],
+            ClientFrame::Request { tag, payload, .. }
+                if tag == METHOD_VCS_CREATE_WORKTREE && payload["path"].is_null()
         ));
     }
 }

@@ -1,16 +1,28 @@
 const root = document.documentElement;
 const status = document.querySelector("#status");
+const rawInitialHref = location.href;
 const params = new URLSearchParams(location.search);
 const backend = params.get("backend") ?? "auto";
 root.dataset.graphics = backend;
 
-// Strip one-time credentials/tokens from the URL bar immediately after reading them.
-const credential = params.get("credential");
-const token = params.get("token");
-if (credential || token) {
+// Extract sensitive credentials/tokens from query or hash fragment and scrub the URL immediately.
+const hashParams = new URLSearchParams(location.hash.startsWith("#") ? location.hash.slice(1) : "");
+const credential = params.get("credential") ?? hashParams.get("credential");
+const token = params.get("token") ?? hashParams.get("token");
+const code = params.get("code") ?? hashParams.get("code");
+if (credential || token || code) {
   const scrubbed = new URL(location.href);
   scrubbed.searchParams.delete("credential");
   scrubbed.searchParams.delete("token");
+  scrubbed.searchParams.delete("code");
+  if (scrubbed.hash) {
+    const cleanHash = new URLSearchParams(scrubbed.hash.slice(1));
+    cleanHash.delete("credential");
+    cleanHash.delete("token");
+    cleanHash.delete("code");
+    const nextHash = cleanHash.toString();
+    scrubbed.hash = nextHash ? `#${nextHash}` : "";
+  }
   history.replaceState(null, "", scrubbed.href);
 }
 
@@ -95,6 +107,19 @@ const rawCaret = params.get("caret");
 const parsedCaret =
   rawCaret !== null && /^\d+$/.test(rawCaret) ? Number.parseInt(rawCaret, 10) : undefined;
 
+const explicitDeepLink = params.get("deepLink") ?? params.get("url");
+const pathWithoutGpui = isHostedGpuiRoute
+  ? location.pathname.slice("/gpui".length) || "/"
+  : location.pathname;
+const inferredDeepLink =
+  explicitDeepLink ??
+  (pathWithoutGpui.startsWith("/settings") ||
+  pathWithoutGpui.startsWith("/boats") ||
+  pathWithoutGpui.startsWith("/projects") ||
+  pathWithoutGpui.startsWith("/pair")
+    ? rawInitialHref
+    : undefined);
+
 const timeout = setTimeout(() => {
   status.textContent = "The Sail GPUI client is taking longer than expected.";
 }, 15000);
@@ -114,6 +139,8 @@ try {
       caret: parsedCaret,
       theme: params.get("theme") ?? undefined,
       locale: params.get("locale") ?? undefined,
+      initialDeepLink: inferredDeepLink,
+      openWorkspace: params.get("workspace") ?? undefined,
     };
     if (loopback.has(location.hostname)) {
       window.__sailClient = {
@@ -167,6 +194,59 @@ try {
         forceStopThread: () => wasm.force_stop_thread(),
         acceptMention: (index) => wasm.accept_mention(index),
         toggleShortcuts: () => wasm.toggle_shortcuts(),
+        // P06 methods
+        openCommandPalette: () => wasm.open_command_palette(),
+        closeModal: () => wasm.close_modal(),
+        setPaletteQuery: (query) => wasm.set_palette_query(query),
+        movePaletteSelection: (delta) => wasm.move_palette_selection(delta),
+        executePaletteSelection: () => wasm.execute_palette_selection(),
+        openSettings: (section) => wasm.open_settings(section ?? "general"),
+        openProjects: () => wasm.open_projects(),
+        openBoats: () => wasm.open_boats(),
+        createProject: (workspaceRoot, title) => wasm.create_project(workspaceRoot, title),
+        createNewThread: (projectId, title) =>
+          wasm.create_new_thread(projectId ?? undefined, title ?? undefined),
+        listVcsRefs: (cwd) => wasm.list_vcs_refs(cwd),
+        createWorktree: (cwd, refName, newRefName) =>
+          wasm.create_worktree(cwd, refName, newRefName ?? undefined),
+        removeWorktree: (cwd, path, force) => wasm.remove_worktree(cwd, path, Boolean(force)),
+        setSyncedPreference: (key, value) => wasm.set_synced_preference(key, JSON.stringify(value)),
+        setSyncClientPreferences: (enabled) => wasm.set_sync_client_preferences(Boolean(enabled)),
+        rebindKeybinding: (command, key) => wasm.rebind_keybinding(command, key),
+        resetKeybinding: (command) => wasm.reset_keybinding(command),
+        pairDirectEnvironment: (environmentId, label, httpBaseUrl, token, sshHost) =>
+          wasm.pair_direct_environment(
+            environmentId,
+            label,
+            httpBaseUrl,
+            token ?? undefined,
+            sshHost ?? undefined,
+          ),
+        switchCloudAccount: (accountId, email, displayName, relayHosts) =>
+          wasm.switch_cloud_account(
+            accountId,
+            email ?? undefined,
+            displayName ?? undefined,
+            typeof relayHosts === "string" ? relayHosts : JSON.stringify(relayHosts ?? []),
+          ),
+        signOutCloudAccount: () => wasm.sign_out_cloud_account(),
+        switchEnvironment: (environmentId) => wasm.switch_environment(environmentId),
+        revokeActiveEnvironment: (reason) =>
+          wasm.revoke_active_environment(reason ?? "Session revoked"),
+        wakeBoatMachine: (machineId) => wasm.wake_boat_machine(machineId),
+        sleepBoatMachine: (machineId) => wasm.sleep_boat_machine(machineId),
+        openBoatThread: (machineId, threadId) => wasm.open_boat_thread(machineId, threadId),
+        applyDeepLink: (url) => wasm.apply_deep_link(url),
+        copyThreadDeepLink: () => wasm.copy_thread_deep_link(),
+        navigateBack: () => wasm.navigate_back(),
+        navigateForward: () => wasm.navigate_forward(),
+        toggleSettledShelf: () => wasm.toggle_settled_shelf(),
+        setNotificationMode: (mode) => wasm.set_notification_mode(mode),
+        setWindowFocused: (focused) => wasm.set_window_focused(Boolean(focused)),
+        setScheduledTaskEnabled: (taskId, enabled) =>
+          wasm.set_scheduled_task_enabled(taskId, Boolean(enabled)),
+        runScheduledTaskNow: (taskId) => wasm.run_scheduled_task_now(taskId),
+        deleteScheduledTask: (taskId) => wasm.delete_scheduled_task(taskId),
       };
     }
     await wasm.start_chat(backend, JSON.stringify(config));

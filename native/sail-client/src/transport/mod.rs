@@ -12,13 +12,18 @@ use std::time::Duration;
 
 use futures_channel::mpsc;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use url::Url;
 
+use crate::keybindings::KeybindingRule;
 use crate::wire::{
     AttachmentUploadUrlResult, AuthSessionState, ChatAttachment, DispatchMode, ModelSelection,
     ProjectSearchEntry, RpcFailure, SecretAnswer, ServerEnvironmentInfo, ShellStreamItem,
     ThreadProjection, ThreadStreamItem, TurnItem,
+};
+use crate::wire_p06::{
+    BoatStreamEvent, ScheduledTaskStreamEvent, ServerConfigSnapshot, ServerConfigStreamItem,
+    VcsRefEntry, VcsWorktreeEntry,
 };
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -54,6 +59,12 @@ pub struct ClientLaunchConfig {
     pub locale: Option<String>,
     #[serde(default)]
     pub state_dir: Option<String>,
+    #[serde(default)]
+    pub initial_deep_link: Option<String>,
+    #[serde(default)]
+    pub open_workspace: Option<String>,
+    #[serde(default)]
+    pub start_revoked: Option<String>,
 }
 
 impl ClientLaunchConfig {
@@ -147,6 +158,72 @@ pub enum TransportCommand {
     },
     SubmitCredential {
         credential: String,
+    },
+    // P06 single-WS RPCs & streams
+    UpdateClientPreferences {
+        writer_id: String,
+        sequence: u64,
+        changes: Map<String, Value>,
+        initialize: Option<Map<String, Value>>,
+    },
+    UpsertKeybinding {
+        rule: KeybindingRule,
+        replace: Option<KeybindingRule>,
+    },
+    RemoveKeybinding {
+        rule: KeybindingRule,
+    },
+    RefreshProviders,
+    ProjectsMutate {
+        command_id: String,
+        payload: Value,
+    },
+    VcsListRefs {
+        cwd: String,
+    },
+    VcsCreateWorktree {
+        cwd: String,
+        ref_name: String,
+        new_ref_name: Option<String>,
+        base_ref_name: Option<String>,
+    },
+    VcsRemoveWorktree {
+        cwd: String,
+        path: String,
+        force: bool,
+    },
+    SubscribeBoats,
+    BoatsInvoke {
+        command: String,
+        args: Option<Value>,
+    },
+    SubscribeScheduledTasks,
+    ScheduledTaskSetEnabled {
+        task_id: String,
+        enabled: bool,
+    },
+    ScheduledTaskRunNow {
+        task_id: String,
+    },
+    ScheduledTaskDelete {
+        task_id: String,
+    },
+    ProviderAuthStart {
+        instance_id: String,
+    },
+    ProviderAuthLogout {
+        instance_id: String,
+    },
+    /// Switches the active transport route (reconnecting the single WS with identity & scope checks).
+    SwitchRoute {
+        server_url: String,
+        expected_environment_id: Option<String>,
+        token: Option<String>,
+        credential: Option<String>,
+    },
+    /// Revokes the active session on this environment and transitions to Revoked state.
+    RevokeSession {
+        reason: String,
     },
     RetryNow,
     /// Force-drop the active socket (used by deterministic reconnect/fault tests).
@@ -264,6 +341,89 @@ impl std::fmt::Debug for TransportCommand {
                 .debug_struct("SubmitCredential")
                 .field("credential", &"<redacted>")
                 .finish(),
+            Self::UpdateClientPreferences {
+                writer_id,
+                sequence,
+                ..
+            } => f
+                .debug_struct("UpdateClientPreferences")
+                .field("writer_id", writer_id)
+                .field("sequence", sequence)
+                .finish(),
+            Self::UpsertKeybinding { rule, .. } => f
+                .debug_struct("UpsertKeybinding")
+                .field("command", &rule.command)
+                .field("key", &rule.key)
+                .finish(),
+            Self::RemoveKeybinding { rule } => f
+                .debug_struct("RemoveKeybinding")
+                .field("command", &rule.command)
+                .field("key", &rule.key)
+                .finish(),
+            Self::RefreshProviders => f.write_str("RefreshProviders"),
+            Self::ProjectsMutate { command_id, .. } => f
+                .debug_struct("ProjectsMutate")
+                .field("command_id", command_id)
+                .finish(),
+            Self::VcsListRefs { cwd } => f.debug_struct("VcsListRefs").field("cwd", cwd).finish(),
+            Self::VcsCreateWorktree {
+                cwd,
+                ref_name,
+                new_ref_name,
+                ..
+            } => f
+                .debug_struct("VcsCreateWorktree")
+                .field("cwd", cwd)
+                .field("ref_name", ref_name)
+                .field("new_ref_name", new_ref_name)
+                .finish(),
+            Self::VcsRemoveWorktree { cwd, path, force } => f
+                .debug_struct("VcsRemoveWorktree")
+                .field("cwd", cwd)
+                .field("path", path)
+                .field("force", force)
+                .finish(),
+            Self::SubscribeBoats => f.write_str("SubscribeBoats"),
+            Self::BoatsInvoke { command, .. } => f
+                .debug_struct("BoatsInvoke")
+                .field("command", command)
+                .finish(),
+            Self::SubscribeScheduledTasks => f.write_str("SubscribeScheduledTasks"),
+            Self::ScheduledTaskSetEnabled { task_id, enabled } => f
+                .debug_struct("ScheduledTaskSetEnabled")
+                .field("task_id", task_id)
+                .field("enabled", enabled)
+                .finish(),
+            Self::ScheduledTaskRunNow { task_id } => f
+                .debug_struct("ScheduledTaskRunNow")
+                .field("task_id", task_id)
+                .finish(),
+            Self::ScheduledTaskDelete { task_id } => f
+                .debug_struct("ScheduledTaskDelete")
+                .field("task_id", task_id)
+                .finish(),
+            Self::ProviderAuthStart { instance_id } => f
+                .debug_struct("ProviderAuthStart")
+                .field("instance_id", instance_id)
+                .finish(),
+            Self::ProviderAuthLogout { instance_id } => f
+                .debug_struct("ProviderAuthLogout")
+                .field("instance_id", instance_id)
+                .finish(),
+            Self::SwitchRoute {
+                server_url,
+                expected_environment_id,
+                ..
+            } => f
+                .debug_struct("SwitchRoute")
+                .field("server_url", server_url)
+                .field("expected_environment_id", expected_environment_id)
+                .field("credential", &"<redacted>")
+                .finish(),
+            Self::RevokeSession { reason } => f
+                .debug_struct("RevokeSession")
+                .field("reason", reason)
+                .finish(),
             Self::RetryNow => f.write_str("RetryNow"),
             Self::ForceDisconnect => f.write_str("ForceDisconnect"),
             Self::CancelThreadStream => f.write_str("CancelThreadStream"),
@@ -278,6 +438,8 @@ pub enum TransportEvent {
     Pairing,
     SessionUpdated(AuthSessionState),
     EnvironmentInfo(ServerEnvironmentInfo),
+    ServerConfigLoaded(Box<ServerConfigSnapshot>),
+    ServerConfigEvent(ServerConfigStreamItem),
     Live,
     Disconnected {
         attempt: u32,
@@ -290,6 +452,9 @@ pub enum TransportEvent {
     IncompatibleProtocol {
         message: String,
         required_version: u32,
+    },
+    RouteVerificationFailed {
+        message: String,
     },
     ShellItem(ShellStreamItem),
     ThreadSelected(String),
@@ -346,6 +511,43 @@ pub enum TransportEvent {
         failure: RpcFailure,
     },
     PairingFailed {
+        message: String,
+    },
+    // P06 RPC responses & stream updates
+    KeybindingsUpdated(Vec<KeybindingRule>),
+    ClientPreferencesSynced {
+        revision: u64,
+        values: Map<String, Value>,
+    },
+    VcsRefsLoaded {
+        cwd: String,
+        refs: Vec<VcsRefEntry>,
+        worktrees: Vec<VcsWorktreeEntry>,
+    },
+    WorktreeCreated {
+        cwd: String,
+        worktree: VcsWorktreeEntry,
+    },
+    WorktreeRemoved {
+        cwd: String,
+        path: String,
+    },
+    WorktreeError {
+        cwd: String,
+        message: String,
+    },
+    BoatEvent(BoatStreamEvent),
+    BoatInvokeResult {
+        command: String,
+        result: Value,
+    },
+    BoatInvokeFailed {
+        command: String,
+        message: String,
+    },
+    ScheduledTaskEvent(ScheduledTaskStreamEvent),
+    ProviderAuthUpdated {
+        instance_id: String,
         message: String,
     },
 }

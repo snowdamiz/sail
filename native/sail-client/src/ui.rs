@@ -16,6 +16,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::composer::{Composer, ComposerColors, ComposerEvent, byte_offset};
+use crate::connection::RelayHostRegistration;
+use crate::deeplink::{DeepLinkAction, parse_deep_link};
 use crate::i18n::Locale;
 use crate::icons::{
     ICON_ACP_REGISTRY, ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_LEFT, ICON_ARROW_RIGHT,
@@ -27,9 +29,10 @@ use crate::icons::{
     ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN, ICON_SUBMIT_ARROW, ICON_SUN,
     ICON_X, icon, sail_brand_mark,
 };
+use crate::notifications::NotificationMode;
 use crate::state::{
-    ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase, PendingAttachment,
-    PendingMessageDispatch, TranscriptSelection,
+    ActiveModal, ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase,
+    PendingAttachment, PendingMessageDispatch, SettingsSection, TranscriptSelection,
 };
 use crate::theme::{ThemeMode, ThemePalette};
 use crate::transport::{
@@ -148,6 +151,11 @@ actions!(
     [
         ToggleTheme,
         ToggleShortcuts,
+        ToggleCommandPalette,
+        OpenSettings,
+        OpenProjects,
+        NavigateBackAction,
+        NavigateForwardAction,
         CopyTranscriptSelection,
         ClosePopover,
         QuickOption1,
@@ -163,14 +171,42 @@ actions!(
 );
 
 pub fn bind_chat_keys(cx: &mut App) {
-    let [toggle_theme, toggle_shortcuts, copy_sel] = if cx.platform_info().is_mac() {
-        ["cmd-shift-l", "cmd-k", "cmd-c"]
+    let [
+        toggle_theme,
+        toggle_palette,
+        open_settings,
+        open_projects,
+        nav_back,
+        nav_fwd,
+        copy_sel,
+    ] = if cx.platform_info().is_mac() {
+        [
+            "cmd-shift-l",
+            "cmd-k",
+            "cmd-,",
+            "cmd-shift-p",
+            "cmd-[",
+            "cmd-]",
+            "cmd-c",
+        ]
     } else {
-        ["ctrl-shift-l", "ctrl-k", "ctrl-c"]
+        [
+            "ctrl-shift-l",
+            "ctrl-k",
+            "ctrl-,",
+            "ctrl-shift-p",
+            "ctrl-[",
+            "ctrl-]",
+            "ctrl-c",
+        ]
     };
     cx.bind_keys([
         KeyBinding::new(toggle_theme, ToggleTheme, None),
-        KeyBinding::new(toggle_shortcuts, ToggleShortcuts, None),
+        KeyBinding::new(toggle_palette, ToggleCommandPalette, None),
+        KeyBinding::new(open_settings, OpenSettings, None),
+        KeyBinding::new(open_projects, OpenProjects, None),
+        KeyBinding::new(nav_back, NavigateBackAction, None),
+        KeyBinding::new(nav_fwd, NavigateForwardAction, None),
         KeyBinding::new(copy_sel, CopyTranscriptSelection, Some("ChatRoot")),
         KeyBinding::new("escape", ClosePopover, Some("ChatRoot")),
         KeyBinding::new("1", QuickOption1, Some("UserInputQuickPick")),
@@ -260,6 +296,95 @@ pub enum UiAction {
     ForceStopThread,
     AcceptMention(usize),
     ToggleShortcuts,
+    // P06 actions
+    OpenCommandPalette,
+    CloseModal,
+    SetPaletteQuery(String),
+    MovePaletteSelection(isize),
+    ExecutePaletteSelection,
+    OpenSettings(SettingsSection),
+    OpenProjects,
+    OpenBoats,
+    CreateProject {
+        workspace_root: String,
+        title: String,
+    },
+    NewThread {
+        project_id: Option<String>,
+        title: Option<String>,
+    },
+    ListVcsRefs {
+        cwd: String,
+    },
+    CreateWorktree {
+        cwd: String,
+        ref_name: String,
+        new_ref_name: Option<String>,
+    },
+    RemoveWorktree {
+        cwd: String,
+        path: String,
+        force: bool,
+    },
+    SetSyncedPreference {
+        key: String,
+        value: Value,
+    },
+    SetSyncClientPreferences(bool),
+    RebindKeybinding {
+        command: String,
+        key: String,
+    },
+    ResetKeybinding {
+        command: String,
+    },
+    PairDirectEnvironment {
+        environment_id: String,
+        label: String,
+        http_base_url: String,
+        token: Option<String>,
+        ssh_host: Option<String>,
+    },
+    SwitchCloudAccount {
+        account_id: String,
+        email: Option<String>,
+        display_name: Option<String>,
+        relay_hosts: Vec<RelayHostRegistration>,
+    },
+    SignOutCloudAccount,
+    SwitchEnvironment {
+        environment_id: String,
+    },
+    RevokeActiveEnvironment {
+        reason: String,
+    },
+    WakeBoatMachine {
+        machine_id: String,
+    },
+    SleepBoatMachine {
+        machine_id: String,
+    },
+    OpenBoatThread {
+        machine_id: String,
+        thread_id: String,
+    },
+    ApplyDeepLink(String),
+    CopyThreadDeepLink,
+    NavigateBack,
+    NavigateForward,
+    ToggleSettledShelf,
+    SetNotificationMode(String),
+    SetWindowFocused(bool),
+    SetScheduledTaskEnabled {
+        task_id: String,
+        enabled: bool,
+    },
+    RunScheduledTaskNow {
+        task_id: String,
+    },
+    DeleteScheduledTask {
+        task_id: String,
+    },
 }
 
 impl std::fmt::Debug for UiAction {
@@ -358,6 +483,110 @@ impl std::fmt::Debug for UiAction {
             Self::ForceStopThread => f.write_str("ForceStopThread"),
             Self::AcceptMention(idx) => f.debug_tuple("AcceptMention").field(idx).finish(),
             Self::ToggleShortcuts => f.write_str("ToggleShortcuts"),
+            Self::OpenCommandPalette => f.write_str("OpenCommandPalette"),
+            Self::CloseModal => f.write_str("CloseModal"),
+            Self::SetPaletteQuery(q) => f.debug_tuple("SetPaletteQuery").field(q).finish(),
+            Self::MovePaletteSelection(d) => {
+                f.debug_tuple("MovePaletteSelection").field(d).finish()
+            }
+            Self::ExecutePaletteSelection => f.write_str("ExecutePaletteSelection"),
+            Self::OpenSettings(s) => f.debug_tuple("OpenSettings").field(s).finish(),
+            Self::OpenProjects => f.write_str("OpenProjects"),
+            Self::OpenBoats => f.write_str("OpenBoats"),
+            Self::CreateProject { title, .. } => f
+                .debug_struct("CreateProject")
+                .field("title", title)
+                .finish(),
+            Self::NewThread { project_id, .. } => f
+                .debug_struct("NewThread")
+                .field("project_id", project_id)
+                .finish(),
+            Self::ListVcsRefs { cwd } => f.debug_struct("ListVcsRefs").field("cwd", cwd).finish(),
+            Self::CreateWorktree { cwd, ref_name, .. } => f
+                .debug_struct("CreateWorktree")
+                .field("cwd", cwd)
+                .field("ref_name", ref_name)
+                .finish(),
+            Self::RemoveWorktree { cwd, path, .. } => f
+                .debug_struct("RemoveWorktree")
+                .field("cwd", cwd)
+                .field("path", path)
+                .finish(),
+            Self::SetSyncedPreference { key, .. } => f
+                .debug_struct("SetSyncedPreference")
+                .field("key", key)
+                .finish(),
+            Self::SetSyncClientPreferences(b) => {
+                f.debug_tuple("SetSyncClientPreferences").field(b).finish()
+            }
+            Self::RebindKeybinding { command, key } => f
+                .debug_struct("RebindKeybinding")
+                .field("command", command)
+                .field("key", key)
+                .finish(),
+            Self::ResetKeybinding { command } => f
+                .debug_struct("ResetKeybinding")
+                .field("command", command)
+                .finish(),
+            Self::PairDirectEnvironment {
+                environment_id,
+                label,
+                ..
+            } => f
+                .debug_struct("PairDirectEnvironment")
+                .field("environment_id", environment_id)
+                .field("label", label)
+                .field("token", &"<redacted>")
+                .finish(),
+            Self::SwitchCloudAccount { account_id, .. } => f
+                .debug_struct("SwitchCloudAccount")
+                .field("account_id", account_id)
+                .finish(),
+            Self::SignOutCloudAccount => f.write_str("SignOutCloudAccount"),
+            Self::SwitchEnvironment { environment_id } => f
+                .debug_struct("SwitchEnvironment")
+                .field("environment_id", environment_id)
+                .finish(),
+            Self::RevokeActiveEnvironment { reason } => f
+                .debug_struct("RevokeActiveEnvironment")
+                .field("reason", reason)
+                .finish(),
+            Self::WakeBoatMachine { machine_id } => f
+                .debug_struct("WakeBoatMachine")
+                .field("machine_id", machine_id)
+                .finish(),
+            Self::SleepBoatMachine { machine_id } => f
+                .debug_struct("SleepBoatMachine")
+                .field("machine_id", machine_id)
+                .finish(),
+            Self::OpenBoatThread {
+                machine_id,
+                thread_id,
+            } => f
+                .debug_struct("OpenBoatThread")
+                .field("machine_id", machine_id)
+                .field("thread_id", thread_id)
+                .finish(),
+            Self::ApplyDeepLink(_) => f.write_str("ApplyDeepLink(<scrubbed>)"),
+            Self::CopyThreadDeepLink => f.write_str("CopyThreadDeepLink"),
+            Self::NavigateBack => f.write_str("NavigateBack"),
+            Self::NavigateForward => f.write_str("NavigateForward"),
+            Self::ToggleSettledShelf => f.write_str("ToggleSettledShelf"),
+            Self::SetNotificationMode(m) => f.debug_tuple("SetNotificationMode").field(m).finish(),
+            Self::SetWindowFocused(b) => f.debug_tuple("SetWindowFocused").field(b).finish(),
+            Self::SetScheduledTaskEnabled { task_id, enabled } => f
+                .debug_struct("SetScheduledTaskEnabled")
+                .field("task_id", task_id)
+                .field("enabled", enabled)
+                .finish(),
+            Self::RunScheduledTaskNow { task_id } => f
+                .debug_struct("RunScheduledTaskNow")
+                .field("task_id", task_id)
+                .finish(),
+            Self::DeleteScheduledTask { task_id } => f
+                .debug_struct("DeleteScheduledTask")
+                .field("task_id", task_id)
+                .finish(),
         }
     }
 }
@@ -366,19 +595,21 @@ pub struct ChatApp {
     config: ClientLaunchConfig,
     incumbent_base: Option<Url>,
     pub state: ChatState,
-    transport_tx: mpsc::UnboundedSender<TransportCommand>,
+    pub(crate) transport_tx: mpsc::UnboundedSender<TransportCommand>,
     ui_tx: mpsc::UnboundedSender<UiAction>,
-    composer: Entity<Composer>,
+    pub(crate) composer: Entity<Composer>,
     credential_input: Entity<Composer>,
     custom_answer_input: Entity<Composer>,
-    secret_input: Entity<Composer>,
+    pub(crate) secret_input: Entity<Composer>,
     root_focus: FocusHandle,
     sidebar_focus: FocusHandle,
     transcript_scroll: ScrollHandle,
     pending_scroll_to_bottom: bool,
-    last_item_count: usize,
-    last_text_len: usize,
-    active_secret_field_index: usize,
+    pub(crate) last_item_count: usize,
+    pub(crate) last_text_len: usize,
+    pub(crate) active_secret_field_index: usize,
+    pub(crate) boats_subscribed: bool,
+    pub(crate) scheduled_tasks_subscribed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -400,12 +631,35 @@ impl ChatApp {
         if let Some(env_id) = config.environment_id.clone() {
             state.environment.environment_id = Some(env_id);
         }
+        state.ensure_active_catalog_entry(&config.server_url, config.environment_id.as_deref());
+        if let Some(raw_link) = config.initial_deep_link.as_deref()
+            && let Some(action) = parse_deep_link(raw_link)
+        {
+            state.pending_deep_link = Some(action);
+        } else if let Some(workspace) = config.open_workspace.as_deref() {
+            state.pending_deep_link = Some(DeepLinkAction::OpenWorkspace {
+                path: workspace.to_owned(),
+            });
+        }
 
         let palette = state.theme.palette();
         let colors = ComposerColors::from_palette(palette);
         let s = state.locale.strings();
 
-        let TransportHandle { tx, mut rx } = crate::transport::spawn(config.clone());
+        let mut launch_config = config.clone();
+        if launch_config.credential.is_none()
+            && launch_config.token.is_none()
+            && let Some(active_entry) = state.catalog.active_entry()
+            && active_entry.revoked
+        {
+            let reason = active_entry
+                .revoked_reason
+                .clone()
+                .unwrap_or_else(|| "Session revoked — sign in again.".to_owned());
+            state.mark_revoked(reason.clone());
+            launch_config.start_revoked = Some(reason);
+        }
+        let TransportHandle { tx, mut rx } = crate::transport::spawn(launch_config);
         let (ui_tx, mut ui_rx) = mpsc::unbounded::<UiAction>();
 
         let root_focus = cx.focus_handle();
@@ -620,6 +874,8 @@ impl ChatApp {
             last_item_count: 0,
             last_text_len: 0,
             active_secret_field_index: 0,
+            boats_subscribed: false,
+            scheduled_tasks_subscribed: false,
             _subscriptions: vec![
                 sub_composer,
                 sub_credential,
@@ -628,6 +884,18 @@ impl ChatApp {
                 sub_appearance,
             ],
         };
+        let mut app = app;
+        if let Some(pending) = app.state.pending_deep_link.clone()
+            && matches!(
+                pending,
+                DeepLinkAction::OpenSettings { .. }
+                    | DeepLinkAction::OpenBoats { .. }
+                    | DeepLinkAction::PairHost { .. }
+            )
+            && app.apply_deep_link_action(pending, Some(window), cx)
+        {
+            app.state.pending_deep_link = None;
+        }
         app.publish_dom_state();
         app
     }
@@ -640,7 +908,7 @@ impl ChatApp {
         self.ui_tx.clone()
     }
 
-    fn sync_composer_theme_and_labels(&self, cx: &mut Context<Self>) {
+    pub(crate) fn sync_composer_theme_and_labels(&self, cx: &mut Context<Self>) {
         let palette = self.state.theme.palette();
         let colors = ComposerColors::from_palette(palette);
         let s = self.state.locale.strings();
@@ -901,6 +1169,172 @@ impl ChatApp {
             UiAction::ToggleShortcuts => {
                 self.toggle_popover(ActivePopover::ShortcutsHelp, cx);
             }
+            UiAction::OpenCommandPalette => {
+                self.open_command_palette(cx);
+            }
+            UiAction::CloseModal => {
+                self.close_modal_and_restore_focus(window, cx);
+            }
+            UiAction::SetPaletteQuery(query) => {
+                self.state.set_palette_query(query);
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::MovePaletteSelection(delta) => {
+                self.state.move_palette_selection(delta);
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::ExecutePaletteSelection => {
+                if let Some(item) = self
+                    .state
+                    .palette_results
+                    .get(self.state.palette_selected_index)
+                    .cloned()
+                {
+                    self.execute_palette_action(item.candidate.action, window, cx);
+                }
+            }
+            UiAction::OpenSettings(section) => {
+                self.open_settings_section(section, cx);
+            }
+            UiAction::OpenProjects => {
+                self.open_projects_modal(cx);
+            }
+            UiAction::OpenBoats => {
+                self.open_boats_modal(cx);
+            }
+            UiAction::CreateProject {
+                workspace_root,
+                title,
+            } => {
+                self.create_project_workspace(workspace_root, title, cx);
+            }
+            UiAction::NewThread { project_id, title } => {
+                self.create_new_thread(project_id, title, window, cx);
+            }
+            UiAction::ListVcsRefs { cwd } => {
+                self.request_vcs_refs(cwd, cx);
+            }
+            UiAction::CreateWorktree {
+                cwd,
+                ref_name,
+                new_ref_name,
+            } => {
+                self.create_worktree(cwd, ref_name, new_ref_name, cx);
+            }
+            UiAction::RemoveWorktree { cwd, path, force } => {
+                self.remove_worktree(cwd, path, force, cx);
+            }
+            UiAction::SetSyncedPreference { key, value } => {
+                self.set_synced_preference(&key, value, cx);
+            }
+            UiAction::SetSyncClientPreferences(enabled) => {
+                self.state.set_sync_client_preferences(enabled);
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::RebindKeybinding { command, key } => {
+                self.rebind_keybinding_command(&command, &key, cx);
+            }
+            UiAction::ResetKeybinding { command } => {
+                self.reset_keybinding_command(&command, cx);
+            }
+            UiAction::PairDirectEnvironment {
+                environment_id,
+                label,
+                http_base_url,
+                token,
+                ssh_host,
+            } => {
+                self.pair_direct_environment_action(
+                    environment_id,
+                    label,
+                    http_base_url,
+                    token,
+                    ssh_host,
+                    cx,
+                );
+            }
+            UiAction::SwitchCloudAccount {
+                account_id,
+                email,
+                display_name,
+                relay_hosts,
+            } => {
+                self.switch_cloud_account_action(account_id, email, display_name, relay_hosts, cx);
+            }
+            UiAction::SignOutCloudAccount => {
+                self.sign_out_cloud_account(cx);
+            }
+            UiAction::SwitchEnvironment { environment_id } => {
+                self.switch_to_environment(&environment_id, cx);
+            }
+            UiAction::RevokeActiveEnvironment { reason } => {
+                let env_id = self
+                    .state
+                    .catalog
+                    .active_environment_id
+                    .clone()
+                    .or_else(|| self.state.environment.environment_id.clone());
+                self.state.revoke_active_environment(reason.clone());
+                self.state.close_modal();
+                let _ = env_id;
+                let _ = self
+                    .transport_tx
+                    .unbounded_send(TransportCommand::RevokeSession { reason });
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::WakeBoatMachine { machine_id } => {
+                self.wake_boat_machine(machine_id, cx);
+            }
+            UiAction::SleepBoatMachine { machine_id } => {
+                self.sleep_boat_machine(machine_id, cx);
+            }
+            UiAction::OpenBoatThread {
+                machine_id,
+                thread_id,
+            } => {
+                self.open_boat_thread(machine_id, thread_id, window, cx);
+            }
+            UiAction::ApplyDeepLink(url) => {
+                self.apply_deep_link_url(&url, window, cx);
+            }
+            UiAction::CopyThreadDeepLink => {
+                self.copy_thread_deep_link(cx);
+            }
+            UiAction::NavigateBack => {
+                self.navigate_back(window, cx);
+            }
+            UiAction::NavigateForward => {
+                self.navigate_forward(window, cx);
+            }
+            UiAction::ToggleSettledShelf => {
+                self.state.show_settled_threads = !self.state.show_settled_threads;
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::SetNotificationMode(mode) => {
+                self.state
+                    .set_notification_mode(NotificationMode::parse(&mode));
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::SetWindowFocused(focused) => {
+                self.state.window_focused = focused;
+                self.publish_dom_state();
+                cx.notify();
+            }
+            UiAction::SetScheduledTaskEnabled { task_id, enabled } => {
+                self.set_scheduled_task_enabled(task_id, enabled, cx);
+            }
+            UiAction::RunScheduledTaskNow { task_id } => {
+                self.run_scheduled_task_now(task_id, cx);
+            }
+            UiAction::DeleteScheduledTask { task_id } => {
+                self.delete_scheduled_task(task_id, cx);
+            }
         }
     }
 
@@ -928,6 +1362,8 @@ impl ChatApp {
     fn handle_transport_event(&mut self, event: TransportEvent, cx: &mut Context<Self>) {
         match event {
             TransportEvent::Connecting => {
+                self.boats_subscribed = false;
+                self.scheduled_tasks_subscribed = false;
                 if !self.state.connection.is_reconnecting() {
                     self.state.connection = ConnectionPhase::Connecting;
                 }
@@ -940,10 +1376,38 @@ impl ChatApp {
                 self.state.apply_session(session);
             }
             TransportEvent::EnvironmentInfo(info) => {
+                let env_id = info.environment_id.clone();
                 self.state.apply_environment(info);
+                let active_url = self.state.active_server_url.clone();
+                self.state
+                    .ensure_active_catalog_entry(&active_url, env_id.as_deref());
+            }
+            TransportEvent::ServerConfigLoaded(snapshot) => {
+                let env_id = snapshot.environment.environment_id.clone();
+                self.state.apply_server_config_snapshot(*snapshot);
+                let active_url = self.state.active_server_url.clone();
+                self.state
+                    .ensure_active_catalog_entry(&active_url, env_id.as_deref());
+                if self.state.active_modal == ActiveModal::CommandPalette {
+                    self.state.refresh_palette_results();
+                }
+            }
+            TransportEvent::ServerConfigEvent(item) => {
+                self.state.apply_server_config_event(item);
+                if self.state.active_modal == ActiveModal::CommandPalette {
+                    self.state.refresh_palette_results();
+                }
             }
             TransportEvent::Live => {
                 self.state.mark_live();
+                self.state.route_verification_error = None;
+                if self.state.active_modal == ActiveModal::Boats {
+                    self.ensure_boats_subscribed();
+                } else if self.state.active_modal
+                    == ActiveModal::Settings(SettingsSection::Automations)
+                {
+                    self.ensure_scheduled_tasks_subscribed();
+                }
             }
             TransportEvent::Disconnected {
                 attempt,
@@ -971,6 +1435,30 @@ impl ChatApp {
                             thread_id: auto_select_id,
                             after_sequence: after,
                         });
+                }
+                let thread_snapshots: Vec<(String, String, bool)> = self
+                    .state
+                    .shell
+                    .threads
+                    .iter()
+                    .filter(|t| t.deleted_at.is_none())
+                    .map(|t| {
+                        let running = self
+                            .state
+                            .thread_cache
+                            .get(&t.id)
+                            .and_then(|ts| ts.active_run())
+                            .is_some();
+                        (t.id.clone(), t.title.clone(), running)
+                    })
+                    .collect();
+                for (tid, title, running) in thread_snapshots {
+                    self.state
+                        .observe_background_thread_update(&tid, &title, running);
+                }
+                self.try_consume_pending_deep_link(cx);
+                if self.state.active_modal == ActiveModal::CommandPalette {
+                    self.state.refresh_palette_results();
                 }
             }
             TransportEvent::ThreadSelected(thread_id) => {
@@ -1059,6 +1547,53 @@ impl ChatApp {
             TransportEvent::PairingFailed { message } => {
                 self.state.error_banner = Some(message);
             }
+            TransportEvent::RouteVerificationFailed { message } => {
+                self.state.route_verification_error = Some(message.clone());
+                self.state.error_banner = Some(message);
+            }
+            TransportEvent::KeybindingsUpdated(rules) => {
+                self.state.keymap.apply_server_rules(&rules);
+                self.state.persist_preferences();
+            }
+            TransportEvent::ClientPreferencesSynced { revision, values } => {
+                self.state.apply_server_preferences(revision, &values);
+            }
+            TransportEvent::VcsRefsLoaded {
+                cwd,
+                refs,
+                worktrees,
+            } => {
+                self.state.apply_vcs_refs(cwd, refs, worktrees);
+                if self.state.active_modal == ActiveModal::CommandPalette {
+                    self.state.refresh_palette_results();
+                }
+            }
+            TransportEvent::WorktreeCreated { cwd, worktree } => {
+                self.state.apply_worktree_created(cwd, worktree);
+            }
+            TransportEvent::WorktreeRemoved { cwd, path } => {
+                self.state.apply_worktree_removed(cwd, path);
+            }
+            TransportEvent::WorktreeError { cwd, message } => {
+                self.state.apply_worktree_error(cwd, message);
+            }
+            TransportEvent::BoatEvent(ev) => {
+                self.state.apply_boat_event(ev);
+            }
+            TransportEvent::BoatInvokeResult { command, .. } => {
+                self.state.status_toast = Some(format!("Boat {command} completed"));
+            }
+            TransportEvent::BoatInvokeFailed { message, .. } => {
+                self.state.boats_waking_machine_id = None;
+                self.state.boats_error = Some(message.clone());
+                self.state.error_banner = Some(message);
+            }
+            TransportEvent::ScheduledTaskEvent(ev) => {
+                self.state.apply_scheduled_task_event(ev);
+            }
+            TransportEvent::ProviderAuthUpdated { message, .. } => {
+                self.state.status_toast = Some(message);
+            }
         }
 
         self.sync_composer_theme_and_labels(cx);
@@ -1093,6 +1628,10 @@ impl ChatApp {
 
     pub fn close_overlays(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        if self.state.active_modal != ActiveModal::None {
+            self.state.close_modal();
+            changed = true;
+        }
         if self.state.active_popover != ActivePopover::None {
             self.state.active_popover = ActivePopover::None;
             changed = true;
@@ -1116,7 +1655,12 @@ impl ChatApp {
         }
     }
 
-    fn select_thread(&mut self, thread_id: String, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn select_thread(
+        &mut self,
+        thread_id: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.state.select_thread(thread_id.clone()) {
             self.last_item_count = 0;
             self.last_text_len = 0;
@@ -2243,7 +2787,7 @@ impl ChatApp {
         }
     }
 
-    fn publish_dom_state(&self) {
+    pub(crate) fn publish_dom_state(&self) {
         let messages = self
             .state
             .thread
@@ -2315,6 +2859,50 @@ impl ChatApp {
             .unwrap_or_default();
         let runtime_mode = self.state.active_runtime_mode();
         let interaction_mode = self.state.active_interaction_mode();
+        let modal_slug = match self.state.active_modal {
+            ActiveModal::None => "none",
+            ActiveModal::CommandPalette => "command-palette",
+            ActiveModal::Settings(_) => "settings",
+            ActiveModal::Boats => "boats",
+            ActiveModal::Projects => "projects",
+        };
+        let settings_section_slug = match self.state.active_modal {
+            ActiveModal::Settings(sec) => sec.slug(),
+            _ => "",
+        };
+        let synced_chat_width = self.state.synced_pref_str("chatWidth", "comfortable");
+        let worktree_count: usize = self.state.vcs_worktrees_by_cwd.values().map(Vec::len).sum();
+        let env_count = self.state.catalog.entries.len();
+        let direct_env_count = self
+            .state
+            .catalog
+            .entries
+            .iter()
+            .filter(|e| e.has_direct_route())
+            .count();
+        let cloud_account_id = self
+            .state
+            .catalog
+            .cloud_account
+            .account_id
+            .as_deref()
+            .unwrap_or("");
+        let boat_count = self.state.boats_machines.len();
+        let boat_status = self
+            .state
+            .active_forwarded_boat()
+            .or_else(|| self.state.boats_machines.first())
+            .map(|m| m.status.as_str())
+            .unwrap_or(self.state.boats_phase.as_str());
+        let palette_shortcut = self
+            .state
+            .keymap
+            .effective_key_for("commandPalette.toggle")
+            .unwrap_or_else(|| "mod+k".to_owned());
+        let unread_count = self.state.notifications.unread_count();
+        let toast_count = self.state.notifications.toasts.len();
+        let projects_count = self.state.shell.projects.len();
+        let scheduled_tasks_count = self.state.scheduled_tasks.len();
         #[cfg(target_arch = "wasm32")]
         {
             let scroll_y = (-f32::from(self.transcript_scroll.offset().y)).max(0.0);
@@ -2507,6 +3095,53 @@ impl ChatApp {
                 "fallback-url",
                 fallback_url.as_ref().map(Url::as_str).unwrap_or(""),
             );
+            crate::web::attribute("modal", modal_slug);
+            crate::web::attribute("settings-section", settings_section_slug);
+            crate::web::attribute("palette-query", &self.state.palette_query);
+            crate::web::attribute(
+                "palette-count",
+                &self.state.palette_results.len().to_string(),
+            );
+            crate::web::attribute(
+                "palette-selected",
+                &self.state.palette_selected_index.to_string(),
+            );
+            crate::web::attribute("projects", &projects_count.to_string());
+            crate::web::attribute("worktree-count", &worktree_count.to_string());
+            crate::web::attribute(
+                "worktree-status",
+                self.state.worktree_status.as_deref().unwrap_or(""),
+            );
+            crate::web::attribute("synced-chat-width", &synced_chat_width);
+            crate::web::attribute(
+                "sync-client-preferences",
+                if self.state.persisted.sync_client_preferences {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            crate::web::attribute("env-count", &env_count.to_string());
+            crate::web::attribute("direct-env-count", &direct_env_count.to_string());
+            crate::web::attribute(
+                "env-revoked",
+                if self.state.has_revoked_active_environment() {
+                    "true"
+                } else {
+                    "false"
+                },
+            );
+            crate::web::attribute("cloud-account", cloud_account_id);
+            crate::web::attribute("boat-count", &boat_count.to_string());
+            crate::web::attribute("boat-status", boat_status);
+            crate::web::attribute("keybinding-palette", &palette_shortcut);
+            crate::web::attribute("unread-count", &unread_count.to_string());
+            crate::web::attribute("toast-count", &toast_count.to_string());
+            crate::web::attribute("scheduled-tasks", &scheduled_tasks_count.to_string());
+            crate::web::attribute(
+                "route-verify-error",
+                self.state.route_verification_error.as_deref().unwrap_or(""),
+            );
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -2552,6 +3187,23 @@ impl ChatApp {
                 "errorBanner": self.state.error_banner,
                 "fallbackUrl": fallback_url.as_ref().map(Url::as_str),
             });
+            let mut record = record;
+            if let Some(obj) = record.as_object_mut() {
+                obj.insert("modal".to_owned(), json!(modal_slug));
+                obj.insert("settingsSection".to_owned(), json!(settings_section_slug));
+                obj.insert("projects".to_owned(), json!(projects_count));
+                obj.insert("worktreeCount".to_owned(), json!(worktree_count));
+                obj.insert("syncedChatWidth".to_owned(), json!(synced_chat_width));
+                obj.insert("envCount".to_owned(), json!(env_count));
+                obj.insert("directEnvCount".to_owned(), json!(direct_env_count));
+                obj.insert("cloudAccount".to_owned(), json!(cloud_account_id));
+                obj.insert("boatCount".to_owned(), json!(boat_count));
+                obj.insert("boatStatus".to_owned(), json!(boat_status));
+                obj.insert("keybindingPalette".to_owned(), json!(palette_shortcut));
+                obj.insert("unreadCount".to_owned(), json!(unread_count));
+                obj.insert("toastCount".to_owned(), json!(toast_count));
+                obj.insert("scheduledTasks".to_owned(), json!(scheduled_tasks_count));
+            }
             if let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -2844,9 +3496,13 @@ impl ChatApp {
                                         .items_center()
                                         .justify_center()
                                         .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                        .cursor_pointer()
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate_back(window, cx);
+                                        }))
                                         .child(icon(ICON_ARROW_LEFT, 14., palette.fg_muted)),
                                 )
                                 .child(
@@ -2861,9 +3517,13 @@ impl ChatApp {
                                         .items_center()
                                         .justify_center()
                                         .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                        .cursor_pointer()
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.navigate_forward(window, cx);
+                                        }))
                                         .child(icon(ICON_ARROW_RIGHT, 14., palette.fg_muted)),
                                 ),
                         )
@@ -2894,7 +3554,7 @@ impl ChatApp {
                             .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_incumbent(None, cx);
+                                this.open_command_palette(cx);
                             }))
                             .child(icon(ICON_SEARCH, 16., palette.fg_sidebar_icon))
                             .child(
@@ -2924,7 +3584,7 @@ impl ChatApp {
                                     .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_incumbent(None, cx);
+                                        this.open_projects_modal(cx);
                                     }))
                                     .child(icon(ICON_FOLDER, 16., palette.fg_sidebar_icon)),
                             )
@@ -2941,8 +3601,8 @@ impl ChatApp {
                                     .justify_center()
                                     .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.open_incumbent(None, cx);
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.create_new_thread(None, None, window, cx);
                                     }))
                                     .child(icon(ICON_SQUARE_PEN, 16., palette.fg_sidebar_icon)),
                             ),
@@ -2972,6 +3632,11 @@ impl ChatApp {
                             .gap_2()
                             .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                             .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.show_settled_threads = !this.state.show_settled_threads;
+                                this.publish_dom_state();
+                                cx.notify();
+                            }))
                             .child(
                                 div()
                                     .text_size(px(12.))
@@ -3016,18 +3681,28 @@ impl ChatApp {
                             .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_popover(ActivePopover::SettingsMenu, cx);
+                                this.open_settings_section(SettingsSection::General, cx);
                             }))
                             .child(icon(ICON_SETTINGS, 16., palette.fg_sidebar_icon)),
                     )
-                    .child(self.sidebar_footer_icon_btn(
-                        "sidebar-boats-btn",
-                        "Boats",
-                        ICON_SAILBOAT,
-                        Some("boats"),
-                        palette,
-                        cx,
-                    ))
+                    .child(
+                        div()
+                            .id("sidebar-boats-btn")
+                            .role(Role::Button)
+                            .aria_label("Boats")
+                            .w(px(32.))
+                            .h(px(32.))
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_boats_modal(cx);
+                            }))
+                            .child(icon(ICON_SAILBOAT, 16., palette.fg_sidebar_icon)),
+                    )
                     .child(self.sidebar_footer_icon_btn(
                         "sidebar-prs-btn",
                         "Pull requests",
@@ -3353,11 +4028,20 @@ impl ChatApp {
                 this.on_transcript_scroll(event, cx);
             }));
 
-        // Matches Sail `MessagesTimeline`: centered 736px column (`max-w-[776px] px-5`),
-        // `pt-2` (8px) so the first row starts at y=60 beneath the 52px topbar.
+        // Matches Sail `MessagesTimeline`: centered 736px column (`max-w-[776px] px-5`) by default,
+        // dynamically scaled when synced `chatWidth` preference changes.
+        let chat_max_w = match self
+            .state
+            .synced_pref_str("chatWidth", "comfortable")
+            .as_str()
+        {
+            "wide" => 960.0,
+            "full" => 1280.0,
+            _ => 776.0,
+        };
         let mut column = div()
             .w_full()
-            .max_w(px(776.))
+            .max_w(px(chat_max_w))
             .mx_auto()
             .px_5()
             .pt_2()
@@ -5379,6 +6063,33 @@ impl ChatApp {
                             ),
                     );
                 }
+                if self.state.selected_thread_id.is_some() {
+                    panel = panel.child(
+                        div()
+                            .id("details-copy-link")
+                            .role(Role::Button)
+                            .aria_label(self.state.locale.p06().copy_link)
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_md()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.state.active_popover = ActivePopover::None;
+                                this.copy_thread_deep_link(cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(icon(ICON_EXTERNAL_LINK, 14., palette.fg_muted))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(rgb(palette.fg_primary))
+                                    .child(self.state.locale.p06().copy_link),
+                            ),
+                    );
+                }
                 panel = panel.child(
                     div()
                         .id("details-open-sail")
@@ -5771,6 +6482,7 @@ impl Render for ChatApp {
 
         div()
             .id("chat-root")
+            .relative()
             .key_context(if quick_pick_active {
                 "ChatRoot UserInputQuickPick"
             } else {
@@ -5783,6 +6495,9 @@ impl Render for ChatApp {
             .text_size(px(14.))
             .text_color(rgb(palette.fg_primary))
             .bg(rgb(palette.bg_canvas))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                this.handle_p06_key_down(event, window, cx);
+            }))
             .on_action(|_: &NextFocus, window, cx| window.focus_next(cx))
             .on_action(|_: &PreviousFocus, window, cx| window.focus_prev(cx))
             .on_action(cx.listener(|this, _: &ToggleTheme, _, cx| {
@@ -5792,11 +6507,34 @@ impl Render for ChatApp {
             .on_action(cx.listener(|this, _: &ToggleShortcuts, _, cx| {
                 this.toggle_popover(ActivePopover::ShortcutsHelp, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                if this.state.active_modal == ActiveModal::CommandPalette {
+                    this.close_modal_and_restore_focus(window, cx);
+                } else {
+                    this.open_command_palette(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.open_settings_section(SettingsSection::General, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenProjects, _, cx| {
+                this.open_projects_modal(cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateBackAction, window, cx| {
+                this.navigate_back(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NavigateForwardAction, window, cx| {
+                this.navigate_forward(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CopyTranscriptSelection, _, cx| {
                 this.copy_selected_transcript(cx);
             }))
-            .on_action(cx.listener(|this, _: &ClosePopover, _, cx| {
-                this.close_overlays(cx);
+            .on_action(cx.listener(|this, _: &ClosePopover, window, cx| {
+                if this.state.active_modal != ActiveModal::None {
+                    this.close_modal_and_restore_focus(window, cx);
+                } else {
+                    this.close_overlays(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &QuickOption1, _, cx| {
                 this.handle_quick_option_key(1, cx);
@@ -6095,6 +6833,10 @@ impl Render for ChatApp {
                     .when_some(self.render_banner(palette, cx), |el, banner| {
                         el.child(banner)
                     })
+                    .when_some(
+                        self.render_forwarded_boat_banner(palette, cx),
+                        |el, boat_banner| el.child(boat_banner),
+                    )
                     .when_some(self.state.status_toast.clone(), |el, toast| {
                         el.child(
                             div()
@@ -6140,6 +6882,13 @@ impl Render for ChatApp {
                     })
                     .child(self.render_composer_dock(palette, cx)),
             )
+            .when_some(
+                self.render_notification_toasts(palette, cx),
+                |root, toasts| root.child(toasts),
+            )
+            .when_some(self.render_active_modal(palette, cx), |root, modal| {
+                root.child(modal)
+            })
             .into_any_element()
     }
 }
