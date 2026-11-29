@@ -12,6 +12,7 @@ const { values: args } = NodeUtil.parseArgs({
     captures: { type: "string" },
     out: { type: "string" },
     python: { type: "string", default: "python3" },
+    "window-id": { type: "string" },
   },
 });
 for (const name of ["cdp", "thread", "captures", "out"])
@@ -86,6 +87,7 @@ async function evaluate(expression) {
 }
 const normalize = NodeURL.fileURLToPath(new URL("./normalize-native-viewport.py", import.meta.url));
 const compare = NodeURL.fileURLToPath(new URL("./region-parity.py", import.meta.url));
+const fixtureOrigin = args["window-id"] ? { x: 200, y: 100 } : { x: 0, y: 0 };
 let pass = true;
 try {
   await evaluate(`(async()=>{
@@ -102,7 +104,7 @@ try {
     if (getRenderedAppearance()!=='dark') throw Error('Use the matching dark fixture');
     await syntax.getSyntaxHighlighterPromise('typescript');
     const el=document.createElement('div');el.id='p07-source-visual-fixture';el.className='diff-render-surface';
-    el.style.cssText='position:fixed;left:0;top:0;width:760px;height:388px;display:flex;flex-direction:column;background:black;pointer-events:none;z-index:2147483647;--code-background:var(--background)';
+    el.style.cssText='position:fixed;left:${fixtureOrigin.x}px;top:${fixtureOrigin.y}px;width:760px;height:388px;display:flex;flex-direction:column;background:black;pointer-events:none;z-index:2147483647;--code-background:var(--background)';
     document.body.append(el);
     window.__p07SourceFixture={el,File,options:{disableFileHeader:true,overflow:'scroll',theme:resolveDiffThemeName('dark'),themeType:'dark',preferredHighlighter:syntax.PREFERRED_HIGHLIGHTER,unsafeCSS:DIFF_VIEW_UNSAFE_CSS+'\\n'+FILE_LINK_REVEAL_UNSAFE_CSS}};
   })()`);
@@ -136,7 +138,7 @@ try {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const capture = await call("Page.captureScreenshot", {
         format: "png",
-        clip: { x: 0, y: 0, width: 760, height: 388, scale: 1 },
+        clip: { ...fixtureOrigin, width: 760, height: 388, scale: 1 },
         captureBeyondViewport: false,
       });
       const current = Buffer.from(capture.data, "base64");
@@ -176,6 +178,40 @@ try {
       0,
       `${state}: incumbent display profile normalization failed`,
     );
+    let reference = baseline;
+    if (args["window-id"]) {
+      const captures = [0, 1, 2].map((index) =>
+        NodePath.join(out, `${state}-electron-window-${index}.png`),
+      );
+      for (const path of captures) {
+        const result = NodeChildProcess.spawnSync(
+          "screencapture",
+          ["-l", args["window-id"], "-o", "-x", path],
+          { stdio: "inherit" },
+        );
+        NodeAssert.equal(result.status, 0, `${state}: Electron window capture failed`);
+      }
+      reference = NodePath.join(out, `${state}-electron-window-srgb.png`);
+      const crop = NodeChildProcess.spawnSync(
+        args.python,
+        [
+          normalize,
+          "--size",
+          "2200",
+          "1560",
+          "--rect",
+          String(fixtureOrigin.x * 2),
+          String(fixtureOrigin.y * 2),
+          String((fixtureOrigin.x + 760) * 2),
+          String((fixtureOrigin.y + 388) * 2),
+          "--out",
+          reference,
+          ...captures,
+        ],
+        { stdio: "inherit" },
+      );
+      NodeAssert.equal(crop.status, 0, `${state}: actual Electron viewport did not settle`);
+    }
     const candidate = NodePath.join(out, `${state}-gpui.png`);
     const crop = NodeChildProcess.spawnSync(
       args.python,
@@ -218,7 +254,15 @@ try {
     );
     const audit = NodeChildProcess.spawnSync(
       args.python,
-      [compare, baseline, candidate, "--spec", spec, "--out", NodePath.join(out, `${state}-audit`)],
+      [
+        compare,
+        reference,
+        candidate,
+        "--spec",
+        spec,
+        "--out",
+        NodePath.join(out, `${state}-audit`),
+      ],
       { stdio: "inherit" },
     );
     if (audit.status !== 0) pass = false;

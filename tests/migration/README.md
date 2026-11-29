@@ -102,7 +102,24 @@ node tests/migration/gpui/compare-p07-source-editor.mjs \
   --out "$scratch/source-editor-pixels"
 ```
 
-The reference uses the real incumbent file renderer and syntax highlighter inside the isolated Electron page. The comparison covers the full source viewport and the gutter and code regions in canonical sRGB, with no tolerance. It does not qualify the main-window file drawer, live persistence, or the rendered conflict controls.
+The reference uses the real incumbent file renderer and syntax highlighter inside the isolated Electron page. The comparison covers the full source viewport and the gutter and code regions in canonical sRGB, with no tolerance. On macOS, pass `--window-id "$electron_window_id"` for an additional actual-window reference: the fixture moves clear of the native controls and compares the settled window pixels rather than the CDP capture. It does not qualify the main-window file drawer, live persistence, or the rendered conflict controls.
+
+### Compare the shared macOS glyph rasterizer
+
+Run the installed, pinned Electron executable against the isolated glyph fixture and compare its white antialiased glyph masks to GPUI at the same font, size, scale, and fractional coordinates:
+
+```sh
+env -u ELECTRON_RUN_AS_NODE \
+  apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron \
+  tests/migration/gpui/capture-text-raster-reference.cjs "$scratch/glyph-reference"
+cargo run --locked --manifest-path native/sail-client/Cargo.toml \
+  --example text_raster_probe > "$scratch/glyph-masks.json"
+python3 tests/migration/gpui/compare-text-raster.py \
+  --reference "$scratch/glyph-reference" --masks "$scratch/glyph-masks.json" \
+  --out "$scratch/glyph-audit"
+```
+
+The strict mask audit must report 32 exact matches and zero differing pixels; repeat with `--example text_raster_probe -- --stock` and a separate output path to verify the original GPUI raster mode fails. This isolates mask construction from color compositing, text layout, and UI drawing; the complete viewport comparisons remain separate gates.
 
 The native editor uses the same pinned Highlights WebAssembly lexer and resolved themes as the incumbent. After changing the incumbent Highlights dependency or syntax themes, regenerate its native assets and token oracle from the installed web dependencies:
 

@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Compare the selected GPUI rasterizer directly with isolated Electron glyphs."""
+
+import argparse
+import json
+from pathlib import Path
+
+from PIL import Image, ImageChops
+
+
+def compare(reference, masks, out):
+    metadata = json.loads((reference / "cells.json").read_text())
+    assert metadata["fonts"] == [
+        {"familyName": "Menlo", "glyphCount": 1, "isCustomFont": False,
+         "postScriptName": "Menlo-Regular"}
+    ], "Electron must resolve the same Menlo font"
+    reference_image = Image.open(reference / "electron.png").convert("RGB")
+    assert reference_image.size == (metadata["width"] * 2, metadata["height"] * 2)
+    rasters = json.loads(masks.read_text())
+    selected = max(row["dilation"] for row in rasters)
+    by_glyph = {
+        (row["character"], row["subpixel"]): row
+        for row in rasters
+        if row["dilation"] == selected
+    }
+    candidate = Image.new("L", reference_image.size)
+    baseline = Image.new("L", reference_image.size)
+    receipts = []
+    for cell in metadata["cells"]:
+        if cell["smoothing"] != "antialiased" or cell["color"] != "#ffffff":
+            continue
+        x, y = cell["x"] * 2, cell["y"] * 2
+        region = reference_image.crop((x, y, x + 64, y + 64))
+        red, green, blue = region.split()
+        assert ImageChops.difference(red, green).getbbox() is None
+        assert ImageChops.difference(red, blue).getbbox() is None
+        row = by_glyph[(cell["character"], cell["subpixel"])]
+        glyph = Image.frombytes("L", tuple(row["size"]), bytes(row["mask"]))
+        # CSS sets the origin to (8pt, 5pt), with 13px/20px Menlo.
+        # At 2x, the browser glyph baseline is (16px, 39px).
+        tile = Image.new("L", (64, 64))
+        tile.paste(glyph, (16 + row["origin"][0], 39 + row["origin"][1]))
+        diff = ImageChops.difference(red, tile)
+        receipts.append({
+            "character": cell["character"],
+            "subpixel": cell["subpixel"],
+            "differentPixels": 64 * 64 - diff.histogram()[0],
+        })
+        candidate.paste(tile, (x, y))
+        baseline.paste(red, (x, y))
+    assert len(receipts) == 32, "Expected eight glyphs at four fractional positions"
+    out.mkdir()
+    baseline.save(out / "electron-mask.png")
+    candidate.save(out / "gpui-mask.png")
+    ImageChops.difference(baseline, candidate).save(out / "difference.png")
+    different = sum(row["differentPixels"] for row in receipts)
+    report = {
+        "electron": metadata["electron"],
+        "chromium": metadata["chromium"],
+        "selectedRasterMode": selected,
+        "differentPixels": different,
+        "pass": different == 0,
+        "glyphs": receipts,
+    }
+    (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(f"Glyph masks: {sum(row['differentPixels'] == 0 for row in receipts)}/32 exact; "
+          f"{different} differing pixels")
+    return different == 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--masks", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    raise SystemExit(0 if compare(args.reference, args.masks, args.out) else 1)
