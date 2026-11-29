@@ -60,6 +60,16 @@ func axName(_ element: AXUIElement) -> String {
     return ax(element, kAXIdentifierAttribute) ?? ""
 }
 
+func axFrame(_ element: AXUIElement) -> CGRect? {
+    guard let posVal: AXValue = ax(element, kAXPositionAttribute),
+          let sizeVal: AXValue = ax(element, kAXSizeAttribute) else { return nil }
+    var pos = CGPoint.zero
+    var size = CGSize.zero
+    guard AXValueGetValue(posVal, .cgPoint, &pos),
+          AXValueGetValue(sizeVal, .cgSize, &size), size.width > 0, size.height > 0 else { return nil }
+    return CGRect(origin: pos, size: size)
+}
+
 func frontmost(_ running: NSRunningApplication) -> Bool {
     ax(AXUIElementCreateApplication(running.processIdentifier), kAXFrontmostAttribute) ?? false
 }
@@ -203,6 +213,17 @@ func run() throws {
                 let (wid, w, h) = try captureWindow(running, to: path)
                 emit(["ok": true, "windowId": wid, "width": w, "height": h, "path": path])
 
+            case "resize":
+                guard let width = req["width"] as? Double, let height = req["height"] as? Double,
+                      width > 0, height > 0 else { throw DriverError("resize requires positive width and height") }
+                var size = CGSize(width: width, height: height)
+                guard let value = AXValueCreate(.cgSize, &size),
+                      AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) == .success else {
+                    throw DriverError("Could not resize owned window")
+                }
+                let actual = axFrame(window)
+                emit(["ok": true, "width": actual?.width ?? 0, "height": actual?.height ?? 0])
+
             case "type":
                 guard let text = req["text"] as? String else {
                     throw DriverError("type requires text")
@@ -238,10 +259,13 @@ func run() throws {
                 let exactOnly = req["exact"] as? Bool ?? false
                 let timeout = (req["timeoutMs"] as? Double ?? 8000.0) / 1000.0
                 let button: AXUIElement = try waitFor("AX element '\(targetId ?? targetName)'", timeoutSec: timeout) {
+                    let windowFrame = axFrame(window)
                     let nodes = descendants(window)
                     let matchingRole = nodes.filter { node in
                         let r: String = ax(node, kAXRoleAttribute) ?? ""
                         if let targetRole, r != targetRole { return false }
+                        if let frame = axFrame(node), let windowFrame,
+                           !windowFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) { return false }
                         return true
                     }
                     if let targetId {
@@ -259,14 +283,11 @@ func run() throws {
                 }
                 try activateAndWait(running)
                 var clickedPoint: CGPoint?
-                if let posVal: AXValue = ax(button, kAXPositionAttribute),
-                   let sizeVal: AXValue = ax(button, kAXSizeAttribute) {
-                    var pos = CGPoint.zero
-                    var sz = CGSize.zero
-                    if AXValueGetValue(posVal, .cgPoint, &pos),
-                       AXValueGetValue(sizeVal, .cgSize, &sz),
-                       sz.width > 0, sz.height > 0 {
-                        let center = CGPoint(x: pos.x + sz.width / 2.0, y: pos.y + sz.height / 2.0)
+                if let frame = axFrame(button), let windowFrame = axFrame(window) {
+                        let center = CGPoint(x: frame.midX, y: frame.midY)
+                        guard windowFrame.contains(center) else {
+                            throw DriverError("AX element '\(targetName)' is outside the owned window")
+                        }
                         clickedPoint = center
                         if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: .left) {
                             move.post(tap: .cghidEventTap)
@@ -278,7 +299,6 @@ func run() throws {
                             Thread.sleep(forTimeInterval: 0.03)
                             up.post(tap: .cghidEventTap)
                         }
-                    }
                 }
                 if clickedPoint == nil {
                     let status = AXUIElementPerformAction(button, kAXPressAction as CFString)
@@ -292,6 +312,33 @@ func run() throws {
                     "x": clickedPoint?.x ?? -1,
                     "y": clickedPoint?.y ?? -1,
                 ])
+
+            case "scroll":
+                guard let frame = axFrame(window), let delta = req["delta"] as? Int32,
+                      let x = req["x"] as? Double, let y = req["y"] as? Double else {
+                    throw DriverError("scroll requires window-relative x, y and pixel delta")
+                }
+                let point = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                guard frame.contains(point) else { throw DriverError("scroll point outside owned window") }
+                try activateAndWait(running)
+                guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) else {
+                    throw DriverError("Could not create scroll event")
+                }
+                event.location = point
+                event.postToPid(pid)
+                emit(["ok": true])
+
+            case "move_mouse":
+                guard let frame = axFrame(window), let x = req["x"] as? Double,
+                      let y = req["y"] as? Double else { throw DriverError("move_mouse requires window-relative x and y") }
+                let point = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                guard frame.contains(point) else { throw DriverError("mouse point outside owned window") }
+                try activateAndWait(running)
+                guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
+                    throw DriverError("Could not create mouse move event")
+                }
+                event.post(tap: .cghidEventTap)
+                emit(["ok": true])
 
             case "ax_dump":
                 let nodes = descendants(window).map { node -> [String: Any] in

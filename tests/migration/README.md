@@ -52,6 +52,21 @@ python3 tests/migration/gpui/region-parity.py \
 
 The report counts exact differing pixels in the full frame and each incumbent component rectangle. Each region image shows the reference, candidate, and difference from left to right. Any differing pixel fails the audit, including those outside the recorded rectangles. A missing or invalid region specification is an error. The style/color audit and the capture receipt comparison above remain separate required checks.
 
+### Exercise the recorded tool-call diff on macOS
+
+Use an isolated Replay thread with a recorded file change. Capture the Electron collapsed and expanded tool-call diff at 1100 by 780 points, and save the two PNGs as `electron-tool-call-collapsed.png` and `electron-tool-call-expanded.png` in the reference directory. Record the panel bounds in the style specification. With the fixture session in `SAIL_ACCESS_TOKEN`, run:
+
+```sh
+swiftc tests/migration/gpui/native-chat-driver.swift -o "$scratch/native-chat-driver"
+node tests/migration/gpui/run-p07-recorded-diff.mjs \
+  --driver "$scratch/native-chat-driver" --native native/sail-client/target/debug/sail-client \
+  --server "$fixture_server" --incumbent "$fixture_incumbent" \
+  --environment "$environment_id" --thread "$thread_id" --file src/math.ts \
+  --reference "$reference" --spec "$reference/style-spec.json" --out "$scratch/recorded-diff"
+```
+
+The runner opens the recorded change, waits for the loaded file, expands and collapses it, closes the panel, and checks exact Electron-to-GPUI pixels and same-client repeatability. The experimental view and this single lane do not qualify P07 on their own.
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 
