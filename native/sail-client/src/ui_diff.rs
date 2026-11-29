@@ -17,9 +17,9 @@ use crate::diff_panel::{
 use crate::highlights::{HighlightSpan, SyntaxTheme};
 use crate::icons::{
     ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN,
-    ICON_COLUMNS_2, ICON_FILE_DIFF, ICON_FOLDER, ICON_FOLDER_TREE, ICON_MAXIMIZE_2,
-    ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT, ICON_PILCROW, ICON_ROWS_3,
-    ICON_WRAP_TEXT, icon,
+    ICON_COLUMNS_2, ICON_DIFF_MODIFIED, ICON_FILE_DIFF, ICON_FOLDER, ICON_FOLDER_TREE,
+    ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT, ICON_PILCROW,
+    ICON_ROWS_3, ICON_WRAP_TEXT, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
 use crate::theme::{ThemePalette, added_diff_colors, source_gutter_color};
@@ -289,6 +289,15 @@ impl ChatApp {
         } else {
             palette.diff_del_fg
         };
+        let toggle_icon: Hsla = rgb(palette.fg_primary).opacity(0.8).into();
+        let muted_icon: Hsla = rgb(palette.fg_muted).into();
+        let segmented_icon = |active| {
+            if active {
+                toggle_icon
+            } else {
+                rgb(palette.fg_muted).opacity(0.8).into()
+            }
+        };
         let mut body_row = div().flex().min_h_0().min_w_0().flex_1().child(body);
         if self.recorded_diff_file_tree && file_count > 0 {
             let paths = patches
@@ -320,7 +329,11 @@ impl ChatApp {
                 .flex()
                 .flex_col()
                 .when(!self.recorded_diff_maximized, |panel| {
-                    panel.border_l_1().border_color(rgb(palette.border_subtle))
+                    panel.border_l_1().border_color(rgb(if palette.is_dark {
+                        0x141414
+                    } else {
+                        palette.border_subtle
+                    }))
                 })
                 .bg(rgb(palette.bg_canvas))
                 .child(
@@ -374,6 +387,7 @@ impl ChatApp {
                                     ),
                                     (28., 28., 16.),
                                     self.recorded_diff_maximized.then_some(control_bg),
+                                    muted_icon,
                                     palette,
                                     cx,
                                     |this, cx| {
@@ -460,12 +474,16 @@ impl ChatApp {
                                 .cursor_pointer()
                                 .bg(rgb(scope_bg))
                                 .text_size(px(12.))
+                                .font_weight(FontWeight::MEDIUM)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.recorded_diff_scope_menu = !this.recorded_diff_scope_menu;
                                     cx.notify();
                                 }))
                                 .child(messages.tool_call)
-                                .child(icon(ICON_CHEVRON_DOWN, 14., palette.fg_muted)),
+                                .child(
+                                    icon(ICON_CHEVRON_DOWN, 14., palette.fg_primary)
+                                        .text_color(rgb(palette.fg_primary).opacity(0.7)),
+                                ),
                         )
                         .child(
                             div()
@@ -510,6 +528,7 @@ impl ChatApp {
                                             ),
                                             (28., 28., 14.),
                                             None,
+                                            muted_icon,
                                             palette,
                                             cx,
                                             move |this, cx| {
@@ -546,6 +565,10 @@ impl ChatApp {
                                             (self.recorded_diff_layout
                                                 == RecordedDiffLayout::Stacked)
                                                 .then_some(selected_bg),
+                                            segmented_icon(
+                                                self.recorded_diff_layout
+                                                    == RecordedDiffLayout::Stacked,
+                                            ),
                                             palette,
                                             cx,
                                             |this, cx| {
@@ -560,6 +583,10 @@ impl ChatApp {
                                             (self.recorded_diff_layout
                                                 == RecordedDiffLayout::Split)
                                                 .then_some(selected_bg),
+                                            segmented_icon(
+                                                self.recorded_diff_layout
+                                                    == RecordedDiffLayout::Split,
+                                            ),
                                             palette,
                                             cx,
                                             |this, cx| {
@@ -581,6 +608,7 @@ impl ChatApp {
                                     ),
                                     (28., 28., 14.),
                                     self.recorded_diff_wrap.then_some(control_bg),
+                                    toggle_icon,
                                     palette,
                                     cx,
                                     |this, cx| {
@@ -600,6 +628,7 @@ impl ChatApp {
                                     ),
                                     (28., 28., 14.),
                                     self.recorded_diff_ignore_whitespace.then_some(control_bg),
+                                    toggle_icon,
                                     palette,
                                     cx,
                                     |this, cx| {
@@ -621,6 +650,7 @@ impl ChatApp {
                                         ),
                                         (28., 28., 14.),
                                         self.recorded_diff_file_tree.then_some(control_bg),
+                                        toggle_icon,
                                         palette,
                                         cx,
                                         |this, cx| {
@@ -721,38 +751,42 @@ impl ChatApp {
                     .replace("{path}", &label),
                 )
                 .h(px(32.))
-                .px_3()
+                .pl_2()
+                .pr_3()
                 .flex()
                 .items_center()
                 .gap_2()
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(palette.bg_row_hover)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.recorded_diff_expanded.insert(index) {
                         this.recorded_diff_expanded.remove(&index);
                     }
                     cx.notify();
                 }))
-                .child(icon(
-                    if collapsed {
-                        ICON_CHEVRON_RIGHT
-                    } else {
-                        ICON_CHEVRON_DOWN
-                    },
-                    14.,
-                    palette.fg_muted,
-                ))
                 .child(
                     div()
-                        .size(px(16.))
+                        .w(px(18.))
+                        .h(px(20.))
                         .flex_shrink_0()
-                        .rounded(px(5.))
-                        .border_2()
-                        .border_color(rgb(0x397ab5))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .child(div().size(px(6.)).rounded_full().bg(rgb(0x397ab5))),
+                        .rounded_sm()
+                        .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                        .child(
+                            icon(
+                                if collapsed {
+                                    ICON_CHEVRON_RIGHT
+                                } else {
+                                    ICON_CHEVRON_DOWN
+                                },
+                                16.,
+                                palette.fg_muted,
+                            )
+                            .text_color(rgb(palette.fg_muted).opacity(0.8)),
+                        ),
+                )
+                .child(
+                    icon(ICON_DIFF_MODIFIED, 16., 0x51a2ff).text_color(rgb(0x51a2ff).opacity(0.65)),
                 )
                 .child(
                     div()
@@ -768,7 +802,7 @@ impl ChatApp {
                     row.child(
                         div()
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .text_color(rgb(if palette.is_dark {
                                 0x07c480
                             } else {
@@ -781,7 +815,7 @@ impl ChatApp {
                     row.child(
                         div()
                             .font_family(MONO_FONT)
-                            .text_size(px(12.))
+                            .text_size(px(11.))
                             .text_color(rgb(if palette.is_dark {
                                 0xff6467
                             } else {
@@ -895,6 +929,7 @@ fn recorded_toolbar_button(
     (id, label, path): (&'static str, &'static str, &'static str),
     (width, height, icon_size): (f32, f32, f32),
     active: Option<u32>,
+    foreground: Hsla,
     palette: ThemePalette,
     cx: &mut Context<ChatApp>,
     action: impl Fn(&mut ChatApp, &mut Context<ChatApp>) + 'static,
@@ -915,15 +950,7 @@ fn recorded_toolbar_button(
         .hover(|style| style.bg(rgb(palette.bg_row_hover)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-        .child(icon(
-            path,
-            icon_size,
-            if active.is_some() {
-                palette.fg_primary
-            } else {
-                palette.fg_muted
-            },
-        ))
+        .child(icon(path, icon_size, palette.fg_primary).text_color(foreground))
         .into_any_element()
 }
 
