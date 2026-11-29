@@ -11,6 +11,9 @@ use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use url::Url;
 
+use crate::connection::verify_route_identity_and_scopes;
+use crate::dpop::DpopKeyPair;
+use crate::persistence::native_credentials_dir;
 use crate::transport::protocol::RpcProtocolDriver;
 use crate::transport::{
     ClientLaunchConfig, HEARTBEAT_INTERVAL, SILENCE_TIMEOUT, TransportCommand, TransportEvent,
@@ -18,14 +21,25 @@ use crate::transport::{
 };
 use crate::wire::{
     AUTH_SESSION_PATH, AuthSessionState, ChatAttachment, ClientFrame, OAUTH_TOKEN_PATH, RpcFailure,
-    TokenExchangeRequest, TokenExchangeResponse, WS_TICKET_LEGACY_PATH, WS_TICKET_RPC_PATH,
-    WebSocketTicketResponse, decode_server_frames, endpoint_url, rpc_ws_url,
+    SCOPE_ORCHESTRATION_READ, TokenExchangeRequest, TokenExchangeResponse, WS_TICKET_LEGACY_PATH,
+    WS_TICKET_RPC_PATH, WebSocketTicketResponse, decode_server_frames, endpoint_url, rpc_ws_url,
+};
+use crate::wire_p06::{
+    AUTH_CLIENTS_REVOKE_PATH, EnvironmentDiscoveryDocument, WELL_KNOWN_ENVIRONMENT_PATH,
 };
 
 struct StagedUpload {
     name: String,
     mime_type: String,
     bytes: Vec<u8>,
+}
+
+struct NativeRouteState {
+    base_url: Url,
+    expected_environment_id: Option<String>,
+    token: Option<String>,
+    pending_credential: Option<String>,
+    route_switched: bool,
 }
 
 pub fn spawn_native_transport(config: ClientLaunchConfig) -> TransportHandle {
@@ -94,6 +108,7 @@ enum AuthOutcome {
         bearer: Option<String>,
     },
     Revoked(String),
+    RouteVerificationFailed(String),
     Incompatible {
         message: String,
         required_version: u32,
@@ -124,7 +139,7 @@ async fn run_native_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
     evt_tx: mpsc::UnboundedSender<TransportEvent>,
 ) {
-    let base_url = match config.parsed_server_url() {
+    let initial_base_url = match config.parsed_server_url() {
         Ok(url) => url,
         Err(error) => {
             let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
@@ -152,20 +167,49 @@ async fn run_native_loop(
         }
     };
 
-    let mut token = config.token.clone();
-    let mut pending_credential = config.credential.clone();
+    let dpop_keypair = native_credentials_dir(config.state_dir.as_deref())
+        .and_then(|dir| DpopKeyPair::load_or_create(&dir).ok());
+
+    let mut route = NativeRouteState {
+        base_url: initial_base_url,
+        expected_environment_id: config.environment_id.clone(),
+        token: config.token.clone(),
+        pending_credential: config.credential.clone(),
+        route_switched: false,
+    };
     let scopes = config.scopes.clone();
     let mut driver = RpcProtocolDriver::new(config.thread_id.clone(), "web");
     let mut staged_uploads: HashMap<String, StagedUpload> = HashMap::new();
     let mut attempt: u32 = 0;
+    let mut start_revoked = config.start_revoked.clone();
 
     loop {
-        // 1. Exchange any bootstrap pairing credential into a bearer access token.
-        if let Some(credential) = pending_credential.take() {
+        if let Some(reason) = start_revoked.take() {
+            let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+            if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await {
+                return;
+            }
+            continue;
+        }
+        if route.route_switched {
+            driver = RpcProtocolDriver::new(None, "desktop");
+            route.route_switched = false;
+        }
+
+        // 1. Exchange any bootstrap pairing credential into a bearer access token (with DPoP proof).
+        if let Some(credential) = route.pending_credential.take() {
             let _ = evt_tx.unbounded_send(TransportEvent::Pairing);
-            match exchange_bootstrap_token(&http, &base_url, &credential, scopes.as_deref()).await {
+            match exchange_bootstrap_token(
+                &http,
+                &route.base_url,
+                &credential,
+                scopes.as_deref(),
+                dpop_keypair.as_ref(),
+            )
+            .await
+            {
                 Ok(exchanged) => {
-                    token = Some(exchanged.access_token);
+                    route.token = Some(exchanged.access_token);
                     attempt = 0;
                 }
                 Err(error) => {
@@ -175,13 +219,7 @@ async fn run_native_loop(
                     let _ = evt_tx.unbounded_send(TransportEvent::Revoked {
                         reason: error.to_string(),
                     });
-                    if !wait_for_relink_command(
-                        &mut cmd_rx,
-                        &mut pending_credential,
-                        &mut driver,
-                        &evt_tx,
-                    )
-                    .await
+                    if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await
                     {
                         return;
                     }
@@ -192,77 +230,77 @@ async fn run_native_loop(
 
         let _ = evt_tx.unbounded_send(TransportEvent::Connecting);
 
-        // 2. Verify session scopes & mint RPC WebSocket ticket.
-        let (ws_url, bearer_header) =
-            match prepare_connection(&http, &base_url, token.as_deref()).await {
-                AuthOutcome::Ready {
-                    session,
-                    ws_url,
-                    bearer,
-                } => {
-                    let _ = evt_tx.unbounded_send(TransportEvent::SessionUpdated(session));
-                    (ws_url, bearer)
+        // 2. Verify host identity, session scopes & mint RPC WebSocket ticket.
+        let (ws_url, bearer_header) = match prepare_connection(
+            &http,
+            &route.base_url,
+            route.token.as_deref(),
+            route.expected_environment_id.as_deref(),
+        )
+        .await
+        {
+            AuthOutcome::Ready {
+                session,
+                ws_url,
+                bearer,
+            } => {
+                let _ = evt_tx.unbounded_send(TransportEvent::SessionUpdated(session));
+                (ws_url, bearer)
+            }
+            AuthOutcome::RouteVerificationFailed(message) => {
+                let _ = evt_tx.unbounded_send(TransportEvent::RouteVerificationFailed { message });
+                if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await {
+                    return;
                 }
-                AuthOutcome::Revoked(reason) => {
-                    token = None;
-                    let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
-                    if !wait_for_relink_command(
-                        &mut cmd_rx,
-                        &mut pending_credential,
-                        &mut driver,
-                        &evt_tx,
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    continue;
+                continue;
+            }
+            AuthOutcome::Revoked(reason) => {
+                route.token = None;
+                let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+                if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await {
+                    return;
                 }
-                AuthOutcome::Incompatible {
+                continue;
+            }
+            AuthOutcome::Incompatible {
+                message,
+                required_version,
+            } => {
+                let _ = evt_tx.unbounded_send(TransportEvent::IncompatibleProtocol {
                     message,
                     required_version,
-                } => {
-                    let _ = evt_tx.unbounded_send(TransportEvent::IncompatibleProtocol {
-                        message,
-                        required_version,
-                    });
-                    if !wait_for_retry_or_shutdown(
-                        &mut cmd_rx,
-                        &mut pending_credential,
-                        &mut driver,
-                        &evt_tx,
-                        None,
-                    )
+                });
+                if !wait_for_retry_or_shutdown(&mut cmd_rx, &mut route, &mut driver, &evt_tx, None)
                     .await
-                    {
-                        return;
-                    }
-                    continue;
+                {
+                    return;
                 }
-                AuthOutcome::Transient { reason, offline } => {
-                    attempt = attempt.saturating_add(1);
-                    let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
-                        attempt,
-                        reason,
-                        offline,
-                    });
-                    let delay = backoff_delay(attempt);
-                    if !wait_for_retry_or_shutdown(
-                        &mut cmd_rx,
-                        &mut pending_credential,
-                        &mut driver,
-                        &evt_tx,
-                        Some(delay),
-                    )
-                    .await
-                    {
-                        return;
-                    }
-                    continue;
+                continue;
+            }
+            AuthOutcome::Transient { reason, offline } => {
+                attempt = attempt.saturating_add(1);
+                let _ = evt_tx.unbounded_send(TransportEvent::Disconnected {
+                    attempt,
+                    reason,
+                    offline,
+                });
+                let delay = backoff_delay(attempt);
+                if !wait_for_retry_or_shutdown(
+                    &mut cmd_rx,
+                    &mut route,
+                    &mut driver,
+                    &evt_tx,
+                    Some(delay),
+                )
+                .await
+                {
+                    return;
                 }
-            };
+                continue;
+            }
+        };
 
-        // 3. Open the protocol v2 WebSocket.
+        // 3. Open the single protocol v2 WebSocket for this environment.
         let mut req = match ws_url.as_str().into_client_request() {
             Ok(req) => req,
             Err(error) => {
@@ -275,7 +313,7 @@ async fn run_native_loop(
                 let delay = backoff_delay(attempt);
                 if !wait_for_retry_or_shutdown(
                     &mut cmd_rx,
-                    &mut pending_credential,
+                    &mut route,
                     &mut driver,
                     &evt_tx,
                     Some(delay),
@@ -319,7 +357,7 @@ async fn run_native_loop(
                     });
                     if !wait_for_retry_or_shutdown(
                         &mut cmd_rx,
-                        &mut pending_credential,
+                        &mut route,
                         &mut driver,
                         &evt_tx,
                         None,
@@ -331,17 +369,11 @@ async fn run_native_loop(
                     continue;
                 }
                 if status == 401 || status == 403 {
-                    token = None;
+                    route.token = None;
                     let _ = evt_tx.unbounded_send(TransportEvent::Revoked {
                         reason: "The server rejected this session. Sign in again.".to_owned(),
                     });
-                    if !wait_for_relink_command(
-                        &mut cmd_rx,
-                        &mut pending_credential,
-                        &mut driver,
-                        &evt_tx,
-                    )
-                    .await
+                    if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await
                     {
                         return;
                     }
@@ -356,7 +388,7 @@ async fn run_native_loop(
                 let delay = backoff_delay(attempt);
                 if !wait_for_retry_or_shutdown(
                     &mut cmd_rx,
-                    &mut pending_credential,
+                    &mut route,
                     &mut driver,
                     &evt_tx,
                     Some(delay),
@@ -377,7 +409,7 @@ async fn run_native_loop(
                 let delay = backoff_delay(attempt);
                 if !wait_for_retry_or_shutdown(
                     &mut cmd_rx,
-                    &mut pending_credential,
+                    &mut route,
                     &mut driver,
                     &evt_tx,
                     Some(delay),
@@ -398,7 +430,7 @@ async fn run_native_loop(
                 let delay = backoff_delay(attempt);
                 if !wait_for_retry_or_shutdown(
                     &mut cmd_rx,
-                    &mut pending_credential,
+                    &mut route,
                     &mut driver,
                     &evt_tx,
                     Some(delay),
@@ -434,7 +466,7 @@ async fn run_native_loop(
             let delay = backoff_delay(attempt);
             if !wait_for_retry_or_shutdown(
                 &mut cmd_rx,
-                &mut pending_credential,
+                &mut route,
                 &mut driver,
                 &evt_tx,
                 Some(delay),
@@ -568,7 +600,7 @@ async fn run_native_loop(
                         TransportCommand::LoadOlderHistory { thread_id, before_cursor } => {
                             spawn_native_history_fetch(
                                 http.clone(),
-                                base_url.clone(),
+                                route.base_url.clone(),
                                 bearer_header.clone(),
                                 thread_id,
                                 before_cursor,
@@ -643,7 +675,42 @@ async fn run_native_loop(
                             }
                         }
                         TransportCommand::SubmitCredential { credential } => {
-                            pending_credential = Some(credential);
+                            route.pending_credential = Some(credential);
+                            let _ = ws.close(None).await;
+                            break 'session;
+                        }
+                        TransportCommand::SwitchRoute {
+                            server_url,
+                            expected_environment_id,
+                            token,
+                            credential,
+                        } => {
+                            match Url::parse(&server_url) {
+                                Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+                                    route.base_url = parsed;
+                                    route.expected_environment_id = expected_environment_id;
+                                    route.token = token;
+                                    route.pending_credential = credential;
+                                    route.route_switched = true;
+                                    let _ = ws.close(None).await;
+                                    break 'session;
+                                }
+                                _ => {
+                                    let _ = evt_tx.unbounded_send(
+                                        TransportEvent::RouteVerificationFailed {
+                                            message: format!("Invalid route URL: {server_url}"),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        TransportCommand::RevokeSession { reason } => {
+                            revoke_remote_session(&http, &route.base_url, route.token.as_deref())
+                                .await;
+                            route.token = None;
+                            route.pending_credential = None;
+                            auth_revoked = true;
+                            disconnect_reason = reason;
                             let _ = ws.close(None).await;
                             break 'session;
                         }
@@ -660,6 +727,19 @@ async fn run_native_loop(
                             let _ = ws.close(None).await;
                             shutdown_requested = true;
                             break 'session;
+                        }
+                        other => {
+                            if let Some(step) = driver.handle_p06_command(&other) {
+                                for ev in step.events {
+                                    let _ = evt_tx.unbounded_send(ev);
+                                }
+                                for frame in step.outbound {
+                                    if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                        disconnect_reason = "Connection lost sending RPC command.".to_owned();
+                                        break 'session;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -679,7 +759,7 @@ async fn run_native_loop(
                                             let staged = staged_uploads.remove(&local_id);
                                             spawn_native_attachment_upload(
                                                 http.clone(),
-                                                base_url.clone(),
+                                                route.base_url.clone(),
                                                 bearer_header.clone(),
                                                 local_id,
                                                 result.attachment_id,
@@ -757,17 +837,16 @@ async fn run_native_loop(
         if shutdown_requested {
             return;
         }
-        if pending_credential.is_some() {
+        if route.route_switched || route.pending_credential.is_some() {
+            attempt = 0;
             continue;
         }
         if auth_revoked {
-            token = None;
+            route.token = None;
             let _ = evt_tx.unbounded_send(TransportEvent::Revoked {
                 reason: disconnect_reason,
             });
-            if !wait_for_relink_command(&mut cmd_rx, &mut pending_credential, &mut driver, &evt_tx)
-                .await
-            {
+            if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await {
                 return;
             }
             continue;
@@ -775,13 +854,11 @@ async fn run_native_loop(
 
         // Check immediately if the disconnect was actually caused by session revocation.
         if let AuthOutcome::Revoked(reason) =
-            check_session_revocation(&http, &base_url, token.as_deref()).await
+            check_session_revocation(&http, &route.base_url, route.token.as_deref()).await
         {
-            token = None;
+            route.token = None;
             let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
-            if !wait_for_relink_command(&mut cmd_rx, &mut pending_credential, &mut driver, &evt_tx)
-                .await
-            {
+            if !wait_for_relink_command(&mut cmd_rx, &mut route, &mut driver, &evt_tx).await {
                 return;
             }
             continue;
@@ -794,14 +871,8 @@ async fn run_native_loop(
             offline: disconnect_offline,
         });
         let delay = backoff_delay(attempt);
-        if !wait_for_retry_or_shutdown(
-            &mut cmd_rx,
-            &mut pending_credential,
-            &mut driver,
-            &evt_tx,
-            Some(delay),
-        )
-        .await
+        if !wait_for_retry_or_shutdown(&mut cmd_rx, &mut route, &mut driver, &evt_tx, Some(delay))
+            .await
         {
             return;
         }
@@ -886,16 +957,46 @@ async fn exchange_bootstrap_token(
     base_url: &Url,
     credential: &str,
     scopes: Option<&[String]>,
+    dpop_keypair: Option<&DpopKeyPair>,
 ) -> anyhow::Result<TokenExchangeResponse> {
     let url = endpoint_url(base_url, OAUTH_TOKEN_PATH)?;
     let body = TokenExchangeRequest::bootstrap(credential, scopes);
-    let resp = http.post(url).form(&body).send().await?;
+    let mut req = http.post(url.clone()).form(&body);
+    if let Some(kp) = dpop_keypair
+        && let Ok(proof) = kp.create_proof("POST", url.as_str(), None, None)
+    {
+        req = req.header("DPoP", proof);
+    }
+    let resp = req.send().await?;
     let status = resp.status();
     if !status.is_success() {
         let text = resp.text().await.unwrap_or_default();
         anyhow::bail!("Pairing failed (HTTP {}): {}", status.as_u16(), text.trim());
     }
     Ok(resp.json::<TokenExchangeResponse>().await?)
+}
+
+async fn revoke_remote_session(http: &reqwest::Client, base_url: &Url, token: Option<&str>) {
+    let Ok(url) = endpoint_url(base_url, AUTH_CLIENTS_REVOKE_PATH) else {
+        return;
+    };
+    let mut req = http.post(url).json(&serde_json::json!({}));
+    if let Some(tok) = token {
+        req = req.bearer_auth(tok);
+    }
+    let _ = req.send().await;
+}
+
+async fn fetch_environment_discovery(
+    http: &reqwest::Client,
+    base_url: &Url,
+) -> Option<EnvironmentDiscoveryDocument> {
+    let url = endpoint_url(base_url, WELL_KNOWN_ENVIRONMENT_PATH).ok()?;
+    let resp = http.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.json::<EnvironmentDiscoveryDocument>().await.ok()
 }
 
 async fn check_session_revocation(
@@ -943,6 +1044,7 @@ async fn prepare_connection(
     http: &reqwest::Client,
     base_url: &Url,
     token: Option<&str>,
+    expected_environment_id: Option<&str>,
 ) -> AuthOutcome {
     let session_url = match endpoint_url(base_url, AUTH_SESSION_PATH) {
         Ok(url) => url,
@@ -992,6 +1094,21 @@ async fn prepare_connection(
         return AuthOutcome::Revoked(
             "Sign in with a pairing credential to connect to this Sail host.".to_owned(),
         );
+    }
+
+    // Verify environment identity and scopes when an expected environment ID is bound to the route.
+    if let Some(expected_env) = expected_environment_id
+        && !expected_env.is_empty()
+        && let Some(discovery) = fetch_environment_discovery(http, base_url).await
+        && !discovery.environment_id.is_empty()
+        && let Err(err) = verify_route_identity_and_scopes(
+            Some(expected_env),
+            &discovery.environment_id,
+            &session.scopes,
+            &[SCOPE_ORCHESTRATION_READ],
+        )
+    {
+        return AuthOutcome::RouteVerificationFailed(err.to_string());
     }
 
     // Mint an RPC WebSocket ticket if we have a bearer token.
@@ -1118,14 +1235,41 @@ fn backoff_delay(attempt: u32) -> Duration {
 
 fn handle_disconnected_command(
     cmd: TransportCommand,
-    pending_credential: &mut Option<String>,
+    route: &mut NativeRouteState,
     driver: &mut RpcProtocolDriver,
     evt_tx: &mpsc::UnboundedSender<TransportEvent>,
 ) -> Option<bool> {
     match cmd {
         TransportCommand::SubmitCredential { credential } => {
-            *pending_credential = Some(credential);
+            route.pending_credential = Some(credential);
             Some(true)
+        }
+        TransportCommand::SwitchRoute {
+            server_url,
+            expected_environment_id,
+            token,
+            credential,
+        } => match Url::parse(&server_url) {
+            Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => {
+                route.base_url = parsed;
+                route.expected_environment_id = expected_environment_id;
+                route.token = token;
+                route.pending_credential = credential;
+                route.route_switched = true;
+                Some(true)
+            }
+            _ => {
+                let _ = evt_tx.unbounded_send(TransportEvent::RouteVerificationFailed {
+                    message: format!("Invalid route URL: {server_url}"),
+                });
+                None
+            }
+        },
+        TransportCommand::RevokeSession { reason } => {
+            route.token = None;
+            route.pending_credential = None;
+            let _ = evt_tx.unbounded_send(TransportEvent::Revoked { reason });
+            None
         }
         TransportCommand::RetryNow => Some(true),
         TransportCommand::Shutdown => Some(false),
@@ -1140,6 +1284,7 @@ fn handle_disconnected_command(
         TransportCommand::SendMessage { command_id, .. }
         | TransportCommand::SendMessageFull { command_id, .. }
         | TransportCommand::DispatchCommand { command_id, .. }
+        | TransportCommand::ProjectsMutate { command_id, .. }
         | TransportCommand::StopThread { command_id, .. } => {
             let _ = evt_tx.unbounded_send(TransportEvent::CommandFailed {
                 command_id,
@@ -1169,26 +1314,18 @@ fn handle_disconnected_command(
             });
             None
         }
-        TransportCommand::ForceStopThread { .. }
-        | TransportCommand::LoadTurnItem { .. }
-        | TransportCommand::LoadOlderHistory { .. }
-        | TransportCommand::SearchProjectEntries { .. }
-        | TransportCommand::DeleteAttachment { .. }
-        | TransportCommand::CancelThreadStream
-        | TransportCommand::ForceDisconnect => None,
+        _ => None,
     }
 }
 
 async fn wait_for_relink_command(
     cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
-    pending_credential: &mut Option<String>,
+    route: &mut NativeRouteState,
     driver: &mut RpcProtocolDriver,
     evt_tx: &mpsc::UnboundedSender<TransportEvent>,
 ) -> bool {
     while let Some(cmd) = cmd_rx.next().await {
-        if let Some(keep_going) =
-            handle_disconnected_command(cmd, pending_credential, driver, evt_tx)
-        {
+        if let Some(keep_going) = handle_disconnected_command(cmd, route, driver, evt_tx) {
             return keep_going;
         }
     }
@@ -1197,7 +1334,7 @@ async fn wait_for_relink_command(
 
 async fn wait_for_retry_or_shutdown(
     cmd_rx: &mut mpsc::UnboundedReceiver<TransportCommand>,
-    pending_credential: &mut Option<String>,
+    route: &mut NativeRouteState,
     driver: &mut RpcProtocolDriver,
     evt_tx: &mpsc::UnboundedSender<TransportEvent>,
     delay: Option<Duration>,
@@ -1214,7 +1351,7 @@ async fn wait_for_retry_or_shutdown(
                             return false;
                         };
                         if let Some(keep_going) =
-                            handle_disconnected_command(cmd, pending_credential, driver, evt_tx)
+                            handle_disconnected_command(cmd, route, driver, evt_tx)
                         {
                             return keep_going;
                         }
@@ -1222,7 +1359,7 @@ async fn wait_for_retry_or_shutdown(
                 }
             }
         }
-        None => wait_for_relink_command(cmd_rx, pending_credential, driver, evt_tx).await,
+        None => wait_for_relink_command(cmd_rx, route, driver, evt_tx).await,
     }
 }
 

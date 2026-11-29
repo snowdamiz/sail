@@ -730,6 +730,12 @@ pub struct ThreadShell {
     pub forked_from: Option<Value>,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(rename = "latestRunCompletedAt", default)]
+    pub latest_run_completed_at: Option<String>,
+    #[serde(rename = "lastVisitedAt", default)]
+    pub last_visited_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]

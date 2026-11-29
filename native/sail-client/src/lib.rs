@@ -1,14 +1,26 @@
 pub mod composer;
+pub mod connection;
+pub mod deeplink;
+pub mod dpop;
 pub mod i18n;
 pub mod icons;
+pub mod keybindings;
 pub mod markdown;
+pub mod notifications;
+pub mod palette;
 pub mod persistence;
 pub mod state;
 pub mod theme;
 pub mod transport;
 pub mod ui;
+pub mod ui_boats;
 pub mod ui_cards;
+pub mod ui_p06;
+pub mod ui_palette;
+pub mod ui_projects;
+pub mod ui_settings;
 pub mod wire;
+pub mod wire_p06;
 
 use std::borrow::Cow;
 
@@ -144,6 +156,12 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
     let mut state_dir = std::env::var("SAIL_CLIENT_STATE_DIR")
         .ok()
         .filter(|s| !s.is_empty());
+    let mut initial_deep_link = std::env::var("SAIL_DEEP_LINK")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let mut open_workspace = std::env::var("SAIL_OPEN_WORKSPACE")
+        .ok()
+        .filter(|s| !s.is_empty());
     let mut window_width = None;
     let mut window_height = None;
 
@@ -161,6 +179,8 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
             "--theme" => theme = args.next(),
             "--locale" => locale = args.next(),
             "--state-dir" => state_dir = args.next(),
+            "--url" | "--deep-link" => initial_deep_link = args.next(),
+            "--open-workspace" | "--workspace" => open_workspace = args.next(),
             "--scopes" => {
                 scopes = args.next().map(|raw| {
                     raw.split([' ', ','])
@@ -177,6 +197,9 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
                     window_width = Some(w);
                     window_height = Some(h);
                 }
+            }
+            other if other.starts_with("sail://") || other.starts_with("t3code://") => {
+                initial_deep_link = Some(other.to_owned());
             }
             _ => {}
         }
@@ -201,6 +224,9 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         theme,
         locale,
         state_dir,
+        initial_deep_link,
+        open_workspace,
+        start_revoked: None,
     })
 }
 
@@ -214,46 +240,61 @@ pub fn run_native() {
         return;
     }
     let launch_config = parse_native_launch_config();
-    gpui_platform::application()
+    let app = gpui_platform::application()
         .with_assets(icons::SailAssets)
-        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
-        .run(move |cx| {
-            if cx.displays().is_empty() {
-                eprintln!("Sail GPUI preview needs a desktop display");
-                std::process::exit(1);
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed);
+
+    let active_ui_tx: std::sync::Arc<
+        std::sync::Mutex<Option<futures_channel::mpsc::UnboundedSender<ui::UiAction>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let url_ui_tx = active_ui_tx.clone();
+    app.on_open_urls(move |urls| {
+        if let Ok(guard) = url_ui_tx.lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            for url in urls {
+                let _ = tx.unbounded_send(ui::UiAction::ApplyDeepLink(url));
             }
-            match launch_config {
-                Some(config) => {
-                    let outcome = open_chat(config, cx).and_then(|window| {
-                        window.update(cx, |_, window, _| {
-                            window.on_next_frame(|window, _| {
-                                println!("Sail GPUI chat ready (scale {})", window.scale_factor());
-                            });
-                        })
-                    });
-                    if let Err(error) = outcome {
-                        eprintln!("Could not open Sail GPUI chat: {error:#}");
-                        std::process::exit(1);
-                    }
-                }
-                None => {
-                    let outcome = open_fixture(cx).and_then(|window| {
-                        window.update(cx, |_, window, _| {
-                            window.on_next_frame(|window, _| {
-                                println!(
-                                    "Sail GPUI preview ready (scale {})",
-                                    window.scale_factor()
-                                );
-                            });
-                        })
-                    });
-                    if let Err(error) = outcome {
-                        eprintln!("Could not open Sail GPUI preview: {error:#}");
-                        std::process::exit(1);
-                    }
+        }
+    });
+
+    app.run(move |cx| {
+        if cx.displays().is_empty() {
+            eprintln!("Sail GPUI preview needs a desktop display");
+            std::process::exit(1);
+        }
+        match launch_config {
+            Some(config) => {
+                let outcome = open_chat(config, cx).and_then(|window| {
+                    window.update(cx, |app, window, _| {
+                        if let Ok(mut guard) = active_ui_tx.lock() {
+                            *guard = Some(app.ui_sender());
+                        }
+                        window.on_next_frame(|window, _| {
+                            println!("Sail GPUI chat ready (scale {})", window.scale_factor());
+                        });
+                    })
+                });
+                if let Err(error) = outcome {
+                    eprintln!("Could not open Sail GPUI chat: {error:#}");
+                    std::process::exit(1);
                 }
             }
-        });
+            None => {
+                let outcome = open_fixture(cx).and_then(|window| {
+                    window.update(cx, |_, window, _| {
+                        window.on_next_frame(|window, _| {
+                            println!("Sail GPUI preview ready (scale {})", window.scale_factor());
+                        });
+                    })
+                });
+                if let Err(error) = outcome {
+                    eprintln!("Could not open Sail GPUI preview: {error:#}");
+                    std::process::exit(1);
+                }
+            }
+        }
+    });
 }
 
 struct Fixture {
@@ -367,8 +408,10 @@ pub mod web {
     use gpui_web::{WebBackendPreference, WebPlatform};
     use wasm_bindgen::{JsCast, prelude::*};
 
+    use crate::connection::RelayHostRegistration;
     use crate::i18n::Locale;
     use crate::icons::SailAssets;
+    use crate::state::SettingsSection;
     use crate::theme::ThemeMode;
     use crate::transport::{ClientLaunchConfig, TransportCommand};
     use crate::ui::UiAction;
@@ -761,6 +804,219 @@ pub mod web {
     #[wasm_bindgen]
     pub fn toggle_shortcuts() {
         send_ui_action(UiAction::ToggleShortcuts);
+    }
+
+    // ── P06 WASM bindings ───────────────────────────────────────────────
+
+    #[wasm_bindgen]
+    pub fn open_command_palette() {
+        send_ui_action(UiAction::OpenCommandPalette);
+    }
+
+    #[wasm_bindgen]
+    pub fn close_modal() {
+        send_ui_action(UiAction::CloseModal);
+    }
+
+    #[wasm_bindgen]
+    pub fn set_palette_query(query: String) {
+        send_ui_action(UiAction::SetPaletteQuery(query));
+    }
+
+    #[wasm_bindgen]
+    pub fn move_palette_selection(delta: i32) {
+        send_ui_action(UiAction::MovePaletteSelection(delta as isize));
+    }
+
+    #[wasm_bindgen]
+    pub fn execute_palette_selection() {
+        send_ui_action(UiAction::ExecutePaletteSelection);
+    }
+
+    #[wasm_bindgen]
+    pub fn open_settings(section: String) {
+        send_ui_action(UiAction::OpenSettings(SettingsSection::parse(&section)));
+    }
+
+    #[wasm_bindgen]
+    pub fn open_projects() {
+        send_ui_action(UiAction::OpenProjects);
+    }
+
+    #[wasm_bindgen]
+    pub fn open_boats() {
+        send_ui_action(UiAction::OpenBoats);
+    }
+
+    #[wasm_bindgen]
+    pub fn create_project(workspace_root: String, title: String) {
+        send_ui_action(UiAction::CreateProject {
+            workspace_root,
+            title,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn create_new_thread(project_id: Option<String>, title: Option<String>) {
+        send_ui_action(UiAction::NewThread { project_id, title });
+    }
+
+    #[wasm_bindgen]
+    pub fn list_vcs_refs(cwd: String) {
+        send_ui_action(UiAction::ListVcsRefs { cwd });
+    }
+
+    #[wasm_bindgen]
+    pub fn create_worktree(cwd: String, ref_name: String, new_ref_name: Option<String>) {
+        send_ui_action(UiAction::CreateWorktree {
+            cwd,
+            ref_name,
+            new_ref_name,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn remove_worktree(cwd: String, path: String, force: bool) {
+        send_ui_action(UiAction::RemoveWorktree { cwd, path, force });
+    }
+
+    #[wasm_bindgen]
+    pub fn set_synced_preference(key: String, value_json: String) {
+        if let Ok(value) = serde_json::from_str(&value_json) {
+            send_ui_action(UiAction::SetSyncedPreference { key, value });
+        }
+    }
+
+    #[wasm_bindgen]
+    pub fn set_sync_client_preferences(enabled: bool) {
+        send_ui_action(UiAction::SetSyncClientPreferences(enabled));
+    }
+
+    #[wasm_bindgen]
+    pub fn rebind_keybinding(command: String, key: String) {
+        send_ui_action(UiAction::RebindKeybinding { command, key });
+    }
+
+    #[wasm_bindgen]
+    pub fn reset_keybinding(command: String) {
+        send_ui_action(UiAction::ResetKeybinding { command });
+    }
+
+    #[wasm_bindgen]
+    pub fn pair_direct_environment(
+        environment_id: String,
+        label: String,
+        http_base_url: String,
+        token: Option<String>,
+        ssh_host: Option<String>,
+    ) {
+        send_ui_action(UiAction::PairDirectEnvironment {
+            environment_id,
+            label,
+            http_base_url,
+            token,
+            ssh_host,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn switch_cloud_account(
+        account_id: String,
+        email: Option<String>,
+        display_name: Option<String>,
+        relay_hosts_json: String,
+    ) {
+        let relay_hosts: Vec<RelayHostRegistration> =
+            serde_json::from_str(&relay_hosts_json).unwrap_or_default();
+        send_ui_action(UiAction::SwitchCloudAccount {
+            account_id,
+            email,
+            display_name,
+            relay_hosts,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn sign_out_cloud_account() {
+        send_ui_action(UiAction::SignOutCloudAccount);
+    }
+
+    #[wasm_bindgen]
+    pub fn switch_environment(environment_id: String) {
+        send_ui_action(UiAction::SwitchEnvironment { environment_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn revoke_active_environment(reason: String) {
+        send_ui_action(UiAction::RevokeActiveEnvironment { reason });
+    }
+
+    #[wasm_bindgen]
+    pub fn wake_boat_machine(machine_id: String) {
+        send_ui_action(UiAction::WakeBoatMachine { machine_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn sleep_boat_machine(machine_id: String) {
+        send_ui_action(UiAction::SleepBoatMachine { machine_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn open_boat_thread(machine_id: String, thread_id: String) {
+        send_ui_action(UiAction::OpenBoatThread {
+            machine_id,
+            thread_id,
+        });
+    }
+
+    #[wasm_bindgen]
+    pub fn apply_deep_link(url: String) {
+        send_ui_action(UiAction::ApplyDeepLink(url));
+    }
+
+    #[wasm_bindgen]
+    pub fn copy_thread_deep_link() {
+        send_ui_action(UiAction::CopyThreadDeepLink);
+    }
+
+    #[wasm_bindgen]
+    pub fn navigate_back() {
+        send_ui_action(UiAction::NavigateBack);
+    }
+
+    #[wasm_bindgen]
+    pub fn navigate_forward() {
+        send_ui_action(UiAction::NavigateForward);
+    }
+
+    #[wasm_bindgen]
+    pub fn toggle_settled_shelf() {
+        send_ui_action(UiAction::ToggleSettledShelf);
+    }
+
+    #[wasm_bindgen]
+    pub fn set_notification_mode(mode: String) {
+        send_ui_action(UiAction::SetNotificationMode(mode));
+    }
+
+    #[wasm_bindgen]
+    pub fn set_window_focused(focused: bool) {
+        send_ui_action(UiAction::SetWindowFocused(focused));
+    }
+
+    #[wasm_bindgen]
+    pub fn set_scheduled_task_enabled(task_id: String, enabled: bool) {
+        send_ui_action(UiAction::SetScheduledTaskEnabled { task_id, enabled });
+    }
+
+    #[wasm_bindgen]
+    pub fn run_scheduled_task_now(task_id: String) {
+        send_ui_action(UiAction::RunScheduledTaskNow { task_id });
+    }
+
+    #[wasm_bindgen]
+    pub fn delete_scheduled_task(task_id: String) {
+        send_ui_action(UiAction::DeleteScheduledTask { task_id });
     }
 
     pub fn attribute(name: &str, value: &str) {

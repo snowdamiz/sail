@@ -69,10 +69,13 @@ pub const ICON_SAIL_WHITE: &str = "icons/sail-white.svg";
 pub const ICON_SUBMIT_ARROW: &str = "icons/submit-arrow.svg";
 
 pub const ICON_ALERT_CIRCLE: &str = "icons/alert-circle.svg";
+pub const ICON_ARCHIVE: &str = "icons/archive.svg";
 pub const ICON_ARROW_DOWN: &str = "icons/arrow-down.svg";
 pub const ICON_ARROW_LEFT: &str = "icons/arrow-left.svg";
 pub const ICON_ARROW_RIGHT: &str = "icons/arrow-right.svg";
 pub const ICON_ARROW_UP: &str = "icons/arrow-up.svg";
+pub const ICON_BOT: &str = "icons/bot.svg";
+pub const ICON_CALENDAR_CLOCK: &str = "icons/calendar-clock.svg";
 pub const ICON_CHART_NO_AXES_COLUMN: &str = "icons/chart-no-axes-column.svg";
 pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_CHECK_CIRCLE: &str = "icons/check-circle.svg";
@@ -81,6 +84,7 @@ pub const ICON_CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 pub const ICON_CIRCLE: &str = "icons/circle.svg";
 pub const ICON_CIRCLE_ARROW_UP: &str = "icons/circle-arrow-up.svg";
 pub const ICON_CIRCLE_DOT: &str = "icons/circle-dot.svg";
+pub const ICON_CIRCLE_HELP: &str = "icons/circle-help.svg";
 pub const ICON_ACP_REGISTRY: &str = "icons/acp-registry.svg";
 pub const ICON_COMPASS: &str = "icons/compass.svg";
 pub const ICON_COPY: &str = "icons/copy.svg";
@@ -89,30 +93,43 @@ pub const ICON_CROWN: &str = "icons/crown.svg";
 pub const ICON_ELLIPSIS: &str = "icons/ellipsis.svg";
 pub const ICON_EXTERNAL_LINK: &str = "icons/external-link.svg";
 pub const ICON_FILE_DIFF: &str = "icons/file-diff.svg";
+pub const ICON_FLASK: &str = "icons/flask.svg";
 pub const ICON_FOLDER: &str = "icons/folder.svg";
+pub const ICON_FOLDER_TREE: &str = "icons/folder-tree.svg";
+pub const ICON_GIT_BRANCH: &str = "icons/git-branch.svg";
 pub const ICON_GIT_FORK: &str = "icons/git-fork.svg";
 pub const ICON_GIT_PULL_REQUEST_ARROW: &str = "icons/git-pull-request-arrow.svg";
 pub const ICON_GLOBE: &str = "icons/globe.svg";
+pub const ICON_INFO: &str = "icons/info.svg";
 pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
 pub const ICON_LAPTOP: &str = "icons/laptop.svg";
 pub const ICON_LIST_CHECKS: &str = "icons/list-checks.svg";
 pub const ICON_LOCK: &str = "icons/lock.svg";
+pub const ICON_MAXIMIZE: &str = "icons/maximize.svg";
 pub const ICON_MAXIMIZE_2: &str = "icons/maximize-2.svg";
+pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_MESSAGE_SQUARE: &str = "icons/message-square.svg";
 pub const ICON_MESSAGES_SQUARE: &str = "icons/messages-square.svg";
 pub const ICON_MIC: &str = "icons/mic.svg";
 pub const ICON_MOON: &str = "icons/moon.svg";
+pub const ICON_PALETTE: &str = "icons/palette.svg";
 pub const ICON_PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
 pub const ICON_PANEL_LEFT_CLOSE: &str = "icons/panel-left-close.svg";
 pub const ICON_PANEL_RIGHT: &str = "icons/panel-right.svg";
+pub const ICON_PANELS_TOP_LEFT: &str = "icons/panels-top-left.svg";
 pub const ICON_PAPERCLIP: &str = "icons/paperclip.svg";
 pub const ICON_PENCIL: &str = "icons/pencil.svg";
 pub const ICON_PLUS: &str = "icons/plus.svg";
 pub const ICON_REPLY: &str = "icons/reply.svg";
+pub const ICON_ROTATE_CCW: &str = "icons/rotate-ccw.svg";
 pub const ICON_SAILBOAT: &str = "icons/sailboat.svg";
 pub const ICON_SEARCH: &str = "icons/search.svg";
+pub const ICON_SERVER: &str = "icons/server.svg";
 pub const ICON_SETTINGS: &str = "icons/settings.svg";
+pub const ICON_SETTINGS_2: &str = "icons/settings-2.svg";
 pub const ICON_SHIELD: &str = "icons/shield.svg";
+pub const ICON_SMARTPHONE: &str = "icons/smartphone.svg";
+pub const ICON_SNAPSHOT: &str = "icons/snap-shot.svg";
 pub const ICON_SPARKLES: &str = "icons/sparkles.svg";
 pub const ICON_SQUARE_FILL: &str = "icons/square-fill.svg";
 pub const ICON_SQUARE_MENU: &str = "icons/square-menu.svg";
@@ -128,10 +145,13 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_SAIL_WHITE,
     ICON_SUBMIT_ARROW,
     ICON_ALERT_CIRCLE,
+    ICON_ARCHIVE,
     ICON_ARROW_DOWN,
     ICON_ARROW_LEFT,
     ICON_ARROW_RIGHT,
     ICON_ARROW_UP,
+    ICON_BOT,
+    ICON_CALENDAR_CLOCK,
     ICON_CHART_NO_AXES_COLUMN,
     ICON_CHECK,
     ICON_CHECK_CIRCLE,
@@ -141,6 +161,7 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_ACP_REGISTRY,
     ICON_CIRCLE_ARROW_UP,
     ICON_CIRCLE_DOT,
+    ICON_CIRCLE_HELP,
     ICON_COMPASS,
     ICON_COPY,
     ICON_CORNER_UP_RIGHT,
@@ -148,30 +169,43 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_ELLIPSIS,
     ICON_EXTERNAL_LINK,
     ICON_FILE_DIFF,
+    ICON_FLASK,
     ICON_FOLDER,
+    ICON_FOLDER_TREE,
+    ICON_GIT_BRANCH,
     ICON_GIT_FORK,
     ICON_GIT_PULL_REQUEST_ARROW,
     ICON_GLOBE,
+    ICON_INFO,
     ICON_KEYBOARD,
     ICON_LAPTOP,
     ICON_LIST_CHECKS,
     ICON_LOCK,
+    ICON_MAXIMIZE,
     ICON_MAXIMIZE_2,
+    ICON_MINUS,
     ICON_MESSAGE_SQUARE,
     ICON_MESSAGES_SQUARE,
     ICON_MIC,
     ICON_MOON,
+    ICON_PALETTE,
     ICON_PANEL_BOTTOM,
     ICON_PANEL_LEFT_CLOSE,
     ICON_PANEL_RIGHT,
+    ICON_PANELS_TOP_LEFT,
     ICON_PAPERCLIP,
     ICON_PENCIL,
     ICON_PLUS,
     ICON_REPLY,
+    ICON_ROTATE_CCW,
     ICON_SAILBOAT,
     ICON_SEARCH,
+    ICON_SERVER,
     ICON_SETTINGS,
+    ICON_SETTINGS_2,
     ICON_SHIELD,
+    ICON_SMARTPHONE,
+    ICON_SNAPSHOT,
     ICON_SPARKLES,
     ICON_SQUARE_FILL,
     ICON_SQUARE_MENU,
@@ -251,11 +285,20 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ICON_GIT_FORK => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/></svg>"##,
         ),
+        ICON_GIT_BRANCH => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="6" x2="6" y1="3" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg>"##,
+        ),
         ICON_GIT_PULL_REQUEST_ARROW => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="3"/><path d="M5 9v12"/><circle cx="19" cy="18" r="3"/><path d="m15 9-3-3 3-3"/><path d="M12 6h5a2 2 0 0 1 2 2v7"/></svg>"##,
         ),
         ICON_FOLDER => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>"##,
+        ),
+        ICON_FOLDER_TREE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2.5a1 1 0 0 1-.8-.4l-.9-1.2A1 1 0 0 0 15 3h-2a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M20 21a1 1 0 0 0 1-1v-3a1 1 0 0 0-1-1h-2.9a1 1 0 0 1-.88-.55l-.42-.85a1 1 0 0 0-.92-.6H13a1 1 0 0 0-1 1v5a1 1 0 0 0 1 1Z"/><path d="M3 5a2 2 0 0 0 2 2h3"/><path d="M3 3v13a2 2 0 0 0 2 2h3"/></svg>"##,
+        ),
+        ICON_PANELS_TOP_LEFT => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>"##,
         ),
         ICON_SQUARE_PEN => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/></svg>"##,
@@ -326,6 +369,9 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ICON_MOON => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>"##,
         ),
+        ICON_PALETTE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="#000"/><circle cx="17.5" cy="10.5" r=".5" fill="#000"/><circle cx="8.5" cy="7.5" r=".5" fill="#000"/><circle cx="6.5" cy="12.5" r=".5" fill="#000"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>"##,
+        ),
         ICON_KEYBOARD => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg>"##,
         ),
@@ -334,6 +380,9 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ),
         ICON_SETTINGS => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/></svg>"##,
+        ),
+        ICON_SETTINGS_2 => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>"##,
         ),
         ICON_LOCK => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>"##,
@@ -355,6 +404,42 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ),
         ICON_MESSAGE_SQUARE => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>"##,
+        ),
+        ICON_BOT => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2"/><path d="M20 14h2"/><path d="M15 13v2"/><path d="M9 13v2"/></svg>"##,
+        ),
+        ICON_SMARTPHONE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/></svg>"##,
+        ),
+        ICON_CALENDAR_CLOCK => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h5"/><path d="M17.5 17.5 16 16.3V14"/><circle cx="16" cy="16" r="6"/></svg>"##,
+        ),
+        ICON_SERVER => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg>"##,
+        ),
+        ICON_FLASK => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></svg>"##,
+        ),
+        ICON_INFO => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>"##,
+        ),
+        ICON_ARCHIVE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>"##,
+        ),
+        ICON_ROTATE_CCW => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>"##,
+        ),
+        ICON_CIRCLE_HELP => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>"##,
+        ),
+        ICON_MINUS => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##,
+        ),
+        ICON_MAXIMIZE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>"##,
+        ),
+        ICON_SNAPSHOT => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H6a3 3 0 0 0-3 3v2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2"/><rect width="10" height="8" x="7" y="8" rx="2"/><circle cx="12" cy="12" r="1.5"/></svg>"##,
         ),
         _ => None,
     }
