@@ -31,7 +31,7 @@ use crate::wire::{
     AuthSessionState, ChatAttachment, ConversationMessage, DomainEvent, ModelSelection,
     OrchestrationRun, ProjectSearchEntry, ProjectShell, RpcFailure, RuntimeRequest,
     ServerEnvironmentInfo, ShellSnapshot, ShellStreamItem, ThreadProjection, ThreadShell,
-    ThreadStreamItem, TurnItem, VisibleTurnItem,
+    ThreadStreamItem, ThreadWorkspace, TurnItem, VisibleTurnItem,
 };
 use crate::wire_p06::{
     BoatCostsSummary, BoatMachineEntry, BoatStreamEvent, ScheduledTaskEntry,
@@ -1499,6 +1499,22 @@ impl ChatState {
             .filter(|s| !s.is_empty())
     }
 
+    pub fn active_thread_cwd(&self) -> Option<&str> {
+        let thread = self.active_thread_shell()?;
+        if self.selected_thread_id.as_deref() != Some(thread.id.as_str()) {
+            return None;
+        }
+        match &thread.workspace {
+            ThreadWorkspace::Unknown => None,
+            ThreadWorkspace::Project => self
+                .shell
+                .project_by_id(&thread.project_id)
+                .map(|project| project.workspace_root.as_str())
+                .filter(|root| !root.trim().is_empty()),
+            ThreadWorkspace::Worktree(path) => Some(path.as_str()),
+        }
+    }
+
     pub fn active_model_display_name(&self) -> String {
         let Some(sel) = self.active_model_selection() else {
             return "Model".to_owned();
@@ -2513,6 +2529,28 @@ mod tests {
             updated_at: "2026-11-28T00:00:00.000Z".to_owned(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn thread_workspace_resolves_only_authoritative_selected_thread_location() {
+        let mut state = ChatState::new("Fixture", Some("thread-1".into()));
+        state.shell.projects = vec![ProjectShell {
+            id: "proj-1".into(),
+            title: "Fixture project".into(),
+            workspace_root: "/fixture/project".into(),
+        }];
+        state.shell.threads = vec![ThreadShell {
+            id: "thread-1".into(),
+            project_id: "proj-1".into(),
+            ..Default::default()
+        }];
+        assert_eq!(state.active_thread_cwd(), None);
+        state.shell.threads[0].workspace = ThreadWorkspace::Project;
+        assert_eq!(state.active_thread_cwd(), Some("/fixture/project"));
+        state.shell.threads[0].workspace = ThreadWorkspace::Worktree("/fixture/worktree".into());
+        assert_eq!(state.active_thread_cwd(), Some("/fixture/worktree"));
+        state.selected_thread_id = Some("thread-2".into());
+        assert_eq!(state.active_thread_cwd(), None);
     }
 
     #[test]

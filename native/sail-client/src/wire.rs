@@ -690,6 +690,39 @@ pub struct ModelSelection {
     pub options: Option<Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ThreadWorkspace {
+    #[default]
+    Unknown,
+    Project,
+    Worktree(String),
+}
+
+impl ThreadWorkspace {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+impl Serialize for ThreadWorkspace {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Worktree(path) => serializer.serialize_str(path),
+            Self::Unknown | Self::Project => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadWorkspace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            None => Ok(Self::Project),
+            Some(path) if !path.trim().is_empty() => Ok(Self::Worktree(path)),
+            Some(_) => Err(serde::de::Error::custom("worktreePath must not be empty")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ThreadShell {
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -730,6 +763,12 @@ pub struct ThreadShell {
     pub forked_from: Option<Value>,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(
+        rename = "worktreePath",
+        default,
+        skip_serializing_if = "ThreadWorkspace::is_unknown"
+    )]
+    pub workspace: ThreadWorkspace,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(rename = "latestRunCompletedAt", default)]
@@ -1848,6 +1887,28 @@ pub fn incumbent_fallback_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_workspace_distinguishes_project_worktree_and_absent_metadata() {
+        for (value, expected) in [
+            (json!({}), ThreadWorkspace::Unknown),
+            (json!({"worktreePath": null}), ThreadWorkspace::Project),
+            (
+                json!({"worktreePath": "/fixture/worktree"}),
+                ThreadWorkspace::Worktree("/fixture/worktree".into()),
+            ),
+        ] {
+            let shell: ThreadShell = serde_json::from_value(value).unwrap();
+            assert_eq!(shell.workspace, expected);
+            let encoded = serde_json::to_value(&shell).unwrap();
+            match expected {
+                ThreadWorkspace::Unknown => assert!(encoded.get("worktreePath").is_none()),
+                ThreadWorkspace::Project => assert!(encoded["worktreePath"].is_null()),
+                ThreadWorkspace::Worktree(path) => assert_eq!(encoded["worktreePath"], path),
+            }
+        }
+        assert!(serde_json::from_value::<ThreadShell>(json!({"worktreePath": ""})).is_err());
+    }
 
     #[test]
     fn rpc_ws_url_forces_protocol_v2_and_optional_ticket() {
