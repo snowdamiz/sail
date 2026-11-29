@@ -24,7 +24,10 @@ impl ChatApp {
         let status = machine.status.to_ascii_lowercase();
         let is_waking = status == "waking"
             || self.state.boats_waking_machine_id.as_deref() == Some(machine.id.as_str());
-        let is_sleeping = matches!(status.as_str(), "sleeping" | "asleep" | "stopped" | "paused");
+        let is_sleeping = matches!(
+            status.as_str(),
+            "sleeping" | "asleep" | "stopped" | "paused"
+        );
         let p06 = self.state.locale.p06();
 
         if !is_sleeping && !is_waking {
@@ -240,18 +243,24 @@ impl ChatApp {
                     palette.error_fg
                 };
 
-                let detail_label = machine.detail.clone().unwrap_or_else(|| match status_lower.as_str() {
-                    "working" => "Working".to_owned(),
-                    "idle" | "running" => "Idle".to_owned(),
-                    "waking" => "Waking".to_owned(),
-                    "sleeping" => "Going to sleep".to_owned(),
-                    "asleep" | "stopped" | "paused" => "Asleep".to_owned(),
-                    _ => machine.status.clone(),
+                let detail_label =
+                    machine
+                        .detail
+                        .clone()
+                        .unwrap_or_else(|| match status_lower.as_str() {
+                            "working" => "Working".to_owned(),
+                            "idle" | "running" => "Idle".to_owned(),
+                            "waking" => "Waking".to_owned(),
+                            "sleeping" => "Going to sleep".to_owned(),
+                            "asleep" | "stopped" | "paused" => "Asleep".to_owned(),
+                            _ => machine.status.clone(),
+                        });
+                let size_label = machine.size.clone().unwrap_or_else(|| {
+                    machine
+                        .provider
+                        .clone()
+                        .unwrap_or_else(|| "small".to_owned())
                 });
-                let size_label = machine
-                    .size
-                    .clone()
-                    .unwrap_or_else(|| machine.provider.clone().unwrap_or_else(|| "small".to_owned()));
                 let hourly_label = machine.hourly_label.clone();
                 let project_label = if machine.project_count == 1 {
                     Some("1 project".to_owned())
@@ -369,7 +378,11 @@ impl ChatApp {
                                         .rounded(px(7.0))
                                         .border_1()
                                         .border_color(rgb(palette.border_input))
-                                        .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
+                                        .bg(rgb(if palette.is_dark {
+                                            0x0c0c0c
+                                        } else {
+                                            palette.bg_canvas
+                                        }))
                                         .flex()
                                         .items_center()
                                         .text_size(px(12.0))
@@ -400,7 +413,11 @@ impl ChatApp {
                                             .rounded(px(7.0))
                                             .border_1()
                                             .border_color(rgb(palette.border_input))
-                                            .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
+                                            .bg(rgb(if palette.is_dark {
+                                                0x0c0c0c
+                                            } else {
+                                                palette.bg_canvas
+                                            }))
                                             .flex()
                                             .items_center()
                                             .text_size(px(12.0))
@@ -512,11 +529,7 @@ impl ChatApp {
                 0.0
             };
             let fill_px = (192.0 * ratio).max(if costs.starts_today > 0 { 4.0 } else { 0.0 });
-            let bar_bg = if palette.is_dark {
-                0x27272a
-            } else {
-                0xe4e4e7
-            };
+            let bar_bg = if palette.is_dark { 0x27272a } else { 0xe4e4e7 };
             let bar_fill = if ratio >= 0.8 {
                 rgb(palette.warning_fg)
             } else if palette.is_dark {
@@ -616,13 +629,7 @@ impl ChatApp {
                                 .rounded_full()
                                 .bg(rgb(bar_bg))
                                 .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(px(fill_px))
-                                        .rounded_full()
-                                        .bg(bar_fill),
-                                ),
+                                .child(div().h_full().w(px(fill_px)).rounded_full().bg(bar_fill)),
                         ),
                 )
         });
@@ -698,7 +705,11 @@ impl ChatApp {
                                     .rounded(px(7.0))
                                     .border_1()
                                     .border_color(rgb(palette.border_input))
-                                    .bg(rgb(if palette.is_dark { 0x0c0c0c } else { palette.bg_canvas }))
+                                    .bg(rgb(if palette.is_dark {
+                                        0x0c0c0c
+                                    } else {
+                                        palette.bg_canvas
+                                    }))
                                     .flex()
                                     .items_center()
                                     .gap_1p5()

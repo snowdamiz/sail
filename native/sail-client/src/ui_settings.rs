@@ -245,12 +245,7 @@ pub(crate) fn settings_switch(
         .when(!checked, |d| d.justify_start())
         .cursor_pointer()
         .on_click(on_click)
-        .child(
-            div()
-                .size(px(14.0))
-                .rounded_full()
-                .bg(rgb(thumb_bg)),
-        )
+        .child(div().size(px(14.0)).rounded_full().bg(rgb(thumb_bg)))
         .into_any_element()
 }
 
@@ -843,10 +838,10 @@ impl ChatApp {
         let in_app_notif = self.state.persisted.in_app_notifications_enabled;
         let sync_enabled = self.state.persisted.sync_client_preferences;
 
-        let project_grouping =
-            self.state
-                .synced_pref_str("sidebarProjectGroupingMode", "repository")
-                != "separate";
+        let project_grouping = self
+            .state
+            .synced_pref_str("sidebarProjectGroupingMode", "repository")
+            != "separate";
         let project_order = self
             .state
             .synced_pref_str("sidebarProjectSortOrder", "updated_at");
@@ -890,10 +885,7 @@ impl ChatApp {
             locale.native_name().to_owned()
         };
         let next_locale = {
-            let idx = Locale::ALL
-                .iter()
-                .position(|l| *l == locale)
-                .unwrap_or(0);
+            let idx = Locale::ALL.iter().position(|l| *l == locale).unwrap_or(0);
             Locale::ALL[(idx + 1) % Locale::ALL.len()]
         };
 
@@ -1605,8 +1597,14 @@ impl ChatApp {
             );
         }
 
-        root.child(settings_section("Keyboard shortcuts", None, None, rows, palette))
-            .into_any_element()
+        root.child(settings_section(
+            "Keyboard shortcuts",
+            None,
+            None,
+            rows,
+            palette,
+        ))
+        .into_any_element()
     }
 
     fn render_settings_providers(
@@ -2267,8 +2265,7 @@ impl ChatApp {
                 );
             } else {
                 for (idx, entry) in entries.iter().enumerate() {
-                    let is_active =
-                        active_env_id.as_deref() == Some(entry.environment_id.as_str());
+                    let is_active = active_env_id.as_deref() == Some(entry.environment_id.as_str());
                     let is_selected = self.state.selected_env_node.as_deref()
                         == Some(entry.environment_id.as_str());
                     let route_kind = entry
@@ -2552,7 +2549,13 @@ impl ChatApp {
                                         .flex()
                                         .items_center()
                                         .child(div().w(px(10.0)).h(px(1.5)).bg(rgb(0xa1a1aa)))
-                                        .child(div().w(px(5.0)).h(px(3.5)).rounded_r(px(1.0)).bg(rgb(0xa1a1aa))),
+                                        .child(
+                                            div()
+                                                .w(px(5.0))
+                                                .h(px(3.5))
+                                                .rounded_r(px(1.0))
+                                                .bg(rgb(0xa1a1aa)),
+                                        ),
                                 )
                                 .child("Link"),
                         ),
@@ -2604,11 +2607,12 @@ impl ChatApp {
                 );
 
             // Footer: either selected machine details or `{N} machine` summary
-            let selected_entry = self
-                .state
-                .selected_env_node
-                .as_deref()
-                .and_then(|sel| entries.iter().enumerate().find(|(_, e)| e.environment_id == sel));
+            let selected_entry = self.state.selected_env_node.as_deref().and_then(|sel| {
+                entries
+                    .iter()
+                    .enumerate()
+                    .find(|(_, e)| e.environment_id == sel)
+            });
 
             let footer = if let Some((idx, entry)) = selected_entry {
                 build_env_row(idx, entry, cx)

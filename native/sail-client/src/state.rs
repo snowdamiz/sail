@@ -35,8 +35,8 @@ use crate::wire::{
 };
 use crate::wire_p06::{
     BoatCostsSummary, BoatMachineEntry, BoatStreamEvent, ScheduledTaskEntry,
-    ScheduledTaskStreamEvent,
-    ServerConfigSnapshot, ServerConfigStreamItem, VcsRefEntry, VcsWorktreeEntry,
+    ScheduledTaskStreamEvent, ServerConfigSnapshot, ServerConfigStreamItem, VcsRefEntry,
+    VcsWorktreeEntry,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

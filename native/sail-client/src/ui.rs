@@ -21,13 +21,13 @@ use crate::deeplink::{DeepLinkAction, parse_deep_link};
 use crate::i18n::Locale;
 use crate::icons::{
     ICON_ACP_REGISTRY, ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_LEFT, ICON_ARROW_RIGHT,
-    ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_RIGHT, ICON_CIRCLE_ARROW_UP,
-    ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN, ICON_EXTERNAL_LINK,
-    ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE, ICON_KEYBOARD,
-    ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT_CLOSE,
-    ICON_PANEL_RIGHT, ICON_PAPERCLIP, ICON_PENCIL, ICON_SAILBOAT, ICON_SEARCH, ICON_SETTINGS,
-    ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN, ICON_SUBMIT_ARROW, ICON_SUN,
-    ICON_X, icon, sail_brand_mark,
+    ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_RIGHT,
+    ICON_CIRCLE_ARROW_UP, ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN,
+    ICON_EXTERNAL_LINK, ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE,
+    ICON_KEYBOARD, ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM,
+    ICON_PANEL_LEFT_CLOSE, ICON_PANEL_RIGHT, ICON_PAPERCLIP, ICON_PENCIL, ICON_SAILBOAT,
+    ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN,
+    ICON_SUBMIT_ARROW, ICON_SUN, ICON_X, icon, sail_brand_mark,
 };
 use crate::notifications::NotificationMode;
 use crate::state::{
@@ -677,7 +677,11 @@ impl ChatApp {
                 .with_colors(colors)
         });
         let mut cred_colors = colors;
-        cred_colors.bg = if palette.is_dark { 0x090909 } else { palette.bg_canvas };
+        cred_colors.bg = if palette.is_dark {
+            0x090909
+        } else {
+            palette.bg_canvas
+        };
         let credential_input = cx.new(|cx| {
             Composer::new(cx.focus_handle().tab_index(2).tab_stop(true))
                 .with_metadata(
@@ -930,7 +934,11 @@ impl ChatApp {
             c.set_placeholder_and_label(placeholder, aria_label, cx);
         });
         let mut cred_colors = colors;
-        cred_colors.bg = if palette.is_dark { 0x090909 } else { palette.bg_canvas };
+        cred_colors.bg = if palette.is_dark {
+            0x090909
+        } else {
+            palette.bg_canvas
+        };
         self.credential_input.update(cx, |c, cx| {
             c.set_colors(cred_colors, cx);
         });

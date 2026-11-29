@@ -403,10 +403,8 @@ impl BoatStreamEvent {
                                     .and_then(Value::as_str)
                                     .unwrap_or("unknown")
                                     .to_owned();
-                                let size = m
-                                    .get("size")
-                                    .and_then(Value::as_str)
-                                    .map(ToOwned::to_owned);
+                                let size =
+                                    m.get("size").and_then(Value::as_str).map(ToOwned::to_owned);
                                 let hourly_label = size
                                     .as_deref()
                                     .and_then(|s| size_hourly.get(s).copied())

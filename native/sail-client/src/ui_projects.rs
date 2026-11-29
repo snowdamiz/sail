@@ -247,9 +247,7 @@ impl ChatApp {
         let delete_inactive = self
             .state
             .synced_pref_bool("worktreeCleanupInactiveEnabled", false);
-        let init_submodules = self
-            .state
-            .synced_pref_bool("worktreeInitSubmodules", false);
+        let init_submodules = self.state.synced_pref_bool("worktreeInitSubmodules", false);
         let advanced_open = self.state.worktree_advanced_open;
 
         // Section 1: Creation (`WorktreesSettings.tsx`)
@@ -494,7 +492,11 @@ impl ChatApp {
         } else {
             self.state.server_label.clone()
         };
-        let scope_chip_bg = if palette.is_dark { 0x0a0a0a } else { palette.bg_card };
+        let scope_chip_bg = if palette.is_dark {
+            0x0a0a0a
+        } else {
+            palette.bg_card
+        };
         let scope_sentence = div()
             .px_4()
             .min_h(px(36.0))
