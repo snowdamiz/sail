@@ -1,10 +1,16 @@
-//! Rich Markdown, syntax-highlighted code blocks, unified diffs, and timeline item cards.
+//! Rich Markdown, syntax-highlighted code blocks, unified diffs, and Sail-faithful timeline rows.
 
 use gpui::{
     AnyElement, ClipboardItem, Context, FontStyle, FontWeight, HighlightStyle, Role, SharedString,
     StrikethroughStyle, StyledText, UnderlineStyle, div, prelude::*, px, rgb,
 };
 
+use crate::icons::{
+    ICON_ALERT_CIRCLE, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT,
+    ICON_CIRCLE, ICON_COPY, ICON_FILE_DIFF, ICON_GIT_FORK, ICON_GLOBE, ICON_LIST_CHECKS,
+    ICON_MESSAGE_SQUARE, ICON_PAPERCLIP, ICON_SEARCH, ICON_SPARKLES, ICON_TERMINAL, ICON_WRAP_TEXT,
+    ICON_WRENCH, icon,
+};
 use crate::markdown::{
     DiffLineKind, InlineSpan, MarkdownBlock, SyntaxKind, highlight_code_line, parse_diff_lines,
     parse_markdown,
@@ -38,16 +44,17 @@ pub fn estimate_item_height(item: &TurnItem, expanded: bool) -> f32 {
             let lines = text.lines().count().max(text.len() / 78).max(1);
             (lines as f32 * 22.0 + 44.0).min(1200.0)
         }
-        "command_execution" | "file_change" | "reasoning" | "dynamic_tool" => {
+        "command_execution" | "file_change" | "reasoning" | "dynamic_tool" | "file_search"
+        | "web_search" => {
             if expanded {
-                220.0
+                200.0
             } else {
-                48.0
+                30.0
             }
         }
-        "todo_list" => (item.steps.len() as f32 * 24.0 + 52.0).min(360.0),
-        "checkpoint" | "fork" => 36.0,
-        _ => 64.0,
+        "todo_list" => (item.steps.len() as f32 * 24.0 + 48.0).min(360.0),
+        "checkpoint" | "fork" => 32.0,
+        _ => 48.0,
     }
 }
 
@@ -66,12 +73,12 @@ pub fn render_timeline_item(
     let inner: AnyElement = match item.item_type.as_str() {
         "user_message" => render_user_message(app, index, item, palette, cx),
         "assistant_message" => render_assistant_message(app, index, item, palette, cx),
-        "reasoning" => render_reasoning_card(app, index, item, palette, cx),
-        "command_execution" => render_command_card(app, index, item, palette, cx),
-        "file_change" => render_file_change_card(app, index, item, palette, cx),
-        "file_search" => render_file_search_card(app, index, item, palette, cx),
-        "web_search" => render_web_search_card(app, index, item, palette, cx),
-        "dynamic_tool" => render_dynamic_tool_card(app, index, item, palette, cx),
+        "reasoning" => render_reasoning_row(app, index, item, palette, cx),
+        "command_execution" => render_command_row(app, index, item, palette, cx),
+        "file_change" => render_file_change_row(app, index, item, palette, cx),
+        "file_search" => render_file_search_row(app, index, item, palette, cx),
+        "web_search" => render_web_search_row(app, index, item, palette, cx),
+        "dynamic_tool" => render_dynamic_tool_row(app, index, item, palette, cx),
         "proposed_plan" => render_proposed_plan_card(app, index, item, palette, cx),
         "todo_list" => render_todo_list_card(item, palette),
         "approval_request" => render_resolved_or_inline_request(
@@ -153,6 +160,20 @@ pub fn render_timeline_item(
         .into_any_element()
 }
 
+fn ghost_icon_btn_style(
+    el: gpui::Stateful<gpui::Div>,
+    palette: ThemePalette,
+) -> gpui::Stateful<gpui::Div> {
+    el.w(px(24.))
+        .h(px(24.))
+        .rounded_md()
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |st| st.bg(rgb(palette.bg_row_hover)))
+        .cursor_pointer()
+}
+
 fn render_user_message(
     app: &ChatApp,
     index: usize,
@@ -163,13 +184,12 @@ fn render_user_message(
     let text = item.text.clone().unwrap_or_default();
     let copy_text = text.clone();
     let s = app.state.locale.strings();
+    // Sail `TimelineUserMessageRow.tsx`: right-aligned, max-w-[80%], rounded-2xl, p-3, borderless surface.
     let mut bubble = div()
-        .max_w(px(580.))
+        .max_w(px(588.))
         .rounded_2xl()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
         .bg(rgb(palette.bg_message_user))
-        .px_4()
+        .px_3p5()
         .py_2p5()
         .flex()
         .flex_col()
@@ -179,22 +199,19 @@ fn render_user_message(
     if !item.attachments.is_empty() {
         let mut chips = div().flex().flex_wrap().gap_1p5();
         for att in &item.attachments {
-            let badge = if att.attachment_type == "image" {
-                "IMG"
-            } else {
-                "FILE"
-            };
             chips = chips.child(
                 div()
                     .px_2()
                     .py_0p5()
                     .rounded_md()
-                    .border_1()
-                    .border_color(rgb(palette.border_input))
                     .bg(rgb(palette.bg_chip))
-                    .text_size(px(11.))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .text_size(px(11.5))
                     .text_color(rgb(palette.fg_secondary))
-                    .child(format!("{badge} · {}", att.name)),
+                    .child(icon(ICON_PAPERCLIP, 11.5, palette.fg_muted))
+                    .child(att.name.clone()),
             );
         }
         bubble = bubble.child(chips);
@@ -213,51 +230,47 @@ fn render_user_message(
 
     div()
         .w_full()
+        .pt_1()
         .flex()
         .flex_col()
         .items_end()
-        .gap_1()
+        .gap_0p5()
         .child(bubble)
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_0p5()
+                .pr_1()
                 .child(
-                    div()
-                        .id(("select-user-item", index))
-                        .role(Role::Button)
-                        .aria_label("Select message")
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette.fg_muted))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                            if event.modifiers().shift {
-                                this.extend_transcript_selection(index, cx);
-                            } else {
-                                this.toggle_transcript_selection(index, cx);
-                            }
-                        }))
-                        .child("Select"),
+                    ghost_icon_btn_style(
+                        div()
+                            .id(("copy-user-item", index))
+                            .role(Role::Button)
+                            .aria_label(s.copy),
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_text_to_clipboard(copy_text.clone(), None, cx);
+                    }))
+                    .child(icon(ICON_COPY, 12.5, palette.fg_muted)),
                 )
                 .child(
-                    div()
-                        .id(("copy-user-item", index))
-                        .role(Role::Button)
-                        .aria_label(s.copy)
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .text_size(px(11.))
-                        .text_color(rgb(palette.fg_muted))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_text_to_clipboard(copy_text.clone(), None, cx);
-                        }))
-                        .child(s.copy),
+                    ghost_icon_btn_style(
+                        div()
+                            .id(("select-user-item", index))
+                            .role(Role::Button)
+                            .aria_label("Select message"),
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        if event.modifiers().shift {
+                            this.extend_transcript_selection(index, cx);
+                        } else {
+                            this.toggle_transcript_selection(index, cx);
+                        }
+                    }))
+                    .child(icon(ICON_MESSAGE_SQUARE, 12.5, palette.fg_muted)),
                 ),
         )
         .into_any_element()
@@ -278,9 +291,10 @@ fn render_assistant_message(
 
     div()
         .w_full()
+        .px_1()
         .flex()
         .flex_col()
-        .gap_2()
+        .gap_1p5()
         .child(render_markdown_blocks(
             app,
             &format!("a-{index}"),
@@ -294,63 +308,62 @@ fn render_assistant_message(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_0p5()
                     .pt_0p5()
                     .child(
-                        div()
-                            .id(("copy-assistant-msg", index))
-                            .role(Role::Button)
-                            .aria_label(s.copy)
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.fg_muted))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.copy_text_to_clipboard(copy_text.clone(), None, cx);
-                            }))
-                            .child(s.copy),
-                    )
-                    .child(
-                        div()
-                            .id(("select-assistant-msg", index))
-                            .role(Role::Button)
-                            .aria_label("Select block")
-                            .px_1p5()
-                            .py_0p5()
-                            .rounded_sm()
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.fg_muted))
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                                if event.modifiers().shift {
-                                    this.extend_transcript_selection(index, cx);
-                                } else {
-                                    this.toggle_transcript_selection(index, cx);
-                                }
-                            }))
-                            .child("Select"),
+                        ghost_icon_btn_style(
+                            div()
+                                .id(("copy-assistant-msg", index))
+                                .role(Role::Button)
+                                .aria_label(s.copy),
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.copy_text_to_clipboard(copy_text.clone(), None, cx);
+                        }))
+                        .child(icon(ICON_COPY, 13., palette.fg_muted)),
                     )
                     .when(app.state.can_operate(), |bar| {
                         let fork_run_id = run_id.clone();
                         bar.child(
-                            div()
-                                .id(("fork-from-msg", index))
-                                .role(Role::Button)
-                                .aria_label(s.fork)
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.fg_muted))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fork_thread(fork_run_id.clone(), cx);
-                                }))
-                                .child(s.fork),
+                            ghost_icon_btn_style(
+                                div()
+                                    .id(("fork-from-msg", index))
+                                    .role(Role::Button)
+                                    .aria_label(s.fork),
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.fork_thread(fork_run_id.clone(), cx);
+                            }))
+                            .child(icon(
+                                ICON_GIT_FORK,
+                                13.,
+                                palette.fg_muted,
+                            )),
                         )
-                    }),
+                    })
+                    .child(
+                        ghost_icon_btn_style(
+                            div()
+                                .id(("select-assistant-msg", index))
+                                .role(Role::Button)
+                                .aria_label("Select block"),
+                            palette,
+                        )
+                        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            if event.modifiers().shift {
+                                this.extend_transcript_selection(index, cx);
+                            } else {
+                                this.toggle_transcript_selection(index, cx);
+                            }
+                        }))
+                        .child(icon(
+                            ICON_MESSAGE_SQUARE,
+                            13.,
+                            palette.fg_muted,
+                        )),
+                    ),
             )
         })
         .into_any_element()
@@ -373,15 +386,15 @@ pub fn render_markdown_blocks(
             .into_any_element();
     }
 
-    let mut container = div().w_full().flex().flex_col().gap_2p5();
+    let mut container = div().w_full().flex().flex_col().gap_3();
     let total = blocks.len();
     for (b_idx, block) in blocks.into_iter().enumerate() {
         let is_last = b_idx + 1 == total;
         match block {
             MarkdownBlock::Heading { level, spans } => {
                 let size = match level {
-                    1 => px(20.),
-                    2 => px(17.),
+                    1 => px(19.),
+                    2 => px(16.5),
                     3 => px(15.),
                     _ => px(14.),
                 };
@@ -398,6 +411,7 @@ pub fn render_markdown_blocks(
                 let mut row = div()
                     .w_full()
                     .text_size(px(14.))
+                    .line_height(px(22.))
                     .text_color(rgb(palette.fg_primary))
                     .child(render_inline_spans(&spans, palette));
                 if streaming && is_last {
@@ -415,7 +429,7 @@ pub fn render_markdown_blocks(
                 let mut quote = div()
                     .w_full()
                     .pl_3()
-                    .py_1()
+                    .py_0p5()
                     .border_l_2()
                     .border_color(rgb(palette.border_strong))
                     .flex()
@@ -425,6 +439,7 @@ pub fn render_markdown_blocks(
                     quote = quote.child(
                         div()
                             .text_size(px(13.5))
+                            .line_height(px(21.))
                             .text_color(rgb(palette.fg_secondary))
                             .child(render_inline_spans(&spans, palette)),
                     );
@@ -432,13 +447,14 @@ pub fn render_markdown_blocks(
                 container = container.child(quote);
             }
             MarkdownBlock::BulletList(items) => {
-                let mut list = div().w_full().flex().flex_col().gap_1().pl_2();
+                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_2();
                 for spans in items {
                     list = list.child(
                         div()
                             .flex()
                             .items_start()
                             .gap_2()
+                            .line_height(px(22.))
                             .child(div().text_color(rgb(palette.fg_muted)).child("•"))
                             .child(
                                 div()
@@ -452,13 +468,14 @@ pub fn render_markdown_blocks(
                 container = container.child(list);
             }
             MarkdownBlock::OrderedList { start, items } => {
-                let mut list = div().w_full().flex().flex_col().gap_1().pl_2();
+                let mut list = div().w_full().flex().flex_col().gap_1p5().pl_2();
                 for (offset, spans) in items.into_iter().enumerate() {
                     list = list.child(
                         div()
                             .flex()
                             .items_start()
                             .gap_2()
+                            .line_height(px(22.))
                             .child(
                                 div()
                                     .text_color(rgb(palette.fg_muted))
@@ -558,7 +575,7 @@ fn render_inline_spans(spans: &[InlineSpan], palette: ThemePalette) -> AnyElemen
                         start..text.len(),
                         HighlightStyle {
                             color: Some(rgb(palette.fg_primary).into()),
-                            background_color: Some(rgb(palette.bg_code).into()),
+                            background_color: Some(rgb(palette.bg_chip).into()),
                             ..Default::default()
                         },
                     ));
@@ -645,41 +662,32 @@ fn render_code_block(
         combined.push(' ');
     }
 
-    let body = div()
-        .w_full()
-        .px_3()
-        .py_2p5()
-        .bg(rgb(palette.bg_code))
-        .font_family(MONO_FONT)
-        .text_size(px(12.5))
-        .text_color(rgb(palette.fg_primary))
-        .when(!wrapped, |el| el.whitespace_nowrap())
-        .overflow_hidden()
-        .child(StyledText::new(SharedString::from(combined)).with_highlights(highlights));
-
+    // Matches `MarkdownCodeBlock.tsx`: single seamless `bg_code` surface, hairline border only in light mode,
+    // no header divider bar, subtle language label + ghost icon buttons on top right.
     div()
         .w_full()
         .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
+        .bg(rgb(palette.bg_code))
+        .when(!palette.is_dark, |el| {
+            el.border_1().border_color(rgb(palette.border_subtle))
+        })
         .overflow_hidden()
         .flex()
         .flex_col()
         .child(
             div()
                 .w_full()
-                .px_3()
-                .py_1p5()
-                .bg(rgb(palette.bg_code_header))
-                .border_b_1()
-                .border_color(rgb(palette.border_subtle))
+                .pt_1p5()
+                .pr_1p5()
+                .pb_0()
+                .pl_3()
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
                         .font_family(MONO_FONT)
-                        .text_size(px(11.5))
+                        .text_size(px(11.))
                         .text_color(rgb(palette.fg_muted))
                         .child(lang_label.to_owned()),
                 )
@@ -687,56 +695,70 @@ fn render_code_block(
                     div()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_0p5()
                         .child(
-                            div()
-                                .id(SharedString::from(format!("wrap-{block_key}")))
-                                .role(Role::Button)
-                                .aria_label(if wrapped { s.unwrapped } else { s.wrap })
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(rgb(palette.border_subtle))
-                                .bg(rgb(palette.bg_chip))
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_code_wrap(key_wrap.clone(), cx);
-                                }))
-                                .child(if wrapped { s.unwrapped } else { s.wrap }),
+                            ghost_icon_btn_style(
+                                div()
+                                    .id(SharedString::from(format!("wrap-{block_key}")))
+                                    .role(Role::Button)
+                                    .aria_label(if wrapped { s.unwrapped } else { s.wrap }),
+                                palette,
+                            )
+                            .when(wrapped, |el| el.bg(rgb(palette.bg_row_hover)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_code_wrap(key_wrap.clone(), cx);
+                            }))
+                            .child(icon(
+                                ICON_WRAP_TEXT,
+                                13.,
+                                if wrapped {
+                                    palette.fg_primary
+                                } else {
+                                    palette.fg_muted
+                                },
+                            )),
                         )
                         .child(
-                            div()
-                                .id(SharedString::from(format!("copy-{block_key}")))
-                                .role(Role::Button)
-                                .aria_label(if copied { s.copied } else { s.copy })
-                                .px_2()
-                                .py_0p5()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(rgb(palette.border_subtle))
-                                .bg(rgb(palette.bg_chip))
-                                .text_size(px(11.))
-                                .text_color(rgb(if copied {
+                            ghost_icon_btn_style(
+                                div()
+                                    .id(SharedString::from(format!("copy-{block_key}")))
+                                    .role(Role::Button)
+                                    .aria_label(if copied { s.copied } else { s.copy }),
+                                palette,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.copy_text_to_clipboard(
+                                    code_for_copy.clone(),
+                                    Some(key_copy.clone()),
+                                    cx,
+                                );
+                            }))
+                            .child(icon(
+                                if copied { ICON_CHECK } else { ICON_COPY },
+                                13.,
+                                if copied {
                                     palette.success_fg
                                 } else {
-                                    palette.fg_secondary
-                                }))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.copy_text_to_clipboard(
-                                        code_for_copy.clone(),
-                                        Some(key_copy.clone()),
-                                        cx,
-                                    );
-                                }))
-                                .child(if copied { s.copied } else { s.copy }),
+                                    palette.fg_muted
+                                },
+                            )),
                         ),
                 ),
         )
-        .child(body)
+        .child(
+            div()
+                .w_full()
+                .px_3()
+                .pt_1p5()
+                .pb_2p5()
+                .font_family(MONO_FONT)
+                .text_size(px(12.5))
+                .line_height(px(19.))
+                .text_color(rgb(palette.fg_primary))
+                .when(!wrapped, |el| el.whitespace_nowrap())
+                .overflow_hidden()
+                .child(StyledText::new(SharedString::from(combined)).with_highlights(highlights)),
+        )
         .into_any_element()
 }
 
@@ -745,29 +767,22 @@ fn render_markdown_table(
     rows: &[Vec<Vec<InlineSpan>>],
     palette: ThemePalette,
 ) -> AnyElement {
-    let mut table = div()
-        .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .overflow_hidden()
-        .flex()
-        .flex_col();
+    // Matches Sail's clean bare markdown tables: subtle horizontal rules, no boxed outer card.
+    let mut table = div().w_full().my_1().flex().flex_col();
 
     let mut header_row = div()
         .w_full()
         .flex()
-        .bg(rgb(palette.bg_code_header))
         .border_b_1()
-        .border_color(rgb(palette.border_subtle));
+        .border_color(rgb(palette.border_input));
     for cell in headers {
         header_row = header_row.child(
             div()
                 .flex_1()
                 .min_w_0()
-                .px_3()
-                .py_1p5()
-                .text_size(px(12.5))
+                .pr_3()
+                .py_2()
+                .text_size(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(palette.fg_primary))
                 .child(render_inline_spans(cell, palette)),
@@ -775,26 +790,20 @@ fn render_markdown_table(
     }
     table = table.child(header_row);
 
-    for (r_idx, row) in rows.iter().enumerate() {
+    for row in rows {
         let mut r = div()
             .w_full()
             .flex()
-            .bg(rgb(if r_idx % 2 == 0 {
-                palette.bg_card
-            } else {
-                palette.bg_code
-            }))
-            .when(r_idx + 1 < rows.len(), |el| {
-                el.border_b_1().border_color(rgb(palette.border_subtle))
-            });
+            .border_b_1()
+            .border_color(rgb(palette.border_subtle));
         for cell in row {
             r = r.child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .px_3()
-                    .py_1p5()
-                    .text_size(px(12.5))
+                    .pr_3()
+                    .py_2()
+                    .text_size(px(13.))
                     .text_color(rgb(palette.fg_secondary))
                     .child(render_inline_spans(cell, palette)),
             );
@@ -805,7 +814,25 @@ fn render_markdown_table(
     table.into_any_element()
 }
 
-fn render_reasoning_card(
+// ---------------------------------------------------------------------------
+// Work-Log Rows (matching Sail's `WorkLog.tsx` compact borderless rows)
+// ---------------------------------------------------------------------------
+
+fn work_log_detail_box(palette: ThemePalette) -> gpui::Div {
+    div()
+        .ml(px(28.))
+        .mt_1p5()
+        .rounded_lg()
+        .bg(rgb(palette.bg_code))
+        .when(!palette.is_dark, |el| {
+            el.border_1().border_color(rgb(palette.border_subtle))
+        })
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+}
+
+fn render_reasoning_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -816,15 +843,10 @@ fn render_reasoning_card(
     let expanded = app.state.expanded_items.contains(&item.id);
     let item_id = item.id.clone();
     let text = item.text.clone().unwrap_or_default();
-    let preview: String = text.lines().next().unwrap_or("").chars().take(90).collect();
+    let preview: String = text.lines().next().unwrap_or("").chars().take(80).collect();
 
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
-        .overflow_hidden()
         .flex()
         .flex_col()
         .child(
@@ -832,50 +854,72 @@ fn render_reasoning_card(
                 .id(("toggle-reasoning", index))
                 .role(Role::Button)
                 .aria_label(s.thinking)
-                .px_3()
-                .py_2()
+                .w_full()
+                .min_h(px(26.))
+                .px_0p5()
+                .py_0p5()
+                .rounded_md()
+                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap_2()
+                .gap_1p5()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_item_expanded(item_id.clone(), false, cx);
                 }))
                 .child(
                     div()
+                        .w(px(22.))
+                        .h(px(22.))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .justify_center()
+                        .child(icon(ICON_SPARKLES, 13.5, palette.fg_secondary_label)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
                         .min_w_0()
+                        .flex_1()
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.fg_muted))
-                                .child(if expanded {
-                                    format!("▾ {}", s.thinking)
-                                } else {
-                                    format!("▸ {}", s.thinking)
-                                }),
+                                .text_size(px(13.5))
+                                .text_color(rgb(palette.fg_secondary_label))
+                                .child(s.thinking),
                         )
                         .when(!expanded && !preview.is_empty(), |el| {
                             el.child(
                                 div()
-                                    .text_size(px(12.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.5))
                                     .text_color(rgb(palette.fg_muted))
                                     .child(preview),
                             )
                         }),
-                ),
+                )
+                .child(icon(
+                    if expanded {
+                        ICON_CHEVRON_DOWN
+                    } else {
+                        ICON_CHEVRON_RIGHT
+                    },
+                    13.,
+                    palette.fg_muted,
+                )),
         )
         .when(expanded && !text.is_empty(), |el| {
             el.child(
                 div()
-                    .px_3()
-                    .pb_2p5()
-                    .pt_1()
-                    .border_t_1()
+                    .ml(px(28.))
+                    .mt_1()
+                    .pl_3()
+                    .border_l_2()
                     .border_color(rgb(palette.border_subtle))
                     .text_size(px(13.))
                     .text_color(rgb(palette.fg_secondary))
@@ -892,7 +936,7 @@ fn render_reasoning_card(
         .into_any_element()
 }
 
-fn render_command_card(
+fn render_command_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -909,21 +953,26 @@ fn render_command_card(
         .or_else(|| item.title.clone())
         .unwrap_or_else(|| "Command".to_owned());
     let output_text = item.command_output_text();
-    let (dot_color, status_badge) = match (item.status.as_str(), item.exit_code) {
-        ("in_progress" | "running" | "pending", _) => (palette.info_fg, "running".to_owned()),
-        (_, Some(code)) if code != 0 => (palette.error_fg, format!("exit {code}")),
-        ("failed" | "error", _) => (palette.error_fg, "failed".to_owned()),
-        _ => (palette.success_fg, "ok".to_owned()),
-    };
+    let (icon_color, status_note): (u32, Option<(String, u32)>) =
+        match (item.status.as_str(), item.exit_code) {
+            ("in_progress" | "running" | "pending", _) => (
+                palette.primary,
+                Some(("running".to_owned(), palette.primary)),
+            ),
+            (_, Some(code)) if code != 0 => (
+                palette.error_fg,
+                Some((format!("exit {code}"), palette.error_fg)),
+            ),
+            ("failed" | "error", _) => (
+                palette.error_fg,
+                Some(("failed".to_owned(), palette.error_fg)),
+            ),
+            _ => (palette.fg_secondary_label, None),
+        };
 
     let load_item_id = item.id.clone();
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
-        .overflow_hidden()
         .flex()
         .flex_col()
         .child(
@@ -931,8 +980,12 @@ fn render_command_card(
                 .id(("toggle-cmd", index))
                 .role(Role::Button)
                 .aria_label(format!("Command {cmd_text}"))
-                .px_3()
-                .py_2()
+                .w_full()
+                .min_h(px(26.))
+                .px_0p5()
+                .py_0p5()
+                .rounded_md()
+                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -945,52 +998,67 @@ fn render_command_card(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
+                        .gap_1p5()
                         .min_w_0()
-                        .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(dot_color)))
+                        .flex_1()
                         .child(
                             div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(ICON_TERMINAL, 13.5, icon_color)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(palette.fg_secondary_label))
+                                .child("Ran"),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
                                 .font_family(MONO_FONT)
                                 .text_size(px(12.5))
-                                .text_color(rgb(palette.fg_primary))
-                                .child(format!("$ {cmd_text}")),
+                                .text_color(rgb(palette.fg_secondary))
+                                .child(cmd_text),
                         ),
                 )
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .px_1p5()
-                                .py_0p5()
-                                .rounded_sm()
-                                .bg(rgb(palette.bg_chip))
-                                .font_family(MONO_FONT)
-                                .text_size(px(11.))
-                                .text_color(rgb(dot_color))
-                                .child(status_badge),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.fg_muted))
-                                .child(if expanded { "▾" } else { "▸" }),
-                        ),
+                        .gap_1p5()
+                        .when_some(status_note, |el, (label, color)| {
+                            el.child(
+                                div()
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(11.))
+                                    .text_color(rgb(color))
+                                    .child(label),
+                            )
+                        })
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            13.,
+                            palette.fg_muted,
+                        )),
                 ),
         )
         .when(expanded, |card| {
             card.child(
-                div()
-                    .w_full()
+                work_log_detail_box(palette)
                     .px_3()
                     .py_2()
-                    .border_t_1()
-                    .border_color(rgb(palette.border_subtle))
-                    .bg(rgb(palette.bg_code))
-                    .flex()
-                    .flex_col()
                     .gap_1p5()
                     .when(loading, |el| {
                         el.child(
@@ -1006,12 +1074,13 @@ fn render_command_card(
                                 .id(("load-cmd-output", index))
                                 .role(Role::Button)
                                 .aria_label(s.load_output)
-                                .px_2()
+                                .self_start()
+                                .px_2p5()
                                 .py_1()
                                 .rounded_md()
                                 .border_1()
                                 .border_color(rgb(palette.border_input))
-                                .bg(rgb(palette.bg_chip))
+                                .bg(rgb(palette.bg_card))
                                 .text_size(px(12.))
                                 .text_color(rgb(palette.fg_primary))
                                 .cursor_pointer()
@@ -1027,26 +1096,27 @@ fn render_command_card(
                             div()
                                 .font_family(MONO_FONT)
                                 .text_size(px(12.))
+                                .line_height(px(18.))
                                 .text_color(rgb(palette.fg_secondary))
                                 .child(SharedString::from(out)),
                         )
                         .child(
                             div().flex().justify_end().child(
-                                div()
-                                    .id(("copy-cmd-out", index))
-                                    .role(Role::Button)
-                                    .aria_label(s.copy)
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(rgb(palette.bg_chip))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(palette.fg_muted))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.copy_text_to_clipboard(copy_out.clone(), None, cx);
-                                    }))
-                                    .child(s.copy),
+                                ghost_icon_btn_style(
+                                    div()
+                                        .id(("copy-cmd-out", index))
+                                        .role(Role::Button)
+                                        .aria_label(s.copy),
+                                    palette,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_text_to_clipboard(copy_out.clone(), None, cx);
+                                }))
+                                .child(icon(
+                                    ICON_COPY,
+                                    12.5,
+                                    palette.fg_muted,
+                                )),
                             ),
                         )
                     }),
@@ -1055,7 +1125,7 @@ fn render_command_card(
         .into_any_element()
 }
 
-fn render_file_change_card(
+fn render_file_change_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -1063,7 +1133,6 @@ fn render_file_change_card(
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
     let s = app.state.locale.strings();
-    // Default file changes with small diffs to expanded so inline diffs are immediately visible.
     let diff_lines = parse_diff_lines(
         item.diff_str.as_deref(),
         item.old_str.as_deref(),
@@ -1096,109 +1165,120 @@ fn render_file_change_card(
         .collect::<Vec<_>>()
         .join("\n");
 
-    let mut card = div()
-        .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
-        .overflow_hidden()
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(("toggle-diff", index))
-                .role(Role::Button)
-                .aria_label(format!("Diff {file_name}"))
-                .px_3()
-                .py_2()
-                .bg(rgb(palette.bg_code_header))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap_2()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_item_expanded(item_id.clone(), false, cx);
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(palette.fg_muted))
-                                .child(if expanded { "▾" } else { "▸" }),
-                        )
-                        .child(
+    let mut row = div().w_full().flex().flex_col().child(
+        div()
+            .id(("toggle-diff", index))
+            .role(Role::Button)
+            .aria_label(format!("Diff {file_name}"))
+            .w_full()
+            .min_h(px(26.))
+            .px_0p5()
+            .py_0p5()
+            .rounded_md()
+            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_item_expanded(item_id.clone(), false, cx);
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .w(px(22.))
+                            .h(px(22.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(ICON_FILE_DIFF, 13.5, palette.fg_secondary_label)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(rgb(palette.fg_secondary_label))
+                            .child("Edited"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .font_family(MONO_FONT)
+                            .text_size(px(12.5))
+                            .text_color(rgb(palette.fg_primary))
+                            .child(file_name),
+                    )
+                    .when(additions > 0, |el| {
+                        el.child(
                             div()
                                 .font_family(MONO_FONT)
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(palette.fg_primary))
-                                .child(file_name),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(additions > 0, |el| {
-                            el.child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(palette.diff_add_fg))
-                                    .child(format!("+{additions}")),
-                            )
-                        })
-                        .when(deletions > 0, |el| {
-                            el.child(
-                                div()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(11.5))
-                                    .text_color(rgb(palette.diff_del_fg))
-                                    .child(format!("-{deletions}")),
-                            )
-                        })
-                        .when(!diff_copy.is_empty(), |el| {
-                            el.child(
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.diff_add_fg))
+                                .child(format!("+{additions}")),
+                        )
+                    })
+                    .when(deletions > 0, |el| {
+                        el.child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.diff_del_fg))
+                                .child(format!("-{deletions}")),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(!diff_copy.is_empty(), |el| {
+                        el.child(
+                            ghost_icon_btn_style(
                                 div()
                                     .id(("copy-diff", index))
                                     .role(Role::Button)
-                                    .aria_label(s.copy)
-                                    .px_1p5()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .bg(rgb(palette.bg_chip))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(palette.fg_secondary))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.copy_text_to_clipboard(diff_copy.clone(), None, cx);
-                                    }))
-                                    .child(s.copy),
+                                    .aria_label(s.copy),
+                                palette,
                             )
-                        }),
-                ),
-        );
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.copy_text_to_clipboard(diff_copy.clone(), None, cx);
+                            }))
+                            .child(icon(
+                                ICON_COPY,
+                                12.5,
+                                palette.fg_muted,
+                            )),
+                        )
+                    })
+                    .child(icon(
+                        if expanded {
+                            ICON_CHEVRON_DOWN
+                        } else {
+                            ICON_CHEVRON_RIGHT
+                        },
+                        13.,
+                        palette.fg_muted,
+                    )),
+            ),
+    );
 
     if expanded && !diff_lines.is_empty() {
-        let mut diff_body = div()
-            .w_full()
+        let mut diff_body = work_log_detail_box(palette)
             .py_1()
-            .bg(rgb(palette.bg_code))
-            .border_t_1()
-            .border_color(rgb(palette.border_subtle))
             .font_family(MONO_FONT)
             .text_size(px(12.))
-            .flex()
-            .flex_col();
+            .line_height(px(18.));
         for line in diff_lines {
             let (bg, fg) = match line.kind {
                 DiffLineKind::Add => (palette.diff_add_bg, palette.diff_add_fg),
@@ -1216,13 +1296,13 @@ fn render_file_change_card(
                     .child(SharedString::from(line.text)),
             );
         }
-        card = card.child(diff_body);
+        row = row.child(diff_body);
     }
 
-    card.into_any_element()
+    row.into_any_element()
 }
 
-fn render_file_search_card(
+fn render_file_search_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -1241,10 +1321,6 @@ fn render_file_search_card(
 
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
         .flex()
         .flex_col()
         .child(
@@ -1252,41 +1328,68 @@ fn render_file_search_card(
                 .id(("toggle-fsearch", index))
                 .role(Role::Button)
                 .aria_label(format!("Search {pattern}"))
-                .px_3()
-                .py_2()
+                .w_full()
+                .min_h(px(26.))
+                .px_0p5()
+                .py_0p5()
+                .rounded_md()
+                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_item_expanded(item_id.clone(), false, cx);
                 }))
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(palette.fg_secondary))
-                        .child(format!("Search · {pattern}")),
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(ICON_SEARCH, 13.5, palette.fg_secondary_label)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(palette.fg_secondary_label))
+                                .child(format!("Searched {pattern}")),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(palette.fg_muted))
-                        .child(format!(
-                            "{} matches {}",
-                            results.len(),
-                            if expanded { "▾" } else { "▸" }
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(format!("{} matches", results.len())),
+                        )
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            13.,
+                            palette.fg_muted,
                         )),
                 ),
         )
         .when(expanded && !results.is_empty(), |card| {
-            let mut list = div()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(palette.border_subtle))
-                .flex()
-                .flex_col()
-                .gap_1();
+            let mut list = work_log_detail_box(palette).px_3().py_2().gap_1();
             for res in results.into_iter().take(20) {
                 let loc = match res.line {
                     Some(l) => format!("{}:{l}", res.file_name),
@@ -1305,7 +1408,7 @@ fn render_file_search_card(
         .into_any_element()
 }
 
-fn render_web_search_card(
+fn render_web_search_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -1323,10 +1426,6 @@ fn render_web_search_card(
 
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
         .flex()
         .flex_col()
         .child(
@@ -1334,41 +1433,68 @@ fn render_web_search_card(
                 .id(("toggle-wsearch", index))
                 .role(Role::Button)
                 .aria_label(format!("Web search {title}"))
-                .px_3()
-                .py_2()
+                .w_full()
+                .min_h(px(26.))
+                .px_0p5()
+                .py_0p5()
+                .rounded_md()
+                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_item_expanded(item_id.clone(), false, cx);
                 }))
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .text_color(rgb(palette.fg_secondary))
-                        .child(format!("Web · {title}")),
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(ICON_GLOBE, 13.5, palette.fg_secondary_label)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(palette.fg_secondary_label))
+                                .child(format!("Web search · {title}")),
+                        ),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(palette.fg_muted))
-                        .child(format!(
-                            "{} results {}",
-                            results.len(),
-                            if expanded { "▾" } else { "▸" }
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(format!("{} results", results.len())),
+                        )
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRON_DOWN
+                            } else {
+                                ICON_CHEVRON_RIGHT
+                            },
+                            13.,
+                            palette.fg_muted,
                         )),
                 ),
         )
         .when(expanded && !results.is_empty(), |card| {
-            let mut list = div()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(palette.border_subtle))
-                .flex()
-                .flex_col()
-                .gap_1();
+            let mut list = work_log_detail_box(palette).px_3().py_2().gap_1();
             for res in results.into_iter().take(10) {
                 let label = res.title.or(res.url).unwrap_or_else(|| "Result".to_owned());
                 list = list.child(
@@ -1383,7 +1509,7 @@ fn render_web_search_card(
         .into_any_element()
 }
 
-fn render_dynamic_tool_card(
+fn render_dynamic_tool_row(
     app: &ChatApp,
     index: usize,
     item: &TurnItem,
@@ -1405,10 +1531,6 @@ fn render_dynamic_tool_card(
 
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
         .flex()
         .flex_col()
         .child(
@@ -1416,66 +1538,88 @@ fn render_dynamic_tool_card(
                 .id(("toggle-tool", index))
                 .role(Role::Button)
                 .aria_label(format!("Tool {name}"))
-                .px_3()
-                .py_2()
+                .w_full()
+                .min_h(px(26.))
+                .px_0p5()
+                .py_0p5()
+                .rounded_md()
+                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                 .flex()
                 .items_center()
                 .justify_between()
+                .gap_2()
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.toggle_item_expanded(item_id.clone(), needs_load, cx);
                 }))
                 .child(
                     div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.5))
-                        .text_color(rgb(palette.fg_primary))
-                        .child(name),
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .min_w_0()
+                        .flex_1()
+                        .child(
+                            div()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(ICON_WRENCH, 13.5, palette.fg_secondary_label)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .text_color(rgb(palette.fg_secondary_label))
+                                .child("Called"),
+                        )
+                        .child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.5))
+                                .text_color(rgb(palette.fg_secondary))
+                                .child(name),
+                        ),
                 )
-                .child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(rgb(palette.fg_muted))
-                        .child(format!(
-                            "{} {}",
-                            item.status,
-                            if expanded { "▾" } else { "▸" }
-                        )),
-                ),
+                .child(icon(
+                    if expanded {
+                        ICON_CHEVRON_DOWN
+                    } else {
+                        ICON_CHEVRON_RIGHT
+                    },
+                    13.,
+                    palette.fg_muted,
+                )),
         )
         .when(expanded, |card| {
-            card.when(loading, |el| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(palette.border_subtle))
-                        .bg(rgb(palette.bg_code))
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.fg_muted))
-                        .child(s.loading),
-                )
-            })
-            .when(!loading && needs_load, |el| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(palette.border_subtle))
-                        .bg(rgb(palette.bg_code))
-                        .child(
+            card.child(
+                work_log_detail_box(palette)
+                    .px_3()
+                    .py_2()
+                    .gap_1p5()
+                    .when(loading, |el| {
+                        el.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(s.loading),
+                        )
+                    })
+                    .when(!loading && needs_load, |el| {
+                        el.child(
                             div()
                                 .id(("load-tool-output", index))
                                 .role(Role::Button)
                                 .aria_label(s.load_output)
-                                .px_2()
+                                .self_start()
+                                .px_2p5()
                                 .py_1()
                                 .rounded_md()
                                 .border_1()
                                 .border_color(rgb(palette.border_input))
-                                .bg(rgb(palette.bg_chip))
+                                .bg(rgb(palette.bg_card))
                                 .text_size(px(12.))
                                 .text_color(rgb(palette.fg_primary))
                                 .cursor_pointer()
@@ -1483,23 +1627,19 @@ fn render_dynamic_tool_card(
                                     this.request_turn_item_load(load_item_id.clone(), cx);
                                 }))
                                 .child(s.load_output),
-                        ),
-                )
-            })
-            .when_some(output, |el, out| {
-                el.child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .border_t_1()
-                        .border_color(rgb(palette.border_subtle))
-                        .bg(rgb(palette.bg_code))
-                        .font_family(MONO_FONT)
-                        .text_size(px(12.))
-                        .text_color(rgb(palette.fg_secondary))
-                        .child(SharedString::from(out)),
-                )
-            })
+                        )
+                    })
+                    .when_some(output, |el, out| {
+                        el.child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(12.))
+                                .line_height(px(18.))
+                                .text_color(rgb(palette.fg_secondary))
+                                .child(SharedString::from(out)),
+                        )
+                    }),
+            )
         })
         .into_any_element()
 }
@@ -1522,48 +1662,50 @@ fn render_proposed_plan_card(
         .w_full()
         .rounded_xl()
         .border_1()
-        .border_color(rgb(palette.info_border))
+        .border_color(rgb(palette.border_card))
         .bg(rgb(palette.bg_card))
         .overflow_hidden()
         .flex()
         .flex_col()
         .child(
             div()
-                .px_3()
+                .px_3p5()
                 .py_2()
-                .bg(rgb(palette.info_bg))
                 .border_b_1()
-                .border_color(rgb(palette.info_border))
+                .border_color(rgb(palette.border_subtle))
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.info_fg))
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(icon(ICON_LIST_CHECKS, 14., palette.primary))
                         .child(
-                            item.title
-                                .clone()
-                                .unwrap_or_else(|| "Proposed Plan".to_owned()),
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.fg_primary))
+                                .child(
+                                    item.title
+                                        .clone()
+                                        .unwrap_or_else(|| "Proposed Plan".to_owned()),
+                                ),
                         ),
                 )
                 .child(
-                    div()
-                        .id(("copy-plan", index))
-                        .role(Role::Button)
-                        .aria_label(s.copy)
-                        .px_2()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(rgb(palette.bg_chip))
-                        .text_size(px(11.))
-                        .text_color(rgb(palette.fg_secondary))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.copy_text_to_clipboard(copy_md.clone(), None, cx);
-                        }))
-                        .child(s.copy),
+                    ghost_icon_btn_style(
+                        div()
+                            .id(("copy-plan", index))
+                            .role(Role::Button)
+                            .aria_label(s.copy),
+                        palette,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.copy_text_to_clipboard(copy_md.clone(), None, cx);
+                    }))
+                    .child(icon(ICON_COPY, 13., palette.fg_muted)),
                 ),
         )
         .child(div().px_4().py_3().child(render_markdown_blocks(
@@ -1580,11 +1722,11 @@ fn render_proposed_plan_card(
 fn render_todo_list_card(item: &TurnItem, palette: ThemePalette) -> AnyElement {
     let mut list = div()
         .w_full()
-        .rounded_lg()
+        .rounded_xl()
         .border_1()
-        .border_color(rgb(palette.border_subtle))
+        .border_color(rgb(palette.border_card))
         .bg(rgb(palette.bg_card))
-        .px_3()
+        .px_3p5()
         .py_2p5()
         .flex()
         .flex_col()
@@ -1595,25 +1737,32 @@ fn render_todo_list_card(item: &TurnItem, palette: ThemePalette) -> AnyElement {
     {
         list = list.child(
             div()
-                .text_size(px(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.fg_primary))
-                .child(exp.clone()),
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .child(icon(ICON_LIST_CHECKS, 13.5, palette.fg_muted))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.fg_primary))
+                        .child(exp.clone()),
+                ),
         );
     }
 
     for step in &item.steps {
-        let (glyph, color) = match step.status.as_str() {
-            "completed" => ("✓", palette.success_fg),
-            "in_progress" => ("◔", palette.info_fg),
-            _ => ("○", palette.fg_muted),
+        let (icon_path, color) = match step.status.as_str() {
+            "completed" => (ICON_CHECK_CIRCLE, palette.success_fg),
+            "in_progress" => (ICON_CIRCLE, palette.primary),
+            _ => (ICON_CIRCLE, palette.fg_muted),
         };
         list = list.child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().text_color(rgb(color)).child(glyph))
+                .child(icon(icon_path, 13.5, color))
                 .child(
                     div()
                         .text_size(px(13.))
@@ -1638,12 +1787,9 @@ fn render_resolved_or_inline_request(
     };
     div()
         .w_full()
-        .rounded_lg()
-        .border_1()
-        .border_color(rgb(palette.border_subtle))
-        .bg(rgb(palette.bg_card))
-        .px_3()
-        .py_2()
+        .min_h(px(26.))
+        .px_0p5()
+        .py_0p5()
         .flex()
         .items_center()
         .justify_between()
@@ -1652,24 +1798,23 @@ fn render_resolved_or_inline_request(
             div()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1p5()
                 .min_w_0()
                 .child(
                     div()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .bg(rgb(palette.bg_chip))
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette.fg_secondary))
-                        .child(kind.to_owned()),
+                        .w(px(22.))
+                        .h(px(22.))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(ICON_CHECK_CIRCLE, 13.5, badge_color)),
                 )
                 .child(
                     div()
                         .text_size(px(13.))
-                        .text_color(rgb(palette.fg_primary))
-                        .child(summary.to_owned()),
+                        .text_color(rgb(palette.fg_secondary_label))
+                        .child(format!("{kind} · {summary}")),
                 ),
         )
         .child(
@@ -1683,10 +1828,16 @@ fn render_resolved_or_inline_request(
 
 fn render_divider_pill(item: &TurnItem, palette: ThemePalette) -> AnyElement {
     let label = item
-        .summary
+        .title
         .clone()
-        .or_else(|| item.title.clone())
-        .unwrap_or_else(|| item.item_type.clone());
+        .or_else(|| item.summary.clone())
+        .unwrap_or_else(|| {
+            if item.item_type == "fork" {
+                "Thread forked".to_owned()
+            } else {
+                "Checkpoint".to_owned()
+            }
+        });
     div()
         .w_full()
         .py_1()
@@ -1699,22 +1850,25 @@ fn render_divider_pill(item: &TurnItem, palette: ThemePalette) -> AnyElement {
                 .px_2p5()
                 .py_0p5()
                 .rounded_full()
-                .border_1()
-                .border_color(rgb(palette.border_subtle))
-                .bg(rgb(palette.bg_chip))
-                .text_size(px(11.))
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(11.5))
                 .text_color(rgb(palette.fg_muted))
+                .when(item.item_type == "fork", |el| {
+                    el.child(icon(ICON_GIT_FORK, 11.5, palette.fg_muted))
+                })
                 .child(label),
         )
         .child(div().flex_1().h(px(1.)).bg(rgb(palette.border_subtle)))
         .into_any_element()
 }
 
-fn render_notice_card(message: String, is_error: bool, palette: ThemePalette) -> AnyElement {
+fn render_notice_card(text: String, is_error: bool, palette: ThemePalette) -> AnyElement {
     let (bg, border, fg) = if is_error {
         (palette.error_bg, palette.error_border, palette.error_fg)
     } else {
-        (palette.bg_card, palette.border_subtle, palette.fg_muted)
+        (palette.bg_card, palette.border_subtle, palette.fg_secondary)
     };
     div()
         .w_full()
@@ -1724,9 +1878,13 @@ fn render_notice_card(message: String, is_error: bool, palette: ThemePalette) ->
         .bg(rgb(bg))
         .px_3()
         .py_2()
-        .text_size(px(13.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(12.5))
         .text_color(rgb(fg))
-        .child(message)
+        .when(is_error, |el| el.child(icon(ICON_ALERT_CIRCLE, 14., fg)))
+        .child(text)
         .into_any_element()
 }
 

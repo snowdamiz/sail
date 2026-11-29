@@ -972,18 +972,26 @@ pub struct ChatState {
 
 impl ChatState {
     pub fn new(server_label: impl Into<String>, initial_thread_id: Option<String>) -> Self {
-        Self::with_options(server_label, initial_thread_id, None, None, None)
+        Self::with_options(
+            server_label,
+            initial_thread_id,
+            None,
+            ThemeMode::default(),
+            None,
+            None,
+        )
     }
 
     pub fn with_options(
         server_label: impl Into<String>,
         initial_thread_id: Option<String>,
         theme_override: Option<ThemeMode>,
+        system_theme: ThemeMode,
         locale_override: Option<Locale>,
         state_dir: Option<String>,
     ) -> Self {
         let persisted = load_state(state_dir.as_deref());
-        let theme = theme_override.unwrap_or(persisted.theme);
+        let theme = theme_override.or(persisted.theme).unwrap_or(system_theme);
         let locale = locale_override.unwrap_or(persisted.locale);
         let thread = initial_thread_id.as_deref().map(ThreadState::new);
         Self {
@@ -1026,14 +1034,22 @@ impl ChatState {
     }
 
     pub fn persist_preferences(&mut self) {
-        self.persisted.theme = self.theme;
         self.persisted.locale = self.locale;
         save_state(&self.persisted, self.state_dir.as_deref());
     }
 
     pub fn set_theme(&mut self, theme: ThemeMode) {
         self.theme = theme;
+        self.persisted.theme = Some(theme);
         self.persist_preferences();
+    }
+
+    pub fn apply_system_theme(&mut self, system_theme: ThemeMode) -> bool {
+        if self.persisted.theme.is_some() || self.theme == system_theme {
+            return false;
+        }
+        self.theme = system_theme;
+        true
     }
 
     pub fn set_locale(&mut self, locale: Locale) {
@@ -1414,6 +1430,9 @@ impl ChatState {
     }
 
     pub fn record_command_failed(&mut self, command_id: &str, failure: &RpcFailure) {
+        if command_id == "history-load" {
+            self.loading_older_history = false;
+        }
         if self
             .pending_dispatch
             .as_ref()

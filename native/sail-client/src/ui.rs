@@ -17,6 +17,12 @@ use url::Url;
 
 use crate::composer::{Composer, ComposerColors, ComposerEvent, byte_offset};
 use crate::i18n::Locale;
+use crate::icons::{
+    ICON_ALERT_CIRCLE, ICON_ARROW_DOWN, ICON_ARROW_UP, ICON_CHECK, ICON_CHEVRON_DOWN, ICON_COMPASS,
+    ICON_CORNER_UP_RIGHT, ICON_EXTERNAL_LINK, ICON_FILE_DIFF, ICON_FOLDER, ICON_GIT_FORK,
+    ICON_GLOBE, ICON_KEYBOARD, ICON_LOCK, ICON_MOON, ICON_PAPERCLIP, ICON_PENCIL, ICON_PLUS,
+    ICON_SETTINGS, ICON_SHIELD, ICON_SQUARE_FILL, ICON_SUN, ICON_TERMINAL, ICON_X, icon,
+};
 use crate::state::{
     ActivePopover, AttachmentUploadStatus, ChatState, ConnectionPhase, PendingAttachment,
     PendingMessageDispatch, TranscriptSelection,
@@ -303,11 +309,13 @@ impl ChatApp {
         let incumbent_base = config.parsed_incumbent_url();
         let initial_thread = config.thread_id.clone();
         let theme_override = config.theme.as_deref().and_then(ThemeMode::parse);
+        let system_theme = ThemeMode::from_window_appearance(window.appearance());
         let locale_override = config.locale.as_deref().and_then(Locale::parse);
         let mut state = ChatState::with_options(
             config.server_label(),
             initial_thread.clone(),
             theme_override,
+            system_theme,
             locale_override,
             config.state_dir.clone(),
         );
@@ -333,6 +341,7 @@ impl ChatApp {
                     true,
                 )
                 .with_multiline(true)
+                .with_borderless(true)
                 .with_colors(colors)
         });
         let credential_input = cx.new(|cx| {
@@ -343,6 +352,7 @@ impl ChatApp {
                     "sail.pairing.credential",
                     false,
                 )
+                .with_secret(true)
                 .with_colors(colors)
         });
         let custom_answer_input = cx.new(|cx| {
@@ -446,8 +456,9 @@ impl ChatApp {
 
         let sub_credential =
             cx.subscribe_in(&credential_input, window, |this, _, event, window, cx| {
-                if let ComposerEvent::Submit(credential) = event {
-                    this.submit_credential(credential.clone(), window, cx);
+                if let ComposerEvent::Submit(_) = event {
+                    let credential = this.credential_input.read(cx).text().to_owned();
+                    this.submit_credential(credential, window, cx);
                 }
             });
 
@@ -464,6 +475,26 @@ impl ChatApp {
         let sub_secret = cx.subscribe_in(&secret_input, window, |this, _, event, window, cx| {
             if let ComposerEvent::Submit(_) = event {
                 this.submit_active_secret(window, cx);
+            }
+        });
+
+        let has_theme_override = theme_override.is_some();
+        let sub_appearance = cx.observe_window_appearance(window, move |this, window, cx| {
+            if has_theme_override {
+                return;
+            }
+            let next = ThemeMode::from_window_appearance(window.appearance());
+            if this.state.apply_system_theme(next) {
+                let colors = ComposerColors::from_palette(this.state.theme.palette());
+                this.composer.update(cx, |c, cx| c.set_colors(colors, cx));
+                this.credential_input
+                    .update(cx, |c, cx| c.set_colors(colors, cx));
+                this.custom_answer_input
+                    .update(cx, |c, cx| c.set_colors(colors, cx));
+                this.secret_input
+                    .update(cx, |c, cx| c.set_colors(colors, cx));
+                this.publish_dom_state();
+                cx.notify();
             }
         });
 
@@ -511,7 +542,13 @@ impl ChatApp {
             last_item_count: 0,
             last_text_len: 0,
             active_secret_field_index: 0,
-            _subscriptions: vec![sub_composer, sub_credential, sub_custom, sub_secret],
+            _subscriptions: vec![
+                sub_composer,
+                sub_credential,
+                sub_custom,
+                sub_secret,
+                sub_appearance,
+            ],
         };
         app.publish_dom_state();
         app
@@ -1925,7 +1962,10 @@ impl ChatApp {
         } else {
             let mut values = {
                 let draft = self.state.secret_drafts.entry(item.id.clone()).or_default();
-                if let Some(field) = item.fields.get(self.active_secret_field_index)
+                let field_idx = self
+                    .active_secret_field_index
+                    .min(item.fields.len().saturating_sub(1));
+                if let Some(field) = item.fields.get(field_idx)
                     && !live_val.trim().is_empty()
                     && let Some(mut old) = draft
                         .field_values
@@ -2006,6 +2046,7 @@ impl ChatApp {
         if let Some(mut draft) = self.state.secret_drafts.remove(&turn_item_id) {
             draft.clear_and_zero();
         }
+        self.active_secret_field_index = 0;
         self.secret_input.update(cx, |c, cx| c.clear(window, cx));
         let _ = self
             .transport_tx
@@ -2457,14 +2498,14 @@ impl ChatApp {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .gap_1();
+            .gap_0p5();
 
         if active_threads.is_empty() {
             list = list.child(
                 div()
                     .px_2p5()
                     .py_2()
-                    .text_size(px(12.))
+                    .text_size(px(12.5))
                     .text_color(rgb(palette.fg_muted))
                     .child(if self.state.shell.has_snapshot {
                         s.no_threads
@@ -2483,13 +2524,20 @@ impl ChatApp {
                     last_project = Some(project_title);
                     list = list.child(
                         div()
-                            .px_2p5()
+                            .px_2()
                             .pt_2()
-                            .pb_0p5()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.fg_muted))
-                            .child(project_title.to_owned()),
+                            .pb_1()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(icon(ICON_FOLDER, 12.5, palette.fg_muted))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette.fg_secondary))
+                                    .child(project_title.to_owned()),
+                            ),
                     );
                 }
                 let is_selected = selected_id.as_deref() == Some(thread.id.as_str());
@@ -2505,7 +2553,7 @@ impl ChatApp {
                     .rounded_lg()
                     .border_1()
                     .border_color(if is_selected {
-                        rgb(palette.border_subtle)
+                        rgb(palette.border_row_selected)
                     } else {
                         rgb(palette.bg_sidebar)
                     })
@@ -2528,9 +2576,11 @@ impl ChatApp {
                         div()
                             .min_w_0()
                             .flex_1()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
                             .text_size(px(13.))
                             .font_weight(if is_selected {
-                                FontWeight::SEMIBOLD
+                                FontWeight::MEDIUM
                             } else {
                                 FontWeight::NORMAL
                             })
@@ -2542,18 +2592,17 @@ impl ChatApp {
                             .child(thread.title.clone()),
                     )
                     .when(is_fork, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(rgb(palette.fg_muted))
-                                .child("fork"),
-                        )
+                        el.child(icon(ICON_GIT_FORK, 12., palette.fg_muted))
                     });
                 list = list.child(row);
             }
         }
 
-        let host_label = if self.state.server_label.is_empty() {
+        let host_label = if self.state.server_label.is_empty()
+            || self.state.server_label.starts_with("127.0.0.1")
+            || self.state.server_label.starts_with("localhost")
+            || self.state.server_label.starts_with("[::1]")
+        {
             "Sail".to_owned()
         } else {
             self.state.server_label.clone()
@@ -2567,23 +2616,23 @@ impl ChatApp {
         let macos_traffic_light_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
 
         div()
-            .w(px(248.))
+            .w(px(256.))
             .flex_shrink_0()
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(palette.border_subtle))
+            .border_color(rgb(palette.border_sidebar))
             .bg(rgb(palette.bg_sidebar))
             .child(
                 div()
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
                     .flex_shrink_0()
                     .pl(if macos_traffic_light_inset {
-                        px(82.)
+                        px(76.)
                     } else {
-                        px(16.)
+                        px(14.)
                     })
-                    .pr_3()
+                    .pr_2p5()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
                         handle_titlebar_mouse_down(event, window);
@@ -2597,11 +2646,13 @@ impl ChatApp {
                             .items_center()
                             .gap_2()
                             .min_w_0()
-                            .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(rgb(conn_dot)))
+                            .child(div().w(px(7.)).h(px(7.)).rounded_full().bg(rgb(conn_dot)))
                             .child(
                                 div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_size(px(14.))
+                                    .text_size(px(13.5))
                                     .text_color(rgb(palette.fg_primary))
                                     .child(host_label),
                             ),
@@ -2611,82 +2662,121 @@ impl ChatApp {
                             .id("shortcuts-btn")
                             .role(Role::Button)
                             .aria_label(s.shortcuts)
-                            .px_1p5()
-                            .py_0p5()
+                            .w(px(26.))
+                            .h(px(26.))
                             .rounded_md()
-                            .border_1()
-                            .border_color(rgb(palette.border_subtle))
-                            .bg(rgb(palette.bg_chip))
-                            .text_size(px(11.))
-                            .text_color(rgb(palette.fg_muted))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                             .cursor_pointer()
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.toggle_popover(ActivePopover::ShortcutsHelp, cx);
                             }))
-                            .child("?"),
+                            .child(icon(ICON_KEYBOARD, 14.5, palette.fg_muted)),
                     ),
             )
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
-                    .px_3()
-                    .pb_3()
+                    .px_2p5()
+                    .pb_2p5()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
                     .child(list)
                     .child(
                         div()
                             .pt_2()
                             .border_t_1()
-                            .border_color(rgb(palette.border_subtle))
+                            .border_color(rgb(palette.border_sidebar))
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap_0p5()
+                                    .child(self.sidebar_fallback_btn(
+                                        "settings-fallback",
+                                        "Settings",
+                                        ICON_SETTINGS,
+                                        Some("settings"),
+                                        true,
+                                        palette,
+                                        cx,
+                                    ))
+                                    .child(self.sidebar_fallback_btn(
+                                        "diff-fallback",
+                                        "Diff",
+                                        ICON_FILE_DIFF,
+                                        Some("diff"),
+                                        false,
+                                        palette,
+                                        cx,
+                                    ))
+                                    .child(self.sidebar_fallback_btn(
+                                        "terminal-fallback",
+                                        "Terminal",
+                                        ICON_TERMINAL,
+                                        Some("terminal"),
+                                        false,
+                                        palette,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_0p5()
                                     .child(
                                         div()
                                             .id("theme-toggle")
                                             .role(Role::Button)
-                                            .aria_label("Toggle theme")
-                                            .flex_1()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(rgb(palette.border_subtle))
-                                            .bg(rgb(palette.bg_chip))
-                                            .text_size(px(11.5))
-                                            .text_color(rgb(palette.fg_primary))
+                                            .aria_label(match self.state.theme {
+                                                ThemeMode::Dark => s.theme_dark,
+                                                ThemeMode::Light => s.theme_light,
+                                            })
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded_lg()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let next = this.state.theme.toggle();
                                                 this.set_theme(next, cx);
                                             }))
-                                            .child(match self.state.theme {
-                                                ThemeMode::Dark => s.theme_dark,
-                                                ThemeMode::Light => s.theme_light,
-                                            }),
+                                            .child(icon(
+                                                match self.state.theme {
+                                                    ThemeMode::Dark => ICON_MOON,
+                                                    ThemeMode::Light => ICON_SUN,
+                                                },
+                                                14.,
+                                                palette.fg_muted,
+                                            )),
                                     )
                                     .child(
                                         div()
                                             .id("locale-picker-btn")
                                             .role(Role::Button)
                                             .aria_label("Select language")
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_md()
-                                            .border_1()
-                                            .border_color(rgb(palette.border_subtle))
-                                            .bg(rgb(palette.bg_chip))
+                                            .h(px(28.))
+                                            .px_1p5()
+                                            .rounded_lg()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                             .text_size(px(11.5))
-                                            .text_color(rgb(palette.fg_primary))
+                                            .text_color(rgb(palette.fg_muted))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_popover(
@@ -2694,44 +2784,45 @@ impl ChatApp {
                                                     cx,
                                                 );
                                             }))
+                                            .child(icon(ICON_GLOBE, 13., palette.fg_muted))
                                             .child(self.state.locale.code().to_uppercase()),
                                     ),
-                            )
-                            .child(
-                                div()
-                                    .px_1()
-                                    .text_size(px(10.5))
-                                    .text_color(rgb(palette.fg_muted))
-                                    .child(s.more_in_sail),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_1()
-                                    .child(self.fallback_chip(
-                                        "diff-fallback",
-                                        "Diff",
-                                        Some("diff"),
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.fallback_chip(
-                                        "terminal-fallback",
-                                        "Terminal",
-                                        Some("terminal"),
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.fallback_chip(
-                                        "settings-fallback",
-                                        "Settings",
-                                        Some("settings"),
-                                        palette,
-                                        cx,
-                                    )),
                             ),
                     ),
             )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sidebar_fallback_btn(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon_path: &'static str,
+        feature: Option<&'static str>,
+        show_label: bool,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(format!("Open {label} in Sail"))
+            .h(px(28.))
+            .when(show_label, |el| el.px_2().gap_1p5())
+            .when(!show_label, |el| el.w(px(28.)).justify_center())
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+            .text_size(px(12.5))
+            .text_color(rgb(palette.fg_secondary))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_incumbent(feature, cx);
+            }))
+            .child(icon(icon_path, 14., palette.fg_muted))
+            .when(show_label, |el| el.child(label))
     }
 
     fn fallback_chip(
@@ -2746,19 +2837,21 @@ impl ChatApp {
             .id(id)
             .role(Role::Button)
             .aria_label(format!("Open {label} in Sail"))
+            .h(px(28.))
             .px_2()
-            .py_1()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(palette.border_subtle))
-            .bg(rgb(palette.bg_chip))
-            .text_size(px(11.5))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+            .text_size(px(12.))
             .text_color(rgb(palette.fg_secondary))
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_incumbent(feature, cx);
             }))
+            .child(icon(ICON_EXTERNAL_LINK, 13., palette.fg_muted))
             .child(label)
     }
 
@@ -2986,10 +3079,11 @@ impl ChatApp {
 
         let mut column = div()
             .w_full()
-            .max_w(px(736.))
+            .max_w(px(776.))
             .mx_auto()
             .px_5()
-            .py_5()
+            .pt_5()
+            .pb_8()
             .flex()
             .flex_col()
             .gap_4();
@@ -3179,7 +3273,7 @@ impl ChatApp {
         let s = self.state.locale.strings();
         let mut deck = div()
             .w_full()
-            .max_w(px(736.))
+            .max_w(px(776.))
             .mx_auto()
             .px_5()
             .pb_2()
@@ -3205,7 +3299,11 @@ impl ChatApp {
                         .text_color(rgb(palette.fg_primary))
                         .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.jump_to_latest(cx)))
-                        .child(format!("↓ {}", s.jump_to_latest)),
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(icon(ICON_ARROW_DOWN, 13., palette.fg_primary))
+                        .child(s.jump_to_latest),
                 ),
             );
         }
@@ -3239,22 +3337,35 @@ impl ChatApp {
             .clone()
             .or_else(|| item.title.clone())
             .unwrap_or_else(|| s.approval_needed.to_owned());
-        let options_to_render: Vec<(String, String)> = if !item.options.is_empty() {
+        let options_to_render: Vec<(String, String, Option<String>)> = if !item.options.is_empty() {
             item.options
                 .iter()
-                .map(|o| (o.decision.clone(), o.label.clone()))
+                .map(|o| (o.decision.clone(), o.label.clone(), o.warning.clone()))
                 .collect()
         } else {
             vec![
-                ("accept".to_owned(), s.approve.to_owned()),
-                ("acceptForSession".to_owned(), s.allow_session.to_owned()),
-                ("acceptAlways".to_owned(), s.allow_always.to_owned()),
-                ("decline".to_owned(), s.decline.to_owned()),
+                ("accept".to_owned(), s.approve.to_owned(), None),
+                (
+                    "acceptForSession".to_owned(),
+                    s.allow_session.to_owned(),
+                    None,
+                ),
+                ("acceptAlways".to_owned(), s.allow_always.to_owned(), None),
+                ("decline".to_owned(), s.decline.to_owned(), None),
             ]
         };
+        let option_warnings: Vec<String> = options_to_render
+            .iter()
+            .filter_map(|(_, label, warning)| {
+                warning
+                    .as_deref()
+                    .filter(|w| !w.trim().is_empty())
+                    .map(|w| format!("{label}: {w}"))
+            })
+            .collect();
 
         let mut btn_row = div().flex().flex_wrap().items_center().gap_2();
-        for (opt_idx, (decision, label)) in options_to_render.into_iter().enumerate() {
+        for (opt_idx, (decision, label, _)) in options_to_render.into_iter().enumerate() {
             let req_target = req_id.clone();
             let decision_click = decision.clone();
             let is_primary = decision == "accept";
@@ -3341,6 +3452,22 @@ impl ChatApp {
                         .text_color(rgb(palette.fg_muted))
                         .child(reason),
                 )
+            })
+            .when(!option_warnings.is_empty(), |el| {
+                let mut warn_col = div().flex().flex_col().gap_0p5();
+                for warn in option_warnings {
+                    warn_col = warn_col.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_size(px(11.5))
+                            .text_color(rgb(palette.warning_fg))
+                            .child(icon(ICON_ALERT_CIRCLE, 12., palette.warning_fg))
+                            .child(warn),
+                    );
+                }
+                el.child(warn_col)
             })
             .child(btn_row)
             .into_any_element()
@@ -3707,10 +3834,14 @@ impl ChatApp {
                     .justify_between()
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.warning_fg))
-                            .child(format!("🔒 {}", s.secret_needed)),
+                            .child(icon(ICON_LOCK, 13.5, palette.warning_fg))
+                            .child(s.secret_needed),
                     )
                     .when_some(item.url.clone(), |el, url| {
                         el.child(
@@ -3955,6 +4086,10 @@ impl ChatApp {
                                         this.publish_dom_state();
                                         cx.notify();
                                     }))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon(ICON_PENCIL, 11., palette.fg_muted))
                                     .child(s.edit),
                             )
                             .child(
@@ -3972,6 +4107,10 @@ impl ChatApp {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.steer_queued_run(run_steer.clone(), cx);
                                     }))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(icon(ICON_CORNER_UP_RIGHT, 11., palette.info_fg))
                                     .child(s.steer),
                             )
                             .child(
@@ -4033,10 +4172,10 @@ impl ChatApp {
 
         let mut wrapper = div()
             .w_full()
-            .max_w(px(736.))
+            .max_w(px(776.))
             .mx_auto()
             .px_5()
-            .pb_4()
+            .pb_5()
             .pt_1()
             .flex()
             .flex_col()
@@ -4053,7 +4192,7 @@ impl ChatApp {
                 .w_full()
                 .rounded_xl()
                 .border_1()
-                .border_color(rgb(palette.border_input))
+                .border_color(rgb(palette.border_card))
                 .bg(rgb(palette.bg_popover))
                 .p_1p5()
                 .flex()
@@ -4098,25 +4237,25 @@ impl ChatApp {
             wrapper = wrapper.child(popup);
         }
 
-        // Main Sail composer card.
+        // Main Sail composer card (`ComposerSurface.Host`: rounded-2xl, single seamless surface).
         let mut card = div()
             .w_full()
             .rounded_2xl()
             .border_1()
-            .border_color(rgb(palette.border_input))
+            .border_color(rgb(palette.border_card))
             .bg(rgb(palette.bg_card))
-            .p_2p5()
             .flex()
-            .flex_col()
-            .gap_2();
+            .flex_col();
 
         // Editing queued run notice bar.
         if editing_queued {
             card = card.child(
                 div()
-                    .px_2()
+                    .mx_2p5()
+                    .mt_2()
+                    .px_2p5()
                     .py_1()
-                    .rounded_md()
+                    .rounded_lg()
                     .bg(rgb(palette.info_bg))
                     .flex()
                     .items_center()
@@ -4148,7 +4287,7 @@ impl ChatApp {
 
         // Pending attachment chips strip.
         if !self.state.pending_attachments.is_empty() {
-            let mut strip = div().flex().flex_wrap().gap_1p5();
+            let mut strip = div().px_3().pt_2p5().flex().flex_wrap().gap_1p5();
             for (idx, att) in self.state.pending_attachments.iter().enumerate() {
                 let remove_id = att.local_id.clone();
                 let (status_text, status_color) = match &att.status {
@@ -4167,6 +4306,7 @@ impl ChatApp {
                         .flex()
                         .items_center()
                         .gap_1p5()
+                        .child(icon(ICON_PAPERCLIP, 12., palette.fg_muted))
                         .child(
                             div()
                                 .text_size(px(11.5))
@@ -4184,24 +4324,28 @@ impl ChatApp {
                                 .id(("remove-att", idx))
                                 .role(Role::Button)
                                 .aria_label(format!("{} {}", s.remove, att.name))
-                                .px_1()
-                                .text_size(px(11.5))
-                                .text_color(rgb(palette.fg_muted))
+                                .w(px(18.))
+                                .h(px(18.))
+                                .rounded_sm()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.remove_attachment(&remove_id, cx);
                                 }))
-                                .child("×"),
+                                .child(icon(ICON_X, 11.5, palette.fg_muted)),
                         ),
                 );
             }
             card = card.child(strip);
         }
 
-        // Composer text input.
+        // Borderless composer text input inside the rounded-2xl card.
         card = card.child(self.composer.clone());
 
-        // Composer bottom toolbar (Attach, Model, Permissions, Plan | Stop/Force-stop, Queue/Send).
+        // Composer bottom toolbar (`ComposerControlsBar` + `ComposerPrimaryActions`).
         let send_label = if editing_queued {
             s.save_edit
         } else if self.state.pending_dispatch.is_some() {
@@ -4212,117 +4356,127 @@ impl ChatApp {
             s.send
         };
 
+        let has_sendable = !self.composer.read(cx).text().trim().is_empty()
+            || !self.state.ready_attachments().is_empty();
+        let send_active = can_send && (has_sendable || editing_queued);
+
         card = card.child(
             div()
+                .px_2p5()
+                .pb_2()
+                .pt_0p5()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap_2()
                 .child(
                     div()
+                        .id("attach-btn")
+                        .role(Role::Button)
+                        .aria_label(s.attach)
+                        .w(px(30.))
+                        .h(px(30.))
+                        .rounded_full()
                         .flex()
-                        .flex_wrap()
                         .items_center()
-                        .gap_1p5()
-                        .child(
-                            div()
-                                .id("attach-btn")
-                                .role(Role::Button)
-                                .aria_label(s.attach)
-                                .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(palette.border_subtle))
-                                .bg(rgb(palette.bg_chip))
-                                .text_size(px(11.5))
-                                .text_color(rgb(palette.fg_secondary))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.pick_attachment(cx);
-                                }))
-                                .child(format!("+ {}", s.attach)),
-                        )
+                        .justify_center()
+                        .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_attachment(cx);
+                        }))
+                        .child(icon(ICON_PLUS, 16., palette.fg_muted)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
                         .child(
                             div()
                                 .id("model-picker-btn")
                                 .role(Role::Button)
                                 .aria_label("Select model")
+                                .h(px(28.))
                                 .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(palette.border_subtle))
-                                .bg(rgb(palette.bg_chip))
-                                .text_size(px(11.5))
-                                .text_color(rgb(palette.fg_primary))
+                                .rounded_lg()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                .text_size(px(12.5))
+                                .text_color(rgb(palette.fg_secondary))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_popover(ActivePopover::ModelPicker, cx);
                                 }))
-                                .child(format!("{active_model_label} ▾")),
+                                .child(active_model_label)
+                                .child(icon(ICON_CHEVRON_DOWN, 12.5, palette.fg_muted)),
                         )
                         .child(
                             div()
                                 .id("permission-picker-btn")
                                 .role(Role::Button)
                                 .aria_label("Permission mode")
+                                .h(px(28.))
                                 .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(palette.border_subtle))
-                                .bg(rgb(palette.bg_chip))
-                                .text_size(px(11.5))
-                                .text_color(rgb(palette.fg_secondary))
+                                .rounded_lg()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                .text_size(px(12.))
+                                .text_color(rgb(palette.fg_muted))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.toggle_popover(ActivePopover::PermissionPicker, cx);
                                 }))
-                                .child(format!("{runtime_label} ▾")),
+                                .child(icon(ICON_SHIELD, 12.5, palette.fg_muted))
+                                .child(runtime_label)
+                                .child(icon(ICON_CHEVRON_DOWN, 12., palette.fg_muted)),
                         )
                         .child(
                             div()
                                 .id("plan-mode-toggle")
                                 .role(Role::Button)
                                 .aria_label(s.plan_mode)
+                                .h(px(28.))
                                 .px_2()
-                                .py_1()
-                                .rounded_md()
-                                .border_1()
-                                .border_color(rgb(if is_plan_mode {
-                                    palette.primary
-                                } else {
-                                    palette.border_subtle
-                                }))
-                                .bg(rgb(if is_plan_mode {
-                                    palette.info_bg
-                                } else {
-                                    palette.bg_chip
-                                }))
-                                .text_size(px(11.5))
+                                .rounded_lg()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .when(is_plan_mode, |el| el.bg(rgb(palette.info_bg)))
+                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                .text_size(px(12.))
                                 .text_color(rgb(if is_plan_mode {
                                     palette.info_fg
                                 } else {
-                                    palette.fg_secondary
+                                    palette.fg_muted
                                 }))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let next = if is_plan_mode { "default" } else { "plan" };
                                     this.set_interaction_mode(next.to_owned(), cx);
                                 }))
+                                .child(icon(
+                                    ICON_COMPASS,
+                                    12.5,
+                                    if is_plan_mode {
+                                        palette.info_fg
+                                    } else {
+                                        palette.fg_muted
+                                    },
+                                ))
                                 .child(if is_plan_mode {
                                     s.plan_mode
                                 } else {
                                     s.default_mode
                                 }),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
+                        )
                         .when(is_running && self.state.can_operate(), |bar| {
                             if unresponsive_stop && self.state.environment.supports_force_stop {
                                 bar.child(
@@ -4330,10 +4484,14 @@ impl ChatApp {
                                         .id("force-stop-button")
                                         .role(Role::Button)
                                         .aria_label(s.force_stop)
+                                        .ml_1()
+                                        .h(px(32.))
                                         .px_3()
-                                        .py_1()
-                                        .rounded_lg()
-                                        .bg(rgb(palette.error_fg))
+                                        .rounded_full()
+                                        .bg(rgb(0xdc2626))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_size(px(12.))
                                         .text_color(rgb(0xffffff))
@@ -4341,6 +4499,7 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.force_stop_thread(cx);
                                         }))
+                                        .child(icon(ICON_ALERT_CIRCLE, 13.5, 0xffffff))
                                         .child(s.force_stop),
                                 )
                             } else {
@@ -4348,53 +4507,84 @@ impl ChatApp {
                                     div()
                                         .id("stop-button")
                                         .role(Role::Button)
-                                        .aria_label(s.stop)
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_lg()
+                                        .aria_label(if self.state.stop_in_flight {
+                                            s.stopping
+                                        } else {
+                                            s.stop
+                                        })
+                                        .ml_1()
+                                        .w(px(32.))
+                                        .h(px(32.))
+                                        .rounded_full()
                                         .bg(rgb(0xdc2626))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_size(px(12.))
-                                        .text_color(rgb(0xffffff))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
                                         .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.stop_active_run(cx);
                                         }))
-                                        .child(if self.state.stop_in_flight {
-                                            s.stopping
-                                        } else {
-                                            s.stop
-                                        }),
+                                        .child(icon(ICON_SQUARE_FILL, 12., 0xffffff)),
                                 )
                             }
                         })
-                        .child(
+                        .child(if editing_queued {
                             div()
                                 .id("send-button")
                                 .role(Role::Button)
                                 .aria_label(send_label)
-                                .px_3p5()
-                                .py_1()
-                                .rounded_lg()
-                                .bg(rgb(if can_send {
-                                    palette.primary
-                                } else {
-                                    palette.bg_chip
-                                }))
+                                .ml_1()
+                                .h(px(32.))
+                                .px_3()
+                                .rounded_full()
+                                .bg(rgb(palette.primary))
+                                .flex()
+                                .items_center()
+                                .gap_1()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(px(12.5))
-                                .text_color(rgb(if can_send {
-                                    palette.primary_fg
-                                } else {
-                                    palette.fg_muted
-                                }))
+                                .text_size(px(12.))
+                                .text_color(rgb(palette.primary_fg))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let text = this.composer.read(cx).text().to_owned();
                                     this.submit_message(text, None, window, cx);
                                 }))
-                                .child(send_label),
-                        ),
+                                .child(icon(ICON_CHECK, 13.5, palette.primary_fg))
+                                .child(send_label)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .id("send-button")
+                                .role(Role::Button)
+                                .aria_label(send_label)
+                                .ml_1()
+                                .w(px(32.))
+                                .h(px(32.))
+                                .rounded_full()
+                                .bg(rgb(if send_active {
+                                    palette.primary
+                                } else {
+                                    palette.bg_button_muted
+                                }))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    let text = this.composer.read(cx).text().to_owned();
+                                    this.submit_message(text, None, window, cx);
+                                }))
+                                .child(icon(
+                                    ICON_ARROW_UP,
+                                    16.,
+                                    if send_active {
+                                        palette.primary_fg
+                                    } else {
+                                        palette.fg_muted
+                                    },
+                                ))
+                                .into_any_element()
+                        }),
                 ),
         );
 
@@ -4890,6 +5080,14 @@ impl Render for ChatApp {
 
         let s = self.state.locale.strings();
         let title = self.state.active_thread_title();
+        let project_title = self.state.active_thread_shell().and_then(|t| {
+            self.state
+                .shell
+                .projects
+                .iter()
+                .find(|p| p.id == t.project_id)
+                .map(|p| p.title.clone())
+        });
         let read_only = self.state.is_read_only();
         let stale = self.state.is_stale();
         let is_forked = self
@@ -4981,8 +5179,6 @@ impl Render for ChatApp {
                             .h(px(WORKSPACE_TOPBAR_HEIGHT))
                             .flex_shrink_0()
                             .px_5()
-                            .border_b_1()
-                            .border_color(rgb(palette.border_subtle))
                             .window_control_area(WindowControlArea::Drag)
                             .on_mouse_down(MouseButton::Left, |event, window, _| {
                                 handle_titlebar_mouse_down(event, window);
@@ -4995,21 +5191,38 @@ impl Render for ChatApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_2()
+                                    .gap_1p5()
                                     .min_w_0()
+                                    .when_some(project_title, |el, proj| {
+                                        el.child(icon(ICON_FOLDER, 13.5, palette.fg_muted))
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(rgb(palette.fg_muted))
+                                                    .child(proj),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_0p5()
+                                                    .text_size(px(13.))
+                                                    .text_color(rgb(palette.border_strong))
+                                                    .child("/"),
+                                            )
+                                    })
                                     .child(
                                         div()
                                             .id("thread-heading")
                                             .role(Role::Heading)
                                             .aria_label(title.clone())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_size(px(14.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(13.5))
                                             .text_color(rgb(palette.fg_primary))
                                             .child(title),
                                     )
                                     .when_some(branch, |el, br| {
                                         el.child(
                                             div()
+                                                .ml_1()
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_full()
@@ -5022,6 +5235,7 @@ impl Render for ChatApp {
                                     .when(is_forked, |el| {
                                         el.child(
                                             div()
+                                                .ml_1()
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_full()
@@ -5034,6 +5248,7 @@ impl Render for ChatApp {
                                     .when(read_only, |el| {
                                         el.child(
                                             div()
+                                                .ml_1()
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_full()
@@ -5048,6 +5263,7 @@ impl Render for ChatApp {
                                     .when(stale, |el| {
                                         el.child(
                                             div()
+                                                .ml_1()
                                                 .px_2()
                                                 .py_0p5()
                                                 .rounded_full()
@@ -5064,17 +5280,19 @@ impl Render for ChatApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
+                                    .gap_1()
                                     .when(has_selection, |bar| {
                                         bar.child(
                                             div()
                                                 .id("copy-selection-btn")
                                                 .role(Role::Button)
                                                 .aria_label(s.copy_selection)
-                                                .px_2()
-                                                .py_1()
-                                                .rounded_md()
+                                                .h(px(28.))
+                                                .px_2p5()
+                                                .rounded_lg()
                                                 .bg(rgb(palette.primary))
+                                                .flex()
+                                                .items_center()
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(palette.primary_fg))
                                                 .cursor_pointer()
@@ -5091,10 +5309,12 @@ impl Render for ChatApp {
                                                 .id("clear-selection-btn")
                                                 .role(Role::Button)
                                                 .aria_label(s.clear_selection)
+                                                .h(px(28.))
                                                 .px_2()
-                                                .py_1()
-                                                .rounded_md()
-                                                .bg(rgb(palette.bg_chip))
+                                                .rounded_lg()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .flex()
+                                                .items_center()
                                                 .text_size(px(11.5))
                                                 .text_color(rgb(palette.fg_muted))
                                                 .cursor_pointer()
@@ -5118,14 +5338,13 @@ impl Render for ChatApp {
                                                     .id("fork-thread-btn")
                                                     .role(Role::Button)
                                                     .aria_label(s.fork)
-                                                    .px_2p5()
-                                                    .py_1()
-                                                    .rounded_md()
-                                                    .border_1()
-                                                    .border_color(rgb(palette.border_subtle))
-                                                    .bg(rgb(palette.bg_chip))
-                                                    .text_size(px(11.5))
-                                                    .text_color(rgb(palette.fg_primary))
+                                                    .w(px(28.))
+                                                    .h(px(28.))
+                                                    .rounded_lg()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .hover(|st| st.bg(rgb(palette.bg_row_hover)))
                                                     .cursor_pointer()
                                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                         cx.stop_propagation()
@@ -5133,17 +5352,39 @@ impl Render for ChatApp {
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         this.fork_thread(None, cx);
                                                     }))
-                                                    .child(s.fork),
+                                                    .child(icon(
+                                                        ICON_GIT_FORK,
+                                                        14.5,
+                                                        palette.fg_muted,
+                                                    )),
                                             )
                                         },
                                     )
-                                    .child(self.fallback_chip(
-                                        "header-fallback",
-                                        s.open_in_sail,
-                                        None,
-                                        palette,
-                                        cx,
-                                    ))
+                                    .child(
+                                        div()
+                                            .id("header-fallback")
+                                            .role(Role::Button)
+                                            .aria_label(s.open_in_sail)
+                                            .w(px(28.))
+                                            .h(px(28.))
+                                            .rounded_lg()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                            .cursor_pointer()
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_incumbent(None, cx);
+                                            }))
+                                            .child(icon(
+                                                ICON_EXTERNAL_LINK,
+                                                14.5,
+                                                palette.fg_muted,
+                                            )),
+                                    )
                                     .when_some(
                                         self.render_window_controls(window, palette),
                                         |bar, controls| bar.child(controls),

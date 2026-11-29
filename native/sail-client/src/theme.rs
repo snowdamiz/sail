@@ -19,6 +19,13 @@ impl ThemeMode {
         }
     }
 
+    pub fn from_window_appearance(appearance: gpui::WindowAppearance) -> Self {
+        match appearance {
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Self::Dark,
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Self::Light,
+        }
+    }
+
     pub fn slug(self) -> &'static str {
         match self {
             Self::Dark => "dark",
@@ -33,6 +40,10 @@ impl ThemeMode {
         }
     }
 
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
     pub fn palette(self) -> ThemePalette {
         match self {
             Self::Dark => DARK_PALETTE,
@@ -43,6 +54,8 @@ impl ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
+    pub is_dark: bool,
+
     pub bg_canvas: u32,
     pub bg_sidebar: u32,
     pub bg_card: u32,
@@ -54,8 +67,12 @@ pub struct ThemePalette {
     pub bg_row_selected: u32,
     pub bg_row_hover: u32,
     pub bg_chip: u32,
+    pub bg_button_muted: u32,
     pub bg_selection: u32,
 
+    pub border_sidebar: u32,
+    pub border_card: u32,
+    pub border_row_selected: u32,
     pub border_subtle: u32,
     pub border_input: u32,
     pub border_strong: u32,
@@ -63,6 +80,7 @@ pub struct ThemePalette {
     pub fg_primary: u32,
     pub fg_secondary: u32,
     pub fg_muted: u32,
+    pub fg_secondary_label: u32,
 
     pub primary: u32,
     pub primary_fg: u32,
@@ -99,54 +117,62 @@ pub struct ThemePalette {
     pub syntax_function: u32,
 }
 
-/// Exact Sail Dark theme tokens derived from `apps/web/src/index.css` `@variant dark`.
+/// Exact Sail Dark theme tokens derived from `apps/web/src/index.css` `@variant dark`
+/// and `[data-app-sidebar]` dark surfaces.
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
+    is_dark: true,
+
     bg_canvas: 0x000000,
-    bg_sidebar: 0x111113,
-    bg_card: 0x121215,
-    bg_popover: 0x16161a,
-    bg_elevated: 0x1a1a1e,
-    bg_message_user: 0x1e1e22,
-    bg_code: 0x0e0e11,
-    bg_code_header: 0x16161b,
-    bg_row_selected: 0x1e1e23,
-    bg_row_hover: 0x18181c,
-    bg_chip: 0x1f1f24,
-    bg_selection: 0x263959,
+    bg_sidebar: 0x000000,
+    bg_card: 0x111111,
+    bg_popover: 0x141416,
+    bg_elevated: 0x171719,
+    bg_message_user: 0x1d1d1d,
+    bg_code: 0x121214,
+    bg_code_header: 0x121214,
+    bg_row_selected: 0x141416,
+    bg_row_hover: 0x17171a,
+    bg_chip: 0x1a1a1d,
+    bg_button_muted: 0x222226,
+    bg_selection: 0x1e3a5f,
 
-    border_subtle: 0x202025,
-    border_input: 0x2c2c33,
-    border_strong: 0x3b3b44,
+    border_sidebar: 0x18181b,
+    border_card: 0x1f1f22,
+    border_row_selected: 0x141416,
+    border_subtle: 0x1c1c1f,
+    border_input: 0x27272a,
+    border_strong: 0x3f3f46,
 
-    fg_primary: 0xf4f4f5,
-    fg_secondary: 0xd4d4d8,
-    fg_muted: 0x9b9ba3,
+    fg_primary: 0xf5f5f5,
+    fg_secondary: 0xd4d4d4,
+    fg_muted: 0xa3a3a3,
+    fg_secondary_label: 0x8f8f8f,
 
-    primary: 0x5271ff,
+    primary: 0x4668f6,
     primary_fg: 0xffffff,
-    accent_ring: 0x8eb8ff,
+    accent_ring: 0x6085ff,
 
-    info_bg: 0x111c2d,
-    info_border: 0x23426e,
+    info_bg: 0x101c31,
+    info_border: 0x1e3a5f,
     info_fg: 0x60a5fa,
 
-    success_bg: 0x0f241c,
-    success_border: 0x1f5c43,
+    success_bg: 0x0d2219,
+    success_border: 0x1a4d38,
     success_fg: 0x34d399,
 
-    warning_bg: 0x261c0d,
-    warning_border: 0x66491d,
+    warning_bg: 0x241a0c,
+    warning_border: 0x573f18,
     warning_fg: 0xfbbf24,
 
-    error_bg: 0x291216,
-    error_border: 0x6e2531,
+    error_bg: 0x261115,
+    error_border: 0x5f202b,
     error_fg: 0xf87171,
 
-    diff_add_bg: 0x0e2418,
+    diff_add_bg: 0x0d2116,
     diff_add_fg: 0x4ade80,
-    diff_del_bg: 0x2b1216,
+    diff_del_bg: 0x271115,
     diff_del_fg: 0xf87171,
-    diff_hunk_bg: 0x141d2e,
+    diff_hunk_bg: 0x121b2b,
     diff_hunk_fg: 0x7dd3fc,
 
     syntax_keyword: 0xc084fc,
@@ -159,30 +185,37 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
 
 /// Exact Sail Light theme tokens derived from `apps/web/src/index.css` `:root`.
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
+    is_dark: false,
+
     bg_canvas: 0xfcfcfc,
     bg_sidebar: 0xfafafa,
     bg_card: 0xffffff,
     bg_popover: 0xffffff,
     bg_elevated: 0xf4f4f5,
     bg_message_user: 0xebebee,
-    bg_code: 0xf5f5f7,
-    bg_code_header: 0xededf0,
+    bg_code: 0xfafafa,
+    bg_code_header: 0xfafafa,
     bg_row_selected: 0xffffff,
     bg_row_hover: 0xf4f4f5,
-    bg_chip: 0xf0f0f2,
-    bg_selection: 0xcfe0ff,
+    bg_chip: 0xf4f4f5,
+    bg_button_muted: 0xe4e4e7,
+    bg_selection: 0xdbeafe,
 
-    border_subtle: 0xe4e4e7,
-    border_input: 0xd4d4d8,
-    border_strong: 0xa1a1aa,
+    border_sidebar: 0xe4e4e7,
+    border_card: 0xeaeaea,
+    border_row_selected: 0xececee,
+    border_subtle: 0xeeeef0,
+    border_input: 0xe4e4e7,
+    border_strong: 0xd4d4d8,
 
     fg_primary: 0x18181b,
     fg_secondary: 0x3f3f46,
     fg_muted: 0x71717a,
+    fg_secondary_label: 0x71717a,
 
-    primary: 0x3b5bdb,
+    primary: 0x2d51e0,
     primary_fg: 0xffffff,
-    accent_ring: 0x3b5bdb,
+    accent_ring: 0x2d51e0,
 
     info_bg: 0xeff6ff,
     info_border: 0xbfdbfe,
@@ -226,6 +259,14 @@ mod tests {
         assert_eq!(ThemeMode::parse("unknown"), None);
         assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
         assert_eq!(ThemeMode::Light.toggle(), ThemeMode::Dark);
+        assert_eq!(
+            ThemeMode::from_window_appearance(gpui::WindowAppearance::Light),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            ThemeMode::from_window_appearance(gpui::WindowAppearance::Dark),
+            ThemeMode::Dark
+        );
         assert_ne!(
             ThemeMode::Dark.palette().bg_canvas,
             ThemeMode::Light.palette().bg_canvas

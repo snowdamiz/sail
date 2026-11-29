@@ -68,7 +68,6 @@ pub const SCOPE_ORCHESTRATION_OPERATE: &str = "orchestration:operate";
 pub const METHOD_SERVER_GET_CONFIG: &str = "server.getConfig";
 pub const METHOD_SUBSCRIBE_SHELL: &str = "orchestration.subscribeShell";
 pub const METHOD_SUBSCRIBE_THREAD: &str = "orchestration.subscribeThread";
-pub const METHOD_GET_THREAD_PROJECTION: &str = "orchestration.getThreadProjection";
 pub const METHOD_GET_THREAD_TITLES: &str = "orchestration.getThreadTitles";
 pub const METHOD_DISPATCH_COMMAND: &str = "orchestration.dispatchCommand";
 pub const METHOD_GET_TURN_ITEM: &str = "orchestration.getTurnItem";

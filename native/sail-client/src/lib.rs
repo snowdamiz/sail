@@ -1,5 +1,6 @@
 pub mod composer;
 pub mod i18n;
+pub mod icons;
 pub mod markdown;
 pub mod persistence;
 pub mod state;
@@ -214,6 +215,7 @@ pub fn run_native() {
     }
     let launch_config = parse_native_launch_config();
     gpui_platform::application()
+        .with_assets(icons::SailAssets)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
             if cx.displays().is_empty() {
@@ -366,6 +368,7 @@ pub mod web {
     use wasm_bindgen::{JsCast, prelude::*};
 
     use crate::i18n::Locale;
+    use crate::icons::SailAssets;
     use crate::theme::ThemeMode;
     use crate::transport::{ClientLaunchConfig, TransportCommand};
     use crate::ui::UiAction;
@@ -393,8 +396,9 @@ pub mod web {
         let (complete, launched) = oneshot::channel();
         let graphics_ready = Rc::new(Cell::new(false));
         let window_graphics_ready = graphics_ready.clone();
-        Application::with_platform(Rc::new(WebPlatform::new_with_backend(false, backend))).run(
-            move |cx| {
+        Application::with_platform(Rc::new(WebPlatform::new_with_backend(false, backend)))
+            .with_assets(SailAssets)
+            .run(move |cx| {
                 window_graphics_ready.set(true);
                 match super::open_fixture(cx) {
                     Ok(window) => {
@@ -411,8 +415,7 @@ pub mod web {
                         let _ = complete.send(Err(error.to_string()));
                     }
                 }
-            },
-        );
+            });
         // GPUI drops the launch callback if neither graphics backend can start.
         let scale = launched
             .await
@@ -438,8 +441,9 @@ pub mod web {
         let (complete, launched) = oneshot::channel();
         let graphics_ready = Rc::new(Cell::new(false));
         let window_graphics_ready = graphics_ready.clone();
-        Application::with_platform(Rc::new(WebPlatform::new_with_backend(false, backend))).run(
-            move |cx| {
+        Application::with_platform(Rc::new(WebPlatform::new_with_backend(false, backend)))
+            .with_assets(SailAssets)
+            .run(move |cx| {
                 window_graphics_ready.set(true);
                 match super::open_chat(config, cx) {
                     Ok(window) => {
@@ -460,8 +464,7 @@ pub mod web {
                         let _ = complete.send(Err(error.to_string()));
                     }
                 }
-            },
-        );
+            });
         let scale = launched
             .await
             .map_err(|_| {

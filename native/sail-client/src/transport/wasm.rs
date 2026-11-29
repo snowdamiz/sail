@@ -548,6 +548,7 @@ async fn run_wasm_loop(
                             }
                         }
                         TransportCommand::UploadAttachment { local_id, name, mime_type, bytes } => {
+                            let mime_type = mime_type.trim().to_ascii_lowercase();
                             let size_bytes = bytes.len() as u64;
                             staged_uploads.insert(
                                 local_id.clone(),

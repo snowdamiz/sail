@@ -142,6 +142,7 @@ pub struct Composer {
     multiline: bool,
     is_secret: bool,
     masked: bool,
+    borderless: bool,
     colors: ComposerColors,
     anchor: usize,
     caret: usize,
@@ -171,6 +172,7 @@ impl Composer {
             multiline: false,
             is_secret: false,
             masked: false,
+            borderless: false,
             colors: ComposerColors::default(),
             anchor: 0,
             caret: 0,
@@ -202,6 +204,11 @@ impl Composer {
         self.is_secret = true;
         self.masked = masked;
         self.publish_wasm_attrs = false;
+        self
+    }
+
+    pub fn with_borderless(mut self, borderless: bool) -> Self {
+        self.borderless = borderless;
         self
     }
 
@@ -586,14 +593,19 @@ impl Render for Composer {
             .track_focus(&self.focus)
             .cursor(CursorStyle::IBeam)
             .overflow_hidden()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(colors.border))
-            .bg(rgb(colors.bg))
             .text_color(rgb(colors.text))
-            .focus(|style| style.border_color(rgb(colors.focus_border)))
-            .px_3()
-            .py_2()
+            .when(self.borderless, |el| {
+                el.px_4().pt(px(14.)).pb_2().min_h(px(62.))
+            })
+            .when(!self.borderless, |el| {
+                el.rounded_lg()
+                    .border_1()
+                    .border_color(rgb(colors.border))
+                    .bg(rgb(colors.bg))
+                    .focus(|style| style.border_color(rgb(colors.focus_border)))
+                    .px_3()
+                    .py_2()
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
@@ -664,14 +676,24 @@ impl Render for Composer {
                     cx.propagate();
                     return;
                 }
-                cx.emit(ComposerEvent::Submit(this.draft.clone()));
+                let payload = if this.is_secret {
+                    String::new()
+                } else {
+                    this.draft.clone()
+                };
+                cx.emit(ComposerEvent::Submit(payload));
             }))
             .on_action(cx.listener(|this, _: &SubmitAlternate, _, cx| {
                 if this.marked.is_some() {
                     cx.propagate();
                     return;
                 }
-                cx.emit(ComposerEvent::SubmitAlternate(this.draft.clone()));
+                let payload = if this.is_secret {
+                    String::new()
+                } else {
+                    this.draft.clone()
+                };
+                cx.emit(ComposerEvent::SubmitAlternate(payload));
             }))
             .on_action(cx.listener(|_, _: &Escape, _, cx| {
                 cx.emit(ComposerEvent::Escape);

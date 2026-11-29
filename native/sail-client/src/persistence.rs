@@ -25,7 +25,7 @@ pub struct StoredDraft {
 #[serde(rename_all = "camelCase")]
 pub struct PersistedClientState {
     #[serde(default)]
-    pub theme: ThemeMode,
+    pub theme: Option<ThemeMode>,
     #[serde(default)]
     pub locale: Locale,
     #[serde(default)]
@@ -169,7 +169,7 @@ mod tests {
         let dir_str = dir.to_string_lossy().to_string();
 
         let mut state = PersistedClientState {
-            theme: ThemeMode::Light,
+            theme: Some(ThemeMode::Light),
             locale: Locale::Es,
             runtime_mode: Some("auto-accept-edits".to_owned()),
             interaction_mode: Some("plan".to_owned()),
@@ -179,7 +179,7 @@ mod tests {
         save_state(&state, Some(&dir_str));
 
         let reloaded = load_state(Some(&dir_str));
-        assert_eq!(reloaded.theme, ThemeMode::Light);
+        assert_eq!(reloaded.theme, Some(ThemeMode::Light));
         assert_eq!(reloaded.locale, Locale::Es);
         assert_eq!(reloaded.runtime_mode.as_deref(), Some("auto-accept-edits"));
         assert_eq!(reloaded.interaction_mode.as_deref(), Some("plan"));
