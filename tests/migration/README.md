@@ -42,6 +42,16 @@ python3 tests/migration/compare.py compare "$reference" "$candidate" \
 
 The command reports pixel differences and the positions of changed, added, or missing trace steps. Exit code `1` means a difference. Exit code `2` means the inputs could not be compared. The diff path must be new, so each check can retain its result. Compare a capture against its own surface and display profile.
 
+For a GPUI visual qualification, also export the incumbent component bounds and computed styles with `extractElectronStyleSpec` from `gpui/style-parity.mjs`. Save the returned object as `style-spec.json` and run:
+
+```sh
+python3 tests/migration/gpui/region-parity.py \
+  "$reference/capture.png" "$candidate/capture.png" \
+  --spec "$reference/style-spec.json" --out "$evidence_dir/regions"
+```
+
+The report counts exact differing pixels in the full frame and each incumbent component rectangle. Each region image shows the reference, candidate, and difference from left to right. Any differing pixel fails the audit, including those outside the recorded rectangles. A missing or invalid region specification is an error. The style/color audit and the capture receipt comparison above remain separate required checks.
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 

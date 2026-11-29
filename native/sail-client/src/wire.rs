@@ -1812,6 +1812,17 @@ pub fn incumbent_fallback_url(
     let mut url = incumbent_base.clone();
     url.set_query(None);
     url.set_fragment(None);
+    match feature {
+        Some("pull-requests") => {
+            url.set_path("/pull-requests");
+            return Some(url);
+        }
+        Some("issues") => {
+            url.set_path("/issues");
+            return Some(url);
+        }
+        _ => {}
+    }
     if let (Some(env_id), Some(tid)) = (environment_id, thread_id)
         && !env_id.is_empty()
         && !tid.is_empty()
@@ -1899,6 +1910,22 @@ mod tests {
             diff_url.as_str(),
             "https://sail.example.test/env-1/thread-9?panel=diff"
         );
+    }
+
+    #[test]
+    fn incumbent_fallback_opens_forge_workspace_pages() {
+        let base = Url::parse("https://sail.example.test/gpui/?workspace=chat#preview").unwrap();
+        for (feature, destination) in [
+            ("pull-requests", "https://sail.example.test/pull-requests"),
+            ("issues", "https://sail.example.test/issues"),
+        ] {
+            let with_thread =
+                incumbent_fallback_url(&base, Some("env-1"), Some("thread-9"), Some(feature))
+                    .unwrap();
+            let without_thread = incumbent_fallback_url(&base, None, None, Some(feature)).unwrap();
+            assert_eq!(with_thread.as_str(), destination);
+            assert_eq!(without_thread.as_str(), destination);
+        }
     }
 
     #[test]
