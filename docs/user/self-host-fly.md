@@ -42,6 +42,32 @@ An image name without a slash uses your local Docker daemon. Use `--build` to
 build the checkout on Fly's remote builder. Add `--dry-run` to preview your
 command without contacting Fly or GitHub.
 
+## Automatic web releases in CI
+
+Once your Fly app has been created with `deploy/fly/deploy.sh --app my-sail`,
+you can configure GitHub Actions so [`.github/workflows/release.yml`](../../.github/workflows/release.yml)
+automatically deploys the new web version to Fly.io in the same workflow run
+that builds and publishes the desktop release:
+
+```bash
+deploy/fly/deploy.sh --app my-sail --setup-ci
+```
+
+The command requires the [GitHub CLI](https://cli.github.com/) (`gh auth login`)
+with permission to manage repository secrets and variables. Pass
+`--repo OWNER/REPO` if you want to target a specific fork. It mints a
+least-privilege, app-scoped Fly deploy token, writes it directly to the
+`FLY_API_TOKEN` repository secret without printing it, and sets the
+`SAIL_FLY_APP` repository variable to `my-sail`.
+
+On every subsequent stable, non-draft release (`vX.Y.Z` tag or `workflow_dispatch`),
+after the release workflow publishes the desktop artifacts, Linux CLI archives,
+and `ghcr.io/<owner>/sail-server:<version>` image, the `deploy-web` job rolls
+that exact image onto `SAIL_FLY_APP` in its existing volume region and verifies
+`https://my-sail.fly.dev/.well-known/t3/environment` reports the new version.
+Draft, lane, and prerelease builds do not touch the Fly deployment, and
+repositories without `SAIL_FLY_APP` skip the Fly deploy job automatically.
+
 ## Owner sign-in password
 
 Fresh Fly deployments boot with password sign-in already configured via
@@ -119,10 +145,13 @@ server keeps your current preferences.
 
 ## Upgrade
 
-Run the original deployment command again. It reuses your volume in its
-existing region and deploys the latest release. Pass `--image` again if you want
-to upgrade to a specific image. The server can be briefly unavailable during
-the upgrade. Paired devices can reconnect using their existing sessions.
+If you configured [Automatic web releases in CI](#automatic-web-releases-in-ci),
+your Fly server upgrades automatically whenever a new stable Sail release is
+published. To upgrade manually at any time, run the original deployment command
+again. It reuses your volume in its existing region and deploys the latest
+release. Pass `--image` again if you want to upgrade to a specific image. The
+server can be briefly unavailable during the upgrade. Paired devices can
+reconnect using their existing sessions.
 
 ## Back up and restore
 

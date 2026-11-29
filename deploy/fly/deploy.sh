@@ -6,6 +6,7 @@ usage() {
   cat <<'HELP'
 Usage: deploy/fly/deploy.sh --app NAME [--region REGION] [--image IMAGE | --build] [--password-file FILE]
        deploy/fly/deploy.sh --app NAME [--pair | --snapshot]
+       deploy/fly/deploy.sh --app NAME --setup-ci [--repo OWNER/REPO]
        Add --dry-run to preview the operation without contacting Fly or GitHub.
 
 Deploy or upgrade one Sail server, set an initial sign-in password on fresh
@@ -16,6 +17,9 @@ deploys, and print the Sail URL plus pairing links.
 --password-file FILE  Read the initial sign-in password (15-256 characters) from FILE.
 --pair                Pair with the running deployment without redeploying.
 --snapshot            Request a snapshot of the Sail volume without redeploying.
+--setup-ci            Configure GitHub Actions release CI (SAIL_FLY_APP + FLY_API_TOKEN)
+                      so .github/workflows/release.yml auto-deploys the web version to Fly.
+--repo OWNER/REPO     Target GitHub repository for --setup-ci (defaults to current repo).
 HELP
 }
 
@@ -28,23 +32,25 @@ app=
 region=
 image=
 password_file=
+gh_repo=
 mode=deploy
 build=false
 dry_run=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --app|--region|--image|--password-file)
+    --app|--region|--image|--password-file|--repo)
       [ "$#" -ge 2 ] && [[ $2 != -* && -n $2 ]] || fail "$1 requires a value."
       case "$1" in
         --app) app=$2 ;;
         --region) region=$2 ;;
         --image) image=$2 ;;
         --password-file) password_file=$2 ;;
+        --repo) gh_repo=$2 ;;
       esac
       shift ;;
     --build) build=true ;;
-    --pair|--snapshot)
-      [ "$mode" = deploy ] || fail 'Choose one of --pair and --snapshot.'
+    --pair|--snapshot|--setup-ci)
+      [ "$mode" = deploy ] || fail 'Choose one of --pair, --snapshot, and --setup-ci.'
       mode=${1#--} ;;
     --dry-run) dry_run=true ;;
     -h|--help) usage; exit 0 ;;
@@ -56,7 +62,11 @@ done
 [[ $app =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || fail 'Pass a valid Fly app name with --app.'
 [[ -z $region || $region =~ ^[a-z]{3}$ ]] || fail 'Pass a three-letter Fly region.'
 [[ -z $image || $image =~ ^[a-zA-Z0-9][a-zA-Z0-9./:_@-]*$ ]] || fail 'Pass a valid image reference.'
+[[ -z $gh_repo || $gh_repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || fail 'Pass a valid GitHub repository (OWNER/REPO) with --repo.'
 [ -z "$image" ] || ! $build || fail 'Choose one of --image and --build.'
+if [ -n "$gh_repo" ] && [ "$mode" != setup-ci ]; then
+  fail '--repo applies only to --setup-ci.'
+fi
 if [ "$mode" != deploy ] && { [ -n "$image$region$password_file" ] || $build; }; then
   fail 'Image, build, region, and password options apply only to deploy.'
 fi
@@ -97,6 +107,9 @@ if $dry_run; then
       printf 'Would deploy %s with one Machine, verify its environment ID, and print sign-in details.\n' "$source" ;;
     pair) printf 'Would verify the running Sail server on %s and mint two pairing links.\n' "$app" ;;
     snapshot) printf 'Would request a snapshot of the existing %s volume on %s.\n' "$volume_name" "$app" ;;
+    setup-ci)
+      printf 'Would verify Fly app %s and its %s volume, mint an app-scoped Fly deploy token, and configure SAIL_FLY_APP and FLY_API_TOKEN on %s.\n' \
+        "$app" "$volume_name" "${gh_repo:-the current GitHub repository}" ;;
   esac
   exit 0
 fi
@@ -186,6 +199,12 @@ stage_initial_password() {
     fail 'Could not stage SAIL_INITIAL_OWNER_PASSWORD on Fly.'
 }
 
+app_exists() {
+  local apps
+  apps=$("$fly" apps list --quiet) || fail 'Could not list Fly apps.'
+  LC_ALL=C awk -v app="$app" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 == app) found = 1 } END { exit(found ? 0 : 1) }' <<< "$apps"
+}
+
 load_volume() {
   local volumes rows id name state existing_region
   volumes=$("$fly" volumes list --app "$app" --json) || fail 'Could not list Fly volumes.'
@@ -211,6 +230,35 @@ if [ "$mode" = snapshot ]; then
   exit 0
 fi
 
+if [ "$mode" = setup-ci ]; then
+  command -v gh >/dev/null 2>&1 || fail 'Install GitHub CLI (gh) and run gh auth login.'
+  gh auth status >/dev/null 2>&1 || fail 'GitHub authentication failed. Run gh auth login and retry.'
+  if [ -z "$gh_repo" ]; then
+    gh_repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner 2>/dev/null) ||
+      fail 'Could not determine GitHub repository. Pass --repo OWNER/REPO or run from a GitHub checkout.'
+    gh_repo=${gh_repo%$'\r'}
+    [[ $gh_repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] ||
+      fail "Invalid GitHub repository returned by gh: $gh_repo"
+  fi
+  app_exists || fail "Fly app $app does not exist. Deploy it first with deploy/fly/deploy.sh --app $app."
+  load_volume
+  [ -n "$volume" ] || fail "No $volume_name volume exists for $app. Deploy it first with deploy/fly/deploy.sh --app $app."
+  deploy_token=$("$fly" tokens create deploy --app "$app" --name 'github-actions-sail-release') ||
+    fail "Could not create a Fly deploy token for $app."
+  deploy_token=${deploy_token%$'\r'}
+  [ -n "$deploy_token" ] || fail "Fly returned an empty deploy token for $app."
+  printf '%s' "$deploy_token" | gh secret set FLY_API_TOKEN --repo "$gh_repo" >/dev/null ||
+    fail "Could not set FLY_API_TOKEN secret on $gh_repo."
+  unset deploy_token
+  gh variable set SAIL_FLY_APP --body "$app" --repo "$gh_repo" >/dev/null ||
+    fail "Could not set SAIL_FLY_APP variable on $gh_repo."
+  printf 'Configured GitHub Actions release auto-deploy for %s:\n' "$gh_repo"
+  printf '  Variable SAIL_FLY_APP=%s\n' "$app"
+  printf '  Secret FLY_API_TOKEN=<configured (app-scoped Fly deploy token)>\n'
+  printf 'Future stable releases via .github/workflows/release.yml will deploy the web version to https://%s.fly.dev alongside desktop builds.\n' "$app"
+  exit 0
+fi
+
 generated_password=
 if [ "$mode" = deploy ]; then
   if $build; then
@@ -228,9 +276,8 @@ if [ "$mode" = deploy ]; then
     if [[ $image != */* ]]; then source_args+=(--local-only); fi
   fi
 
-  apps=$("$fly" apps list --quiet) || fail 'Could not list Fly apps.'
   app_existed=true
-  if ! LC_ALL=C awk -v app="$app" '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 == app) found = 1 } END { exit(found ? 0 : 1) }' <<< "$apps"; then
+  if ! app_exists; then
     app_existed=false
     "$fly" apps create "$app" >&2
   fi

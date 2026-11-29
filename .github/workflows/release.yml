@@ -635,3 +635,108 @@ jobs:
           if [[ "$latest" == "$RELEASE_TAG" ]]; then
             docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
           fi
+
+  deploy-web:
+    name: Deploy web version to Fly.io
+    needs:
+      - prepare
+      - server-image
+      - publish
+    if: >-
+      needs.prepare.outputs.lane == 'false' &&
+      needs.prepare.outputs.draft == 'false' &&
+      needs.prepare.outputs.prerelease == 'false' &&
+      vars.SAIL_FLY_APP != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      FLY_APP: ${{ vars.SAIL_FLY_APP }}
+      FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+      IMAGE: ${{ needs.server-image.outputs.image }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check whether this release is the latest stable release
+        id: latest_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name')"
+          if [[ "$latest" == "$RELEASE_TAG" ]]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping Fly web deploy because latest release is '$latest', not '$RELEASE_TAG'."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validate Fly release configuration
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! "$FLY_APP" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+            echo "::error::Invalid SAIL_FLY_APP repository variable '$FLY_APP'."
+            exit 1
+          fi
+          if [[ -z "${FLY_API_TOKEN:-}" ]]; then
+            echo "::error::SAIL_FLY_APP is set to '$FLY_APP', but the FLY_API_TOKEN repository secret is missing. Run 'deploy/fly/deploy.sh --app $FLY_APP --setup-ci' to configure it."
+            exit 1
+          fi
+      - uses: superfly/flyctl-actions/setup-flyctl@98172f70657cb3e15db199af139be99bd3e61200 # master
+        if: steps.latest_check.outputs.deploy == 'true'
+      - name: Deploy Sail web server image to Fly.io
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          volume_name="$(awk '
+            /^[[:space:]]*\[/ { mount = ($0 ~ /^[[:space:]]*\[\[mounts\]\][[:space:]]*$/) }
+            mount && /^[[:space:]]*source[[:space:]]*=[[:space:]]*"[a-z0-9_]+"[[:space:]]*$/ {
+              split($0, parts, "\"")
+              print parts[2]
+            }
+          ' deploy/fly/fly.toml)"
+          [[ "$volume_name" =~ ^[a-z0-9_]+$ ]] || {
+            echo "::error::Expected one volume source in deploy/fly/fly.toml."
+            exit 1
+          }
+          volumes_json="$(flyctl volumes list --app "$FLY_APP" --json)"
+          region="$(jq -er --arg name "$volume_name" '
+            [.[] | select(.name == $name and .state == "created") | .region]
+            | if length == 1 then .[0] else empty end
+          ' <<< "$volumes_json")" || {
+            echo "::error::Expected exactly one created '$volume_name' volume on Fly app '$FLY_APP'. Run initial setup with 'deploy/fly/deploy.sh --app $FLY_APP' first."
+            exit 1
+          }
+          [[ "$region" =~ ^[a-z]{3}$ ]] || {
+            echo "::error::Invalid Fly volume region '$region'."
+            exit 1
+          }
+          flyctl deploy . \
+            --app "$FLY_APP" \
+            --config deploy/fly/fly.toml \
+            --primary-region "$region" \
+            --image "$IMAGE:$VERSION" \
+            --ha=false \
+            --yes
+      - name: Verify deployed web version
+        if: steps.latest_check.outputs.deploy == 'true'
+        run: |
+          set -euo pipefail
+          origin="https://${FLY_APP}.fly.dev"
+          for attempt in $(seq 1 18); do
+            manifest="$(curl -fsS --max-time 15 "$origin/.well-known/t3/environment" 2>/dev/null || true)"
+            actual="$(jq -r '.serverVersion // empty' <<< "$manifest" 2>/dev/null || true)"
+            if [[ "$actual" == "$VERSION" ]]; then
+              echo "Verified $origin is serving Sail $actual."
+              echo "Deployed Sail web **$actual** to [$origin]($origin)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Attempt $attempt/18: waiting for $origin to report serverVersion=$VERSION (got '${actual:-<unavailable>}')."
+            sleep 5
+          done
+          echo "::error::$origin did not report serverVersion=$VERSION after Fly deploy."
+          exit 1
