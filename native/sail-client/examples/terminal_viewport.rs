@@ -65,6 +65,61 @@ mod native {
             .map(Rc::new)
             .collect::<Vec<_>>();
         #[cfg(target_os = "macos")]
+        if let Some(rounds) = std::env::args()
+            .skip_while(|arg| arg != "--benchmark")
+            .nth(1)
+        {
+            use std::time::Instant;
+            let rounds: usize = rounds.parse()?;
+            anyhow::ensure!((1..=100).contains(&rounds), "invalid benchmark rounds");
+            let mut samples = Vec::with_capacity(rounds);
+            let mut checksum = 0_u32;
+            for round in 0..rounds + 3 {
+                let start = Instant::now();
+                let images = snapshots
+                    .iter()
+                    .map(|snapshot| {
+                        raster_terminal(
+                            snapshot,
+                            size(px(TILE_WIDTH), px(TILE_HEIGHT)),
+                            metrics(),
+                            &TerminalPaintStyle::default(),
+                            2.,
+                        )
+                    })
+                    .collect::<anyhow::Result<Vec<_>>>()?;
+                let elapsed = start.elapsed().as_secs_f64() * 1000.;
+                let mut hash = 2166136261_u32;
+                for image in &images {
+                    let bytes = image.as_bytes(0).expect("single BGRA frame");
+                    anyhow::ensure!(
+                        bytes.len() == 256 * 192 * 4,
+                        "incorrect benchmark frame size"
+                    );
+                    for pixel in bytes.as_chunks::<4>().0 {
+                        for byte in [pixel[2], pixel[1], pixel[0], pixel[3]] {
+                            hash = (hash ^ u32::from(byte)).wrapping_mul(16777619);
+                        }
+                    }
+                }
+                anyhow::ensure!(round == 0 || checksum == hash, "nonrepeatable bitmap");
+                checksum = hash;
+                if round >= 3 {
+                    samples.push(elapsed);
+                }
+            }
+            println!(
+                "{}",
+                serde_json::json!({
+                    "samplesMs": samples,
+                    "checksum": checksum,
+                    "frames": snapshots.len(),
+                    "bytes": snapshots.len() * 256 * 192 * 4
+                })
+            );
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
         if std::env::args().any(|arg| arg == "--raw-bgra") {
             use std::io::Write as _;
             let mut output = std::io::stdout().lock();
