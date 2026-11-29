@@ -3,6 +3,68 @@
 
 use serde::{Deserialize, Serialize};
 
+// Pierre's line-number color is a 65% CSS Lab mix, not an integer sRGB swatch.
+pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
+    const SRGB_TO_XYZ: [[f64; 3]; 3] = [
+        [0.436065674, 0.385147095, 0.143066406],
+        [0.222488403, 0.716873169, 0.060607910],
+        [0.013916016, 0.097076416, 0.714096069],
+    ];
+    const XYZ_TO_SRGB: [[f64; 3]; 3] = [
+        [3.134112151374599, -1.6173924597114968, -0.4906334036481286],
+        [-0.9787872938826594, 1.916279585479996, 0.033454713952008795],
+        [0.07198304248352326, -0.2289858493321844, 1.4053851325241447],
+    ];
+    const D50: [f64; 3] = [0.9642, 1., 0.8251];
+    let matrix = |m: [[f64; 3]; 3], v: [f64; 3]| {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>())
+    };
+    let decode = |v: f64| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let encode = |v: f64| {
+        if v <= 0.0031308 {
+            v * 12.92
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        }
+    };
+    let to_lab = |color: u32| {
+        let rgb = [16, 8, 0].map(|shift| decode(((color >> shift) & 255) as f64 / 255.));
+        let xyz = matrix(SRGB_TO_XYZ, rgb);
+        let f = |value: f64| {
+            if value <= (6_f64 / 29.).powi(3) {
+                (841. / 108.) * value + 16. / 116.
+            } else {
+                value.cbrt()
+            }
+        };
+        let [x, y, z] = std::array::from_fn(|i| f(xyz[i] / D50[i]));
+        [116. * y - 16., 500. * (x - y), 200. * (y - z)]
+    };
+    let foreground = to_lab(if palette.is_dark { 0xfafafa } else { 0x0a0a0a });
+    let background = to_lab(palette.bg_canvas);
+    let [l, a, b] =
+        std::array::from_fn(|index| foreground[index] * 0.65 + background[index] * 0.35);
+    let y = (l + 16.) / 116.;
+    let xyz = [y + a / 500., y, y - b / 200.];
+    let xyz = std::array::from_fn(|i| {
+        let v = xyz[i];
+        D50[i]
+            * (if v <= 6. / 29. {
+                (108. / 841.) * (v - 16. / 116.)
+            } else {
+                v * v * v
+            })
+    });
+    let [r, g, b] = matrix(XYZ_TO_SRGB, xyz).map(|v| encode(v).clamp(0., 1.) as f32);
+    gpui::Rgba { r, g, b, a: 1. }.into()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {

@@ -38,8 +38,17 @@ extern "C" bool sail_display_color_transform(const uint8_t* data, size_t length,
     skcms_Matrix3x3 p3;
     if (!skcms_PrimariesToXYZD50(.68f, .32f, .265f, .69f, .15f, .06f,
                                 .3127f, .3290f, &p3)) return false;
-    if (near_matrix(destination, srgb)) destination = srgb;
-    else if (near_matrix(destination, p3)) destination = p3;
+    skcms_Matrix3x3 texture_destination = destination;
+    if (near_matrix(destination, srgb)) {
+        destination = texture_destination = srgb;
+    } else if (near_matrix(destination, p3)) {
+        // Chromium's SkColorSpace uses SkNamedGamut::kDisplayP3 for paint
+        // colors, while its compositor derives the texture gamut from primaries.
+        destination = {{{0.515102f, 0.291965f, 0.157153f},
+                        {0.241182f, 0.692236f, 0.0665819f},
+                        {-0.00104941f, 0.0418818f, 0.784378f}}};
+        texture_destination = p3;
+    }
 
     skcms_TransferFunction transfer = *skcms_sRGB_TransferFunction();
     if (skcms_MakeUsableAsDestinationWithSingleCurve(&profile) &&
@@ -67,5 +76,15 @@ extern "C" bool sail_display_color_transform(const uint8_t* data, size_t length,
         result[12 + i] = params[i];
     }
     result[19] = 1.f;
+    if (!skcms_Matrix3x3_invert(&texture_destination, &inverse_matrix)) return false;
+    const auto texture_matrix = skcms_Matrix3x3_concat(&inverse_matrix, &srgb);
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const float value = texture_matrix.vals[row][col];
+            if (!std::isfinite(value)) return false;
+            result[20 + row * 4 + col] = value;
+        }
+        result[20 + row * 4 + 3] = 0;
+    }
     return true;
 }

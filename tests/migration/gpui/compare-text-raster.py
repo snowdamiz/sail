@@ -8,14 +8,15 @@ from pathlib import Path
 from PIL import Image, ImageChops
 
 
-def compare(reference, masks, out):
+def compare(reference, masks, out, canvas=False):
     metadata = json.loads((reference / "cells.json").read_text())
     assert metadata["fonts"] == [
         {"familyName": "Menlo", "glyphCount": 1, "isCustomFont": False,
          "postScriptName": "Menlo-Regular"}
     ], "Electron must resolve the same Menlo font"
-    reference_image = Image.open(reference / "electron.png").convert("RGB")
-    assert reference_image.size == (metadata["width"] * 2, metadata["height"] * 2)
+    reference_image = Image.open(reference / ("canvas-masks.png" if canvas else "electron.png")).convert("RGB")
+    expected_height = 128 if canvas else metadata["height"] * 2
+    assert reference_image.size == (metadata["width"] * 2, expected_height)
     rasters = json.loads(masks.read_text())
     selected = max(row["dilation"] for row in rasters)
     by_glyph = {
@@ -59,6 +60,7 @@ def compare(reference, masks, out):
         "electron": metadata["electron"],
         "chromium": metadata["chromium"],
         "selectedRasterMode": selected,
+        "surface": "canvas" if canvas else "dom",
         "differentPixels": different,
         "pass": different == 0,
         "glyphs": receipts,
@@ -74,5 +76,6 @@ if __name__ == "__main__":
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--masks", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--canvas", action="store_true")
     args = parser.parse_args()
-    raise SystemExit(0 if compare(args.reference, args.masks, args.out) else 1)
+    raise SystemExit(0 if compare(args.reference, args.masks, args.out, args.canvas) else 1)

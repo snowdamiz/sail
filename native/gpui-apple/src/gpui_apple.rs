@@ -5,6 +5,8 @@
 //! owns GPU resources, text rendering, Keychain access, and thermal notifications
 //! while leaving application lifecycle, windowing, and input to each platform backend.
 
+#[cfg(all(feature = "font-kit", target_os = "macos"))]
+pub mod canvas_bitmap;
 mod dispatcher;
 mod display_color;
 pub mod display_link;
@@ -23,6 +25,8 @@ use objc2::MainThreadMarker;
 pub use dispatcher::{AppleActivity, AppleDispatcher};
 #[cfg(feature = "font-kit")]
 pub use text_system::AppleTextSystem;
+#[cfg(all(feature = "font-kit", target_os = "macos"))]
+pub use text_system::with_canvas_text;
 
 #[inline]
 pub fn main_thread_marker() -> Option<MainThreadMarker> {

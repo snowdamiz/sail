@@ -330,6 +330,45 @@ if (args.viewport) {
       2,
     ),
   );
+  if (args["window-id"]) {
+    const raw = NodeChildProcess.spawnSync(NodePath.resolve(args.viewport), ["--raw-bgra"], {
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 30_000,
+    });
+    NodeAssert.equal(
+      raw.status,
+      0,
+      raw.error?.message ?? (raw.stderr?.toString() || "Native canvas raster failed"),
+    );
+    const rawPath = NodePath.join(out, "gpui-terminal-canvas.bgra");
+    const rawPng = NodePath.join(out, "gpui-terminal-canvas.png");
+    NodeFS.writeFileSync(rawPath, raw.stdout);
+    const assemble = NodeChildProcess.spawnSync(
+      args.python,
+      [
+        NodeURL.fileURLToPath(new URL("./terminal-canvas-bgra.py", import.meta.url)),
+        rawPath,
+        String(fixture.steps.length),
+        rawPng,
+      ],
+      { stdio: "inherit" },
+    );
+    NodeAssert.equal(assemble.status, 0, "Native canvas raster assembly failed");
+    const rawAudit = NodeChildProcess.spawnSync(
+      args.python,
+      [
+        NodeURL.fileURLToPath(new URL("./region-parity.py", import.meta.url)),
+        baseline,
+        rawPng,
+        "--spec",
+        spec,
+        "--out",
+        NodePath.join(out, "raw-canvas-audit"),
+      ],
+      { stdio: "inherit" },
+    );
+    if (rawAudit.status !== 0) process.exitCode = 1;
+  }
   const comparison = NodeChildProcess.spawnSync(
     args.python,
     [

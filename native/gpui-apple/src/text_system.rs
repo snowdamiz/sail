@@ -61,6 +61,62 @@ const kCGImageAlphaOnly: u32 = 7;
 // Distinct atlas key for Blink's default antialiased text mode, not a dilation level.
 const BROWSER_GRAYSCALE: u8 = 5;
 
+#[cfg(target_os = "macos")]
+const CANVAS_SMOOTHED: u8 = 8;
+#[cfg(target_os = "macos")]
+pub(crate) const CANVAS_SYNTHETIC_ITALIC: u8 = 16;
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static CANVAS_TEXT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "macos")]
+pub fn with_canvas_text<T>(action: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CANVAS_TEXT.with(|mode| mode.set(self.0));
+        }
+    }
+    let _restore = Restore(CANVAS_TEXT.with(|mode| mode.replace(true)));
+    action()
+}
+
+#[cfg(target_os = "macos")]
+fn canvas_alpha_lut(bin: usize) -> &'static [u8; 256] {
+    static TABLES: std::sync::OnceLock<[[u8; 256]; 4]> = std::sync::OnceLock::new();
+    &TABLES.get_or_init(|| {
+        let decode = |value: f32| {
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let encode = |value: f32| {
+            if value <= 0.0031308 {
+                value * 12.92
+            } else {
+                1.055 * value.powf(1. / 2.4) - 0.055
+            }
+        };
+        std::array::from_fn(|bin| {
+            let source = ((bin * 255 + 3) / 7) as f32 / 255.;
+            let destination = 1. - source;
+            let linear_source = decode(source);
+            let linear_destination = decode(destination);
+            std::array::from_fn(|alpha| {
+                let a = alpha as f32 / 255.;
+                let output = encode(linear_source * a + linear_destination * (1. - a));
+                (((output - destination) / (source - destination) * 255.)
+                    .round()
+                    .clamp(0., 255.)) as u8
+            })
+        })
+    })[bin]
+}
+
 /// Apple text system using CoreText for font shaping.
 pub struct AppleTextSystem(RwLock<AppleTextSystemState>);
 
@@ -93,6 +149,68 @@ impl AppleTextSystem {
             font_ids_by_font_key: HashMap::default(),
             postscript_names_by_font_id: HashMap::default(),
         }))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn canvas_advance(&self, font_id: FontId, glyph_id: GlyphId, size: Pixels) -> f32 {
+        use core_foundation::dictionary::CFDictionary;
+        use core_text::font_descriptor::new_from_attributes;
+        let state = self.0.read();
+        let font = state.fonts[font_id.0].native_font();
+        let tracking = CFDictionary::from_CFType_pairs(&[(
+            CFString::new("NSCTFontOpticalSizeAttribute"),
+            CFNumber::from(size.as_f32() as f64).as_CFType(),
+        )]);
+        let descriptor = new_from_attributes(&tracking);
+        let native_font = unsafe {
+            let generated = &*font.as_concrete_TypeRef().cast::<objc2_core_text::CTFont>();
+            let desc = &*descriptor
+                .as_concrete_TypeRef()
+                .cast::<objc2_core_text::CTFontDescriptor>();
+            let copy =
+                generated.copy_with_attributes(size.as_f32().into(), std::ptr::null(), Some(desc));
+            CTFont::wrap_under_create_rule(
+                objc2_core_foundation::CFRetained::into_raw(copy)
+                    .as_ptr()
+                    .cast(),
+            )
+        };
+        let glyph = glyph_id.0 as CGGlyph;
+        let advance = unsafe {
+            native_font.get_advances_for_glyphs(
+                core_text::font_descriptor::kCTFontOrientationHorizontal,
+                &glyph,
+                std::ptr::null_mut(),
+                1,
+            )
+        };
+        advance as f32
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn canvas_synthetic_italic(&self, font: FontId) -> bool {
+        self.0.read().fonts[font.0].properties().style == FontkitStyle::Normal
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn canvas_raster(
+        &self,
+        params: &RenderGlyphParams,
+        stretch: f32,
+    ) -> Result<(gpui::Point<DevicePixels>, Size<DevicePixels>, Vec<u8>)> {
+        let state = self.0.read();
+        let bounds = state.raster_bounds_scaled(params, stretch)?;
+        if bounds.size.width.0 <= 0 || bounds.size.height.0 <= 0 {
+            return Ok((bounds.origin, bounds.size, Vec::new()));
+        }
+        let width = bounds.size.width.0 as u64 + u64::from(params.subpixel_variant.x > 0);
+        let height = bounds.size.height.0 as u64 + u64::from(params.subpixel_variant.y > 0);
+        anyhow::ensure!(
+            width * height * 4 <= crate::canvas_bitmap::MAX_GLYPH_BYTES as u64,
+            "Canvas glyph exceeds raster budget"
+        );
+        let (size, bytes) = state.rasterize_glyph_scaled(params, bounds, stretch)?;
+        Ok((bounds.origin, size, bytes))
     }
 }
 
@@ -224,7 +342,16 @@ impl PlatformTextSystem for AppleTextSystem {
     }
 
     #[cfg(target_os = "macos")]
-    fn glyph_dilation_for_color(&self, _color: Hsla) -> u8 {
+    fn glyph_dilation_for_color(&self, color: Hsla) -> u8 {
+        if CANVAS_TEXT.with(|mode| mode.get()) {
+            let rgba: gpui::Rgba = color.into();
+            let canonical = |v: u16| (((v >> 5) * 255) + 3) / 7;
+            // Skia canonicalizes the RGB channels before adjusting for CoreGraphics
+            // smoothing, and again before reducing the channels to luminance.
+            let [r, g, b] = [rgba.r, rgba.g, rgba.b]
+                .map(|channel| canonical(canonical((channel * 255.).round() as u16) / 2));
+            return CANVAS_SMOOTHED + ((r * 54 + g * 183 + b * 19) >> 13) as u8;
+        }
         BROWSER_GRAYSCALE
     }
 }
@@ -396,8 +523,19 @@ impl AppleTextSystemState {
     }
 
     fn raster_bounds(&self, params: &RenderGlyphParams) -> Result<Bounds<DevicePixels>> {
+        self.raster_bounds_scaled(params, 1.)
+    }
+
+    fn raster_bounds_scaled(
+        &self,
+        params: &RenderGlyphParams,
+        stretch: f32,
+    ) -> Result<Bounds<DevicePixels>> {
         let font = &self.fonts[params.font_id.0];
-        let scale = Transform2F::from_scale(params.scale_factor);
+        let scale = Transform2F::from_scale(Vector2F::new(
+            params.scale_factor * stretch,
+            params.scale_factor,
+        ));
         let bounds: Bounds<DevicePixels> = bounds_from_rect_i(font.raster_bounds(
             params.glyph_id.0,
             params.font_size.into(),
@@ -407,13 +545,33 @@ impl AppleTextSystemState {
         )?);
 
         // Expand the bounds by 1 pixel on each side to give CG room for anti-aliasing.
-        Ok(bounds.dilate(DevicePixels(1)))
+        let bounds = bounds.dilate(DevicePixels(1));
+        #[cfg(target_os = "macos")]
+        let mut bounds = bounds;
+        #[cfg(target_os = "macos")]
+        if params.dilation & CANVAS_SYNTHETIC_ITALIC != 0 {
+            let margin = DevicePixels(
+                (params.font_size.as_f32() * params.scale_factor * stretch * 0.25).ceil() as i32,
+            );
+            bounds.origin.x -= margin;
+            bounds.size.width += DevicePixels(margin.0 * 2);
+        }
+        Ok(bounds)
     }
 
     fn rasterize_glyph(
         &self,
         params: &RenderGlyphParams,
         glyph_bounds: Bounds<DevicePixels>,
+    ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
+        self.rasterize_glyph_scaled(params, glyph_bounds, 1.)
+    }
+
+    fn rasterize_glyph_scaled(
+        &self,
+        params: &RenderGlyphParams,
+        glyph_bounds: Bounds<DevicePixels>,
+        stretch: f32,
     ) -> Result<(Size<DevicePixels>, Vec<u8>)> {
         if glyph_bounds.size.width.0 == 0 || glyph_bounds.size.height.0 == 0 {
             anyhow::bail!("glyph bounds are empty");
@@ -430,7 +588,17 @@ impl AppleTextSystemState {
 
             let mut bytes;
             let cx;
-            let browser_grayscale = !params.is_emoji && params.dilation == BROWSER_GRAYSCALE;
+            #[cfg(target_os = "macos")]
+            let canvas_bin = {
+                let mode = params.dilation & !CANVAS_SYNTHETIC_ITALIC;
+                (CANVAS_SMOOTHED..CANVAS_SMOOTHED + 4)
+                    .contains(&mode)
+                    .then(|| (mode - CANVAS_SMOOTHED) as usize)
+            };
+            #[cfg(not(target_os = "macos"))]
+            let canvas_bin: Option<usize> = None;
+            let browser_grayscale =
+                !params.is_emoji && (params.dilation == BROWSER_GRAYSCALE || canvas_bin.is_some());
             if params.is_emoji {
                 bytes = vec![0; bitmap_size.width.0 as usize * 4 * bitmap_size.height.0 as usize];
                 cx = CGContext::create_bitmap_context(
@@ -475,9 +643,15 @@ impl AppleTextSystemState {
                 (glyph_bounds.origin.y.0 + glyph_bounds.size.height.0) as CGFloat,
             );
             cx.scale(
-                params.scale_factor as CGFloat,
+                (params.scale_factor * stretch) as CGFloat,
                 params.scale_factor as CGFloat,
             );
+            #[cfg(target_os = "macos")]
+            if params.dilation & CANVAS_SYNTHETIC_ITALIC != 0 {
+                cx.concat_ctm(core_graphics::geometry::CGAffineTransform::new(
+                    1., 0., 0.25, 1., 0., 0.,
+                ));
+            }
 
             let subpixel_shift = params
                 .subpixel_variant
@@ -492,7 +666,7 @@ impl AppleTextSystemState {
 
             if browser_grayscale {
                 cx.set_allows_font_smoothing(true);
-                cx.set_should_smooth_fonts(false);
+                cx.set_should_smooth_fonts(canvas_bin.is_some());
                 cx.set_gray_fill_color(0.0, 1.0);
             } else if cfg!(target_os = "macos") && params.dilation > 0 {
                 let luminance = params.dilation as f64 * 0.25;
@@ -507,7 +681,7 @@ impl AppleTextSystemState {
                 .draw_glyphs(
                     &[params.glyph_id.0 as CGGlyph],
                     &[CGPoint::new(
-                        (subpixel_shift.x / params.scale_factor) as CGFloat,
+                        (subpixel_shift.x / (params.scale_factor * stretch)) as CGFloat,
                         (subpixel_shift.y / params.scale_factor) as CGFloat,
                     )],
                     cx,
@@ -522,6 +696,15 @@ impl AppleTextSystemState {
                 // Unsmoothed RGB glyph coverage is achromatic; invert one channel in place.
                 let pixels = bytes.len() / 4;
                 for index in 0..pixels {
+                    #[cfg(target_os = "macos")]
+                    if let Some(bin) = canvas_bin {
+                        let [b, g, r] =
+                            [bytes[index * 4], bytes[index * 4 + 1], bytes[index * 4 + 2]]
+                                .map(|v| 255 - ((u16::from(v) * u16::from(v) + 128) / 255));
+                        let alpha = (r * 54 + g * 183 + b * 19) >> 8;
+                        bytes[index] = canvas_alpha_lut(bin)[usize::from(alpha)];
+                        continue;
+                    }
                     bytes[index] = 255 - bytes[index * 4];
                 }
                 bytes.truncate(pixels);
@@ -780,6 +963,22 @@ mod tests {
         FontFallbacks, FontFeatures, FontId, FontRun, GlyphId, PlatformTextSystem, font, px,
     };
     use std::sync::Arc;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn canvas_grayscale_gamma_selects_canonical_luminance() {
+        use super::{BROWSER_GRAYSCALE, CANVAS_SMOOTHED, with_canvas_text};
+        let fonts = AppleTextSystem::new();
+        let mode = |color| fonts.glyph_dilation_for_color(gpui::rgb(color).into());
+        assert_eq!(mode(0xff0000), BROWSER_GRAYSCALE);
+        with_canvas_text(|| {
+            assert_eq!(mode(0xffffff), CANVAS_SMOOTHED + 3);
+            assert_eq!(mode(0xcd3131), CANVAS_SMOOTHED);
+            assert_eq!(mode(0x0dbc79), CANVAS_SMOOTHED + 1);
+            assert_eq!(mode(0x778899), CANVAS_SMOOTHED + 2);
+        });
+        assert_eq!(mode(0xffffff), BROWSER_GRAYSCALE);
+    }
 
     #[test]
     fn test_reload_family_with_features_and_fallbacks() {

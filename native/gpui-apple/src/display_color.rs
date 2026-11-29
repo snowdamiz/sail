@@ -1,7 +1,7 @@
 #[derive(Clone, Copy, Default)]
 #[repr(C, align(16))]
 pub(crate) struct DisplayColorTransform {
-    pub(crate) coefficients: [f32; 20],
+    pub(crate) coefficients: [f32; 32],
 }
 
 pub(crate) const DISPLAY_COLOR_BUFFER_INDEX: usize = 30;
@@ -25,7 +25,7 @@ mod macos {
         if !(128..=1024 * 1024).contains(&bytes.len()) {
             return None;
         }
-        let mut coefficients = [0.; 20];
+        let mut coefficients = [0.; 32];
         // SAFETY: the profile and fixed-size writable output remain valid for the call.
         unsafe {
             sail_display_color_transform(bytes.as_ptr(), bytes.len(), coefficients.as_mut_ptr())
@@ -90,11 +90,14 @@ mod macos {
                 for column in 0..3 {
                     let expected = if row == column { 1. } else { 0. };
                     assert!((transform.coefficients[row * 4 + column] - expected).abs() < 0.001);
+                    assert!(
+                        (transform.coefficients[20 + row * 4 + column] - expected).abs() < 0.001
+                    );
                 }
             }
             assert!(transform_from_icc(&[]).is_none());
             assert!(transform_from_icc(&[0; 128]).is_none());
-            assert_eq!(std::mem::size_of::<DisplayColorTransform>(), 80);
+            assert_eq!(std::mem::size_of::<DisplayColorTransform>(), 128);
         }
     }
 }

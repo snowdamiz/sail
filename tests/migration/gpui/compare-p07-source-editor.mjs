@@ -120,7 +120,7 @@ try {
     let style;
     while (Date.now() < deadline) {
       style = await evaluate(
-        `(()=>{const sh=window.__p07SourceFixture.el.querySelector('diffs-container')?.shadowRoot;const lines=[...sh?.querySelectorAll('[data-line]')??[]];const line=lines.find(line=>line.textContent.includes('export function'));if(!line||line.querySelectorAll('span').length<2)return null;const number=sh.querySelector('[data-column-number]');return {text:lines.map(line=>line.textContent==='\\n'?'':line.textContent).join('\\n'),font:getComputedStyle(line).font,background:getComputedStyle(line).backgroundColor,line:line.getBoundingClientRect().toJSON(),gutter:number.getBoundingClientRect().toJSON()}})()`,
+        `(()=>{const sh=window.__p07SourceFixture.el.querySelector('diffs-container')?.shadowRoot;const lines=[...sh?.querySelectorAll('[data-line]')??[]];const line=lines.find(line=>line.textContent.includes('export function'));if(!line||line.querySelectorAll('span').length<2)return null;const number=sh.querySelector('[data-column-number]');return {text:lines.map(line=>line.textContent==='\\n'?'':line.textContent).join('\\n'),font:getComputedStyle(line).font,background:getComputedStyle(line).backgroundColor,line:line.getBoundingClientRect().toJSON(),gutter:number.getBoundingClientRect().toJSON(),gutterColor:getComputedStyle(number).color,gutterForeground:getComputedStyle(number).getPropertyValue('--diffs-fg'),gutterBackground:getComputedStyle(number).getPropertyValue('--diffs-bg')}})()`,
       );
       if (style) break;
       await new Promise((resolve) => setTimeout(resolve, 100));

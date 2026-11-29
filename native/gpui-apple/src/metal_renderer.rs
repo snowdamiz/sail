@@ -748,7 +748,7 @@ impl MetalRenderer {
         // SAFETY: Metal copies both values, which match every vertex shader's
         // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
         unsafe {
-            // Metal copies the matching 20-float DisplayColorTransform uniform.
+            // Metal copies the matching DisplayColorTransform uniform.
             command_encoder.setVertexBytes_length_atIndex(
                 ptr::NonNull::from(&self.display_color_transform).cast(),
                 mem::size_of::<DisplayColorTransform>(),

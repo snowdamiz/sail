@@ -1811,6 +1811,7 @@ dependencies = [
  "pathfinder_geometry",
  "smallvec",
  "thiserror 2.0.21",
+ "tiny-skia",
  "zed-font-kit",
 ]
 
@@ -4418,6 +4419,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "gpui",
+ "gpui_apple",
  "gpui_platform",
  "gpui_web",
  "js-sys",

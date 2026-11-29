@@ -114,6 +114,9 @@ struct DisplayColorTransform {
   float4 blue;
   float4 inverse0; // g, a, b, c
   float4 inverse1; // d, e, f, enabled
+  float4 texture_red;
+  float4 texture_green;
+  float4 texture_blue;
 };
 
 // Port of the pinned skcms single-precision approximation (BSD; skcms/LICENSE).
@@ -148,6 +151,29 @@ float4 to_display_color(float4 color, constant DisplayColorTransform &transform)
   float3 graded = select(
       skcms_pow(max(float3(0.), transform.inverse0.y * magnitude + transform.inverse0.z),
                 transform.inverse0.x) + transform.inverse1.y,
+      transform.inverse0.w * magnitude + transform.inverse1.z,
+      magnitude <= transform.inverse1.x);
+  return float4(saturate(graded * sign(mapped)), color.a);
+}
+
+// Encoded image pixels are composited in their own sRGB surface before the
+// compositor's display conversion, which uses the full power function.
+float4 texture_to_display_color(float4 color, constant DisplayColorTransform &transform) {
+#pragma clang fp contract(off)
+  if (transform.inverse1.w == 0.0 || all(color.rgb == float3(0.0)) || color.a == 0.0) {
+    return color;
+  }
+  float3 rgb = saturate(color.rgb);
+  float3 linear = select(precise::pow(rgb / 1.055f + 0.055f / 1.055f, float3(2.4f)),
+                         rgb / 12.92f, rgb <= 0.04045f);
+  float3 mapped = float3(
+      linear.x * transform.texture_red.x + linear.y * transform.texture_red.y + linear.z * transform.texture_red.z,
+      linear.x * transform.texture_green.x + linear.y * transform.texture_green.y + linear.z * transform.texture_green.z,
+      linear.x * transform.texture_blue.x + linear.y * transform.texture_blue.y + linear.z * transform.texture_blue.z);
+  float3 magnitude = abs(mapped);
+  float3 graded = select(
+      precise::pow(max(float3(0.), transform.inverse0.y * magnitude + transform.inverse0.z),
+                   float3(transform.inverse0.x)) + transform.inverse1.y,
       transform.inverse0.w * magnitude + transform.inverse1.z,
       magnitude <= transform.inverse1.x);
   return float4(saturate(graded * sign(mapped)), color.a);
@@ -720,6 +746,7 @@ struct MonochromeSpriteFragmentInput {
   float2 tile_position;
   float4 color [[flat]];
   float4 clip_distance;
+  bool pixel_snapped [[flat]];
 };
 
 vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
@@ -738,11 +765,18 @@ vertex MonochromeSpriteFragmentInput monochrome_sprite_vertex(
                                                  sprite.content_mask.bounds, sprite.transformation);
   float2 tile_position = to_tile_position(unit_vertex, sprite.tile, atlas_size);
   float4 color = to_display_color(hsla_to_rgba(sprite.color), display_color);
+  bool pixel_snapped = sprite.transformation.rotation_scale[0][0] == 1.0 &&
+                       sprite.transformation.rotation_scale[0][1] == 0.0 &&
+                       sprite.transformation.rotation_scale[1][0] == 0.0 &&
+                       sprite.transformation.rotation_scale[1][1] == 1.0 &&
+                       sprite.transformation.translation[0] == floor(sprite.transformation.translation[0]) &&
+                       sprite.transformation.translation[1] == floor(sprite.transformation.translation[1]);
   return MonochromeSpriteFragmentInput{
       device_position,
       tile_position,
       color,
-      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w}};
+      {clip_distance.x, clip_distance.y, clip_distance.z, clip_distance.w},
+      pixel_snapped};
 }
 
 fragment float4 monochrome_sprite_fragment(
@@ -753,10 +787,11 @@ fragment float4 monochrome_sprite_fragment(
     return float4(0.0);
   }
 
-  constexpr sampler atlas_texture_sampler(mag_filter::linear,
-                                          min_filter::linear);
-  float4 sample =
-      atlas_texture.sample(atlas_texture_sampler, input.tile_position);
+  constexpr sampler nearest_sampler(mag_filter::nearest, min_filter::nearest);
+  constexpr sampler linear_sampler(mag_filter::linear, min_filter::linear);
+  float4 sample = input.pixel_snapped
+      ? atlas_texture.sample(nearest_sampler, input.tile_position)
+      : atlas_texture.sample(linear_sampler, input.tile_position);
   float4 color = input.color;
   color.a *= sample.a;
   return color;
@@ -803,7 +838,7 @@ fragment float4 polychrome_sprite_fragment(
   float4 color =
       atlas_texture.sample(atlas_texture_sampler, input.tile_position);
   if ((input.sprite_id & SIMPLE_PRIMITIVE_FLAG) != 0u) {
-    return to_display_color(float4(color.rgb, color.a * input.opacity), display_color);
+    return texture_to_display_color(float4(color.rgb, color.a * input.opacity), display_color);
   }
 
   PolychromeSprite sprite = sprites[input.sprite_id];
@@ -816,7 +851,7 @@ fragment float4 polychrome_sprite_fragment(
   float distance =
       quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
   color.a *= input.opacity * saturate(0.5 - distance);
-  return to_display_color(color, display_color);
+  return texture_to_display_color(color, display_color);
 }
 
 struct PathTileFragmentInput {

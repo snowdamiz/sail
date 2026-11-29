@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::composer::byte_offset;
 use crate::highlights::{HighlightSpan, SyntaxTheme, highlight_document};
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, source_gutter_color};
 use crate::ui_cards::MONO_FONT;
 
 const MAX_EDIT_BYTES: usize = 1024 * 1024;
@@ -351,7 +351,129 @@ impl std::fmt::Debug for SourceEditorChanged {
 struct LayoutRow {
     range: Range<usize>,
     origin: Point<Pixels>,
+    line: SourceLine,
+}
+
+struct SourceLineRun {
+    start: usize,
+    x: Pixels,
     line: ShapedLine,
+    color: Option<gpui::Hsla>,
+}
+
+struct SourceLine {
+    runs: Vec<SourceLineRun>,
+    len: usize,
+    width: Pixels,
+}
+
+fn css_inline_width(width: Pixels, scale: f32) -> Pixels {
+    let units = 64. * scale;
+    px((width.as_f32() * units).ceil() / units)
+}
+
+impl SourceLine {
+    fn shape(text: &str, runs: &[TextRun], window: &Window) -> Self {
+        let mut result = Self {
+            runs: Vec::new(),
+            len: text.len(),
+            width: px(0.),
+        };
+        // Keep contextual shaping for non-ASCII source. Plain code spans use Blink's
+        // inline layout-unit rounding independently of their glyph advances.
+        if !text.is_ascii() || runs.len() <= 1 {
+            let line =
+                window
+                    .text_system()
+                    .shape_line(text.to_owned().into(), px(FONT_SIZE), runs, None);
+            result.width = line.width;
+            result.runs.push(SourceLineRun {
+                start: 0,
+                x: px(0.),
+                line,
+                color: None,
+            });
+            return result;
+        }
+        let mut start = 0;
+        for run in runs {
+            let end = start + run.len;
+            let line = window.text_system().shape_line(
+                text[start..end].to_owned().into(),
+                px(FONT_SIZE),
+                std::slice::from_ref(run),
+                None,
+            );
+            let width = css_inline_width(line.width, window.scale_factor());
+            result.runs.push(SourceLineRun {
+                start,
+                x: result.width,
+                line,
+                color: Some(run.color),
+            });
+            result.width += width;
+            start = end;
+        }
+        result
+    }
+
+    fn x_for_index(&self, index: usize) -> Pixels {
+        if index >= self.len {
+            return self.width;
+        }
+        self.runs
+            .iter()
+            .rev()
+            .find(|run| run.start <= index)
+            .map_or(px(0.), |run| {
+                run.x + run.line.x_for_index(index - run.start)
+            })
+    }
+
+    fn closest_index_for_x(&self, x: Pixels) -> usize {
+        if x >= self.width {
+            return self.len;
+        }
+        self.runs
+            .iter()
+            .rev()
+            .find(|run| run.x <= x)
+            .map_or(0, |run| run.start + run.line.closest_index_for_x(x - run.x))
+    }
+
+    fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        for run in &self.runs {
+            if let Some(color) = run.color {
+                let baseline = origin.y
+                    + (px(LINE_HEIGHT) - run.line.ascent - run.line.descent) / 2.
+                    + run.line.ascent;
+                let units = window.scale_factor() * gpui::SUBPIXEL_VARIANTS_X as f32;
+                for shaped in &run.line.runs {
+                    for glyph in &shaped.glyphs {
+                        let x = origin.x + run.x + glyph.position.x;
+                        // Skia selects the higher subpixel phase on a half-step tie.
+                        let x = px((x.as_f32() * units + 0.5).floor() / units);
+                        let _ = window.paint_glyph(
+                            point(x, baseline + glyph.position.y),
+                            shaped.font_id,
+                            glyph.id,
+                            run.line.font_size,
+                            color,
+                        );
+                    }
+                }
+                continue;
+            }
+            let _ = run.line.paint(
+                point(origin.x + run.x, origin.y),
+                px(LINE_HEIGHT),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+        }
+    }
 }
 
 pub struct SourceEditor {
@@ -602,8 +724,11 @@ impl SourceEditor {
         let visible = ((bounds.size.height.as_f32() / LINE_HEIGHT).ceil() as usize + 2)
             .min(self.buffer.lines.len() - first);
         let digits = self.buffer.lines.len().to_string().len();
-        let gutter = px((digits as f32 + 3.) * 7.82666 + 2.);
-        let code_left = bounds.left() + gutter + px(7.82666);
+        let advance = 7.82666;
+        let gutter = px(((digits as f32 + 3.) * advance * 64.).floor() / 64. + 2.);
+        let units = 64. * window.scale_factor();
+        let padding = px((advance * units).floor() / units);
+        let code_left = bounds.left() + gutter + padding;
         let code_bounds = Bounds::new(
             point(bounds.left() + gutter, bounds.top()),
             size((bounds.size.width - gutter).max(px(0.)), bounds.size.height),
@@ -620,10 +745,7 @@ impl SourceEditor {
             let range = &self.buffer.lines[row];
             let text = &self.buffer.text()[range.clone()];
             let runs = self.text_runs(row, range, &face, foreground);
-            let line =
-                window
-                    .text_system()
-                    .shape_line(text.to_owned().into(), px(FONT_SIZE), &runs, None);
+            let line = SourceLine::shape(text, &runs, window);
             let caret = line.x_for_index(self.buffer.current.caret.min(range.end) - range.start);
             let available = (bounds.right() - code_left - px(4.)).max(px(0.));
             if caret < self.scroll_x {
@@ -633,6 +755,7 @@ impl SourceEditor {
             }
         }
         let selection = self.buffer.selection();
+        let gutter_color = source_gutter_color(self.palette);
         self.rows.clear();
         window.paint_quad(fill(bounds, rgb(self.palette.bg_canvas)));
         for index in first..first + visible {
@@ -641,10 +764,7 @@ impl SourceEditor {
                 bounds.top() + px(CONTENT_PADDING + LINE_HEIGHT * index as f32) - self.scroll_y;
             let text = &self.buffer.text()[range.clone()];
             let runs = self.text_runs(index, &range, &face, foreground);
-            let line =
-                window
-                    .text_system()
-                    .shape_line(text.to_owned().into(), px(FONT_SIZE), &runs, None);
+            let line = SourceLine::shape(text, &runs, window);
             let caret_on_row = self.buffer.row_for(self.buffer.current.caret) == index;
             let origin = point(code_left - self.scroll_x, top);
             let number = (index + 1).to_string();
@@ -654,12 +774,7 @@ impl SourceEditor {
                 &[TextRun {
                     len: number.len(),
                     font: face.clone(),
-                    color: rgb(if self.palette.is_dark {
-                        0x9b9b9b
-                    } else {
-                        self.palette.fg_muted
-                    })
-                    .into(),
+                    color: gutter_color,
                     ..Default::default()
                 }],
                 None,
@@ -690,7 +805,7 @@ impl SourceEditor {
                             rgb(self.palette.bg_selection),
                         ));
                     }
-                    let _ = line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx);
+                    line.paint(origin, window, cx);
                     if let Some(marked) = self.buffer.marked.as_ref() {
                         let a = marked.start.max(range.start);
                         let b = marked.end.min(range.end);
@@ -969,6 +1084,13 @@ impl EntityInputHandler for SourceEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inline_spans_round_to_blink_layout_units() {
+        assert_eq!(css_inline_width(px(7.82666), 2.), px(7.828125));
+        assert_eq!(css_inline_width(px(6. * 7.82666), 2.), px(6011. / 128.));
+        assert_eq!(css_inline_width(px(16.), 1.), px(16.));
+    }
 
     #[test]
     fn graphemes_selection_and_undo_preserve_utf8() {

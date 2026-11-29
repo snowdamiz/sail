@@ -7,8 +7,9 @@ mod native {
         App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowDecorations,
         WindowOptions, div, point, prelude::*, px, rgb, size,
     };
-    use sail_client::terminal_native::TerminalSnapshot;
-    use sail_client::terminal_render::{CellMetrics, TerminalPaintStyle, terminal_viewport};
+    #[cfg(target_os = "macos")]
+    use sail_client::terminal_render::raster_terminal;
+    use sail_client::terminal_render::{CellMetrics, TerminalPaintStyle, TerminalViewport};
     use std::rc::Rc;
 
     const TILE_WIDTH: f32 = 128.;
@@ -18,30 +19,33 @@ mod native {
     const COLUMNS: usize = 4;
 
     struct FixtureView {
-        snapshots: Vec<Rc<TerminalSnapshot>>,
+        viewports: Vec<TerminalViewport>,
+    }
+
+    fn metrics() -> CellMetrics {
+        CellMetrics {
+            width: px(8.),
+            height: px(16.),
+            baseline: px(12.),
+            padding: px(4.),
+        }
     }
 
     impl Render for FixtureView {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let mut grid = div().flex().flex_col().bg(rgb(0x080808));
-            for chunk in self.snapshots.chunks(COLUMNS) {
+            for chunk in self.viewports.chunks_mut(COLUMNS) {
                 let mut row = div().flex().h(px(TILE_HEIGHT));
-                for snapshot in chunk {
+                for viewport in chunk {
+                    let viewport = viewport
+                        .element(size(px(TILE_WIDTH), px(TILE_HEIGHT)), window)
+                        .expect("render terminal viewport");
                     row = row.child(
                         div()
                             .w(px(TILE_WIDTH))
                             .h(px(TILE_HEIGHT))
                             .flex_shrink_0()
-                            .child(terminal_viewport(
-                                snapshot.clone(),
-                                CellMetrics {
-                                    width: px(8.),
-                                    height: px(16.),
-                                    baseline: px(12.),
-                                    padding: px(4.),
-                                },
-                                TerminalPaintStyle::default(),
-                            )),
+                            .child(viewport),
                     );
                 }
                 grid = grid.child(row);
@@ -60,6 +64,22 @@ mod native {
             .into_iter()
             .map(Rc::new)
             .collect::<Vec<_>>();
+        #[cfg(target_os = "macos")]
+        if std::env::args().any(|arg| arg == "--raw-bgra") {
+            use std::io::Write as _;
+            let mut output = std::io::stdout().lock();
+            for snapshot in &snapshots {
+                let image = raster_terminal(
+                    snapshot,
+                    size(px(TILE_WIDTH), px(TILE_HEIGHT)),
+                    metrics(),
+                    &TerminalPaintStyle::default(),
+                    2.,
+                )?;
+                output.write_all(image.as_bytes(0).expect("single BGRA frame"))?;
+            }
+            return Ok(());
+        }
         let height = snapshots.len().div_ceil(COLUMNS) as f32 * TILE_HEIGHT;
         gpui_platform::application()
             .with_quit_mode(gpui::QuitMode::LastWindowClosed)
@@ -86,7 +106,20 @@ mod native {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         ..Default::default()
                     },
-                    |_, cx| cx.new(|_| FixtureView { snapshots }),
+                    |_, cx| {
+                        cx.new(|_| FixtureView {
+                            viewports: snapshots
+                                .into_iter()
+                                .map(|snapshot| {
+                                    TerminalViewport::new(
+                                        snapshot,
+                                        metrics(),
+                                        TerminalPaintStyle::default(),
+                                    )
+                                })
+                                .collect(),
+                        })
+                    },
                 )
                 .expect("open terminal fixture");
                 cx.activate(true);

@@ -71,6 +71,22 @@ async function capture() {
   const second = (await window.webContents.capturePage(rect)).toPNG({ scaleFactor: 2 });
   if (!first.equals(second)) throw Error("Electron glyph fixture did not settle");
   NodeFS.writeFileSync(NodePath.join(out, "electron.png"), first);
+  const canvasMask = await window.webContents.executeJavaScript(`(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 128;
+    const context = canvas.getContext("2d", { colorSpace: "srgb" });
+    context.fillStyle = "#000";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.scale(2, 2);
+    context.font = "13px Menlo";
+    context.fillStyle = "#fff";
+    for (const cell of ${JSON.stringify(cells.slice(0, 32))}) {
+      context.fillText(cell.character, cell.x + 8 + cell.subpixel / 8, cell.y + 19.5);
+    }
+    return canvas.toDataURL("image/png").split(",")[1];
+  })()`);
+  NodeFS.writeFileSync(NodePath.join(out, "canvas-masks.png"), Buffer.from(canvasMask, "base64"));
   if (process.argv.includes("--actual-window")) {
     window.showInactive();
     await window.webContents.executeJavaScript(
