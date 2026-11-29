@@ -17,6 +17,7 @@ pub mod transport;
 pub mod ui;
 pub mod ui_boats;
 pub mod ui_cards;
+mod ui_diff;
 pub mod ui_p06;
 pub mod ui_palette;
 pub mod ui_projects;
@@ -170,6 +171,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         .filter(|s| !s.is_empty());
     let mut window_width = None;
     let mut window_height = None;
+    let mut experimental_recorded_diff = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -187,6 +189,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
             "--state-dir" => state_dir = args.next(),
             "--url" | "--deep-link" => initial_deep_link = args.next(),
             "--open-workspace" | "--workspace" => open_workspace = args.next(),
+            "--experimental-recorded-diff" => experimental_recorded_diff = true,
             "--scopes" => {
                 scopes = args.next().map(|raw| {
                     raw.split([' ', ','])
@@ -232,6 +235,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         state_dir,
         initial_deep_link,
         open_workspace,
+        experimental_recorded_diff,
         start_revoked: None,
     })
 }

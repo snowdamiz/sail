@@ -1021,6 +1021,19 @@ pub struct WebSearchResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeDetail {
+    pub operation: String,
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    #[serde(default)]
+    pub file_type: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TurnItem {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
@@ -1097,6 +1110,8 @@ pub struct TurnItem {
     pub old_str: Option<String>,
     #[serde(rename = "newStr", default)]
     pub new_str: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub changes: Vec<FileChangeDetail>,
     // Search
     #[serde(default)]
     pub pattern: Option<String>,

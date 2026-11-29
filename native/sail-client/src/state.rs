@@ -1656,6 +1656,7 @@ impl ChatState {
         self.transcript_selection = None;
         self.active_popover = ActivePopover::None;
         self.loading_older_history = false;
+        self.loading_turn_items.clear();
         self.scroll_anchored_to_bottom = true;
         self.clear_all_secret_drafts();
         true
@@ -1700,6 +1701,7 @@ impl ChatState {
     }
 
     pub fn mark_disconnected(&mut self, attempt: u32, reason: String, offline: bool) {
+        self.loading_turn_items.clear();
         self.shell.mark_disconnected();
         if let Some(thread) = &mut self.thread {
             thread.mark_disconnected();
@@ -1717,6 +1719,7 @@ impl ChatState {
     }
 
     pub fn mark_revoked(&mut self, reason: String) {
+        self.loading_turn_items.clear();
         self.session.authenticated = false;
         self.shell.mark_disconnected();
         if let Some(thread) = &mut self.thread {
@@ -1779,10 +1782,10 @@ impl ChatState {
     }
 
     pub fn apply_loaded_turn_item(&mut self, thread_id: &str, item: TurnItem) {
-        self.loading_turn_items.remove(&item.id);
         if self.selected_thread_id.as_deref() == Some(thread_id)
             && let Some(thread) = self.thread.as_mut()
         {
+            self.loading_turn_items.remove(&item.id);
             thread.apply_loaded_turn_item(item);
         }
     }

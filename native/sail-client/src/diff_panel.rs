@@ -1,9 +1,245 @@
 use std::collections::HashMap;
 
+use crate::markdown::{DiffLine, DiffLineKind, parse_diff_lines, parse_unified_diff};
+use crate::wire::TurnItem;
+
+const TRANSPORT_TRUNCATION: &str = "\n… output truncated for transport";
+
+pub fn workspace_relative_label(path: &str, root: Option<&str>) -> String {
+    let Some(root) = root.filter(|root| !root.is_empty()) else {
+        return path.to_owned();
+    };
+    let windows = root.as_bytes().get(1) == Some(&b':') || root.starts_with("\\\\");
+    if windows {
+        let path_normalized = path.replace('\\', "/");
+        let root_normalized = root.replace('\\', "/");
+        let root_normalized = root_normalized.trim_end_matches('/');
+        if let Some(prefix) = path_normalized.get(..root_normalized.len())
+            && prefix.eq_ignore_ascii_case(root_normalized)
+            && path_normalized.as_bytes().get(root_normalized.len()) == Some(&b'/')
+        {
+            return path_normalized[root_normalized.len() + 1..].to_owned();
+        }
+    } else if let Some(relative) = path
+        .strip_prefix(root.trim_end_matches('/'))
+        .and_then(|rest| rest.strip_prefix('/'))
+        && !relative.is_empty()
+    {
+        return relative.to_owned();
+    }
+    path.to_owned()
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecordedDiffBody {
+    Patch(Vec<RecordedPatchFile>),
+    Content {
+        before: Option<String>,
+        after: Option<String>,
+    },
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedPatchFile {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedDiff {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub body: RecordedDiffBody,
+    pub truncated: bool,
+}
+
+fn recorded_text(value: Option<&str>) -> (Option<&str>, bool) {
+    match value.and_then(|text| text.strip_suffix(TRANSPORT_TRUNCATION)) {
+        Some(text) => (Some(text), true),
+        None => (value, false),
+    }
+}
+
+fn patch_header_path(value: &str) -> Option<String> {
+    let value = value.split('\t').next()?;
+    let decoded: String = if value.starts_with('"') {
+        serde_json::from_str(value).ok()?
+    } else {
+        value.to_owned()
+    };
+    if decoded == "/dev/null" {
+        return None;
+    }
+    Some(
+        decoded
+            .strip_prefix("a/")
+            .or_else(|| decoded.strip_prefix("b/"))
+            .unwrap_or(&decoded)
+            .to_owned(),
+    )
+}
+
+fn complete_file_patch(files: &[RecordedPatchFile], item: &TurnItem) -> bool {
+    !files.is_empty()
+        && files.iter().all(|file| {
+            let path = file.path.replace('\\', "/");
+            let Some(change) = item.changes.iter().find(|change| {
+                let recorded = change.path.replace('\\', "/");
+                recorded == path || recorded.ends_with(&format!("/{path}"))
+            }) else {
+                return false;
+            };
+            let has_header = file.lines.iter().any(|line| {
+                line.kind == DiffLineKind::Metadata
+                    && (line.text.starts_with("--- ") || line.text.starts_with("+++ "))
+            });
+            let has_numbered_line = file
+                .lines
+                .iter()
+                .any(|line| line.old_line.is_some() || line.new_line.is_some());
+            has_header
+                && has_numbered_line
+                && file
+                    .lines
+                    .iter()
+                    .all(|line| match change.operation.as_str() {
+                        "add" => line.kind != DiffLineKind::Delete,
+                        "delete" => line.kind != DiffLineKind::Add,
+                        _ => true,
+                    })
+        })
+}
+
+fn patch_files(
+    lines: Vec<DiffLine>,
+    fallback: &str,
+    old_path: Option<&str>,
+) -> Vec<RecordedPatchFile> {
+    let mut files = Vec::new();
+    let mut file = RecordedPatchFile {
+        path: fallback.to_owned(),
+        old_path: old_path.map(str::to_owned),
+        lines: Vec::new(),
+    };
+    for line in lines {
+        if line.kind == DiffLineKind::Metadata {
+            let begins_file = line.text.starts_with("diff --git ") && !file.lines.is_empty()
+                || line.text.starts_with("--- ")
+                    && file
+                        .lines
+                        .iter()
+                        .any(|line| line.kind == DiffLineKind::Hunk);
+            if begins_file {
+                files.push(file);
+                file = RecordedPatchFile {
+                    path: fallback.to_owned(),
+                    old_path: None,
+                    lines: Vec::new(),
+                };
+            }
+            if let Some(path) = line.text.strip_prefix("--- ") {
+                file.old_path = patch_header_path(path);
+                if let Some(path) = &file.old_path {
+                    file.path = path.clone();
+                }
+            } else if let Some(path) = line.text.strip_prefix("+++ ")
+                && let Some(path) = patch_header_path(path)
+            {
+                file.path = path;
+            }
+        }
+        file.lines.push(line);
+    }
+    if !file.lines.is_empty() {
+        files.push(file);
+    }
+    files
+}
+
+impl RecordedDiff {
+    pub fn from_item(item: &TurnItem) -> Option<Self> {
+        if item.item_type != "file_change" {
+            return None;
+        }
+        let change = item.changes.first();
+        let path = change
+            .map(|c| c.path.clone())
+            .or_else(|| item.file_name.clone())?;
+        let old_path = change.and_then(|c| c.old_path.clone());
+        let operation = change.map(|c| c.operation.as_str());
+        let (patch, patch_truncated) = recorded_text(item.diff_str.as_deref());
+        let (before, before_truncated) = recorded_text(item.old_str.as_deref());
+        let (after, after_truncated) = recorded_text(item.new_str.as_deref());
+        let body = if let Some(patch) = patch.filter(|patch| !patch.trim().is_empty()) {
+            let files = patch_files(parse_unified_diff(patch), &path, old_path.as_deref());
+            let files = match operation {
+                Some("add" | "delete") if !complete_file_patch(&files, item) => {
+                    let lines = if operation == Some("add") {
+                        parse_diff_lines(None, None, Some(patch))
+                    } else {
+                        parse_diff_lines(None, Some(patch), None)
+                    };
+                    patch_files(lines, &path, old_path.as_deref())
+                }
+                _ => files,
+            };
+            RecordedDiffBody::Patch(files)
+        } else {
+            let before =
+                before.or_else(|| (operation == Some("delete") && patch == Some("")).then_some(""));
+            let after =
+                after.or_else(|| (operation == Some("add") && patch == Some("")).then_some(""));
+            if before.is_some() || after.is_some() {
+                RecordedDiffBody::Content {
+                    before: before.map(str::to_owned),
+                    after: after.map(str::to_owned),
+                }
+            } else {
+                RecordedDiffBody::Unavailable
+            }
+        };
+        Some(Self {
+            path,
+            old_path,
+            body,
+            truncated: patch_truncated || before_truncated || after_truncated,
+        })
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ThreadScope {
     pub environment_id: String,
     pub thread_id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedDiffTarget {
+    pub scope: ThreadScope,
+    pub item_id: String,
+}
+
+impl RecordedDiffTarget {
+    pub fn item<'a>(
+        &self,
+        scope: &ThreadScope,
+        projection: &'a crate::wire::ThreadProjection,
+    ) -> Option<&'a TurnItem> {
+        if self.scope != *scope || projection.thread.id != scope.thread_id {
+            return None;
+        }
+        projection
+            .visible_turn_items
+            .iter()
+            .find(|row| {
+                row.source_thread_id == scope.thread_id
+                    && row.source_item_id == self.item_id
+                    && row.item.item_type == "file_change"
+            })
+            .map(|row| &row.item)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -169,6 +405,174 @@ impl DiffPanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn recorded(operation: &str, diff: &str) -> TurnItem {
+        TurnItem {
+            item_type: "file_change".into(),
+            file_name: Some("file with spaces.ts".into()),
+            diff_str: Some(diff.into()),
+            changes: vec![crate::wire::FileChangeDetail {
+                operation: operation.into(),
+                path: "file with spaces.ts".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn raw_file_contents_are_not_mistaken_for_patch_syntax() {
+        for operation in ["add", "delete"] {
+            for source in [
+                "first\nsecond",
+                "@@ -0,0 +1 @@\n+content",
+                "--- a/embedded\n+++ b/embedded\n@@ -1 +1 @@\n-before\n+after",
+            ] {
+                let diff = RecordedDiff::from_item(&recorded(operation, source)).unwrap();
+                let RecordedDiffBody::Patch(files) = diff.body else {
+                    panic!("expected patch")
+                };
+                assert_eq!(files[0].path, "file with spaces.ts");
+                let lines = &files[0].lines;
+                assert_eq!(lines.len(), source.lines().count());
+                assert!(lines.iter().all(|line| line.kind
+                    == if operation == "add" {
+                        DiffLineKind::Add
+                    } else {
+                        DiffLineKind::Delete
+                    }));
+                assert_eq!(
+                    lines
+                        .iter()
+                        .map(|line| &line.text[1..])
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn preserves_actual_patches_renames_and_truncation() {
+        let mut item = recorded(
+            "add",
+            "diff --git \"a/file with spaces.ts\" \"b/file with spaces.ts\"\n--- /dev/null\n+++ \"b/file with spaces.ts\"\n@@ -0,0 +1 @@\n+content",
+        );
+        let diff = RecordedDiff::from_item(&item).unwrap();
+        let RecordedDiffBody::Patch(files) = diff.body else {
+            panic!("expected patch")
+        };
+        assert_eq!(files[0].path, "file with spaces.ts");
+        assert_eq!(files[0].lines.last().unwrap().new_line, Some(1));
+        item.changes[0].operation = "update".into();
+        item.changes[0].old_path = Some("old.ts".into());
+        item.diff_str = Some(format!(
+            "@@ -3 +5 @@\n-before\n+after{TRANSPORT_TRUNCATION}"
+        ));
+        let diff = RecordedDiff::from_item(&item).unwrap();
+        assert!(diff.truncated);
+        let RecordedDiffBody::Patch(files) = diff.body else {
+            panic!("expected patch")
+        };
+        assert_eq!(files[0].old_path.as_deref(), Some("old.ts"));
+        assert_eq!(files[0].lines.last().unwrap().text, "+after");
+    }
+
+    #[test]
+    fn retains_each_file_in_a_mixed_add_delete_patch() {
+        let mut item = recorded(
+            "add",
+            "--- /dev/null\n+++ b/file with spaces.ts\n@@ -0,0 +1 @@\n+first\n--- a/removed.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-second",
+        );
+        item.changes.push(crate::wire::FileChangeDetail {
+            operation: "delete".into(),
+            path: "removed.ts".into(),
+            ..Default::default()
+        });
+        let RecordedDiffBody::Patch(files) = RecordedDiff::from_item(&item).unwrap().body else {
+            panic!("expected patch")
+        };
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "file with spaces.ts");
+        assert_eq!(files[1].path, "removed.ts");
+        assert!(
+            files[1]
+                .lines
+                .iter()
+                .any(|line| line.kind == DiffLineKind::Delete && line.old_line == Some(1))
+        );
+    }
+
+    #[test]
+    fn preserves_empty_recorded_content_and_does_not_invent_a_patch() {
+        let mut item = recorded("delete", "");
+        assert_eq!(
+            RecordedDiff::from_item(&item).unwrap().body,
+            RecordedDiffBody::Content {
+                before: Some("".into()),
+                after: None
+            }
+        );
+        item.diff_str = None;
+        item.new_str = Some(format!("content{TRANSPORT_TRUNCATION}"));
+        let diff = RecordedDiff::from_item(&item).unwrap();
+        assert!(diff.truncated);
+        assert_eq!(
+            diff.body,
+            RecordedDiffBody::Content {
+                before: None,
+                after: Some("content".into())
+            }
+        );
+    }
+
+    #[test]
+    fn display_paths_are_relative_only_to_their_own_workspace() {
+        assert_eq!(
+            workspace_relative_label("/repo/src/a.ts", Some("/repo/")),
+            "src/a.ts"
+        );
+        assert_eq!(
+            workspace_relative_label("/repo-other/a.ts", Some("/repo")),
+            "/repo-other/a.ts"
+        );
+        assert_eq!(
+            workspace_relative_label("C:\\Repo\\src\\a.ts", Some("c:\\repo")),
+            "src/a.ts"
+        );
+        assert_eq!(
+            workspace_relative_label("/repo/back\\slash.ts", Some("/repo")),
+            "back\\slash.ts"
+        );
+    }
+
+    #[test]
+    fn selected_recorded_diff_is_never_resolved_from_another_environment_or_thread() {
+        let current = scope("one");
+        let target = RecordedDiffTarget {
+            scope: current.clone(),
+            item_id: "item".into(),
+        };
+        let mut projection = crate::wire::ThreadProjection {
+            thread: crate::wire::ThreadShell {
+                id: current.thread_id.clone(),
+                ..Default::default()
+            },
+            visible_turn_items: vec![crate::wire::VisibleTurnItem {
+                source_thread_id: current.thread_id.clone(),
+                source_item_id: "item".into(),
+                item: recorded("update", "@@ -1 +1 @@\n-a\n+b"),
+                position: 0,
+                visibility: "visible".into(),
+            }],
+            ..Default::default()
+        };
+        assert!(target.item(&current, &projection).is_some());
+        assert!(target.item(&scope("two"), &projection).is_none());
+        projection.visible_turn_items[0].source_thread_id = "different-thread".into();
+        assert!(target.item(&current, &projection).is_none());
+    }
 
     fn scope(environment: &str) -> ThreadScope {
         ThreadScope {

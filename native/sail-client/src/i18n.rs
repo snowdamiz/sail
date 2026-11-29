@@ -105,6 +105,18 @@ impl Locale {
             Self::Ru => &P06_RU,
         }
     }
+
+    pub fn recorded_diff(self) -> &'static RecordedDiffStrings {
+        match self {
+            Self::En => &RECORDED_DIFF_EN,
+            Self::Es => &RECORDED_DIFF_ES,
+            Self::Fr => &RECORDED_DIFF_FR,
+            Self::De => &RECORDED_DIFF_DE,
+            Self::PtBr => &RECORDED_DIFF_PT_BR,
+            Self::Sv => &RECORDED_DIFF_SV,
+            Self::Ru => &RECORDED_DIFF_RU,
+        }
+    }
 }
 
 pub struct Strings {
@@ -1452,6 +1464,150 @@ mod tests {
             assert!(!p06.settings.is_empty());
             assert!(!p06.command_palette.is_empty());
             assert!(!p06.wake_machine.is_empty());
+        }
+    }
+}
+
+pub struct RecordedDiffStrings {
+    pub open_diff: &'static str,
+    pub diff: &'static str,
+    pub tool_call: &'static str,
+    pub loading: &'static str,
+    pub no_patch: &'static str,
+    pub before: &'static str,
+    pub after: &'static str,
+    pub expand_file: &'static str,
+    pub collapse_file: &'static str,
+    pub toggle_right_panel: &'static str,
+    pub toggle_terminal: &'static str,
+    pub truncated: &'static str,
+    pub content_without_diff: &'static str,
+}
+
+const RECORDED_DIFF_EN: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Open diff",
+    diff: "Diff",
+    tool_call: "Tool call",
+    loading: "Loading diff…",
+    no_patch: "No patch available for this selection.",
+    before: "Recorded content before",
+    after: "Recorded content after",
+    expand_file: "Expand {path}",
+    collapse_file: "Collapse {path}",
+    toggle_right_panel: "Toggle right panel",
+    toggle_terminal: "Toggle terminal drawer",
+    truncated: "This preview exceeds the size limit. Changes shown are incomplete.",
+    content_without_diff: "The provider recorded file content without a diff.",
+};
+
+const RECORDED_DIFF_ES: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Abrir diff",
+    diff: "Diff",
+    tool_call: "Llamada a herramienta",
+    loading: "Cargando el diff…",
+    no_patch: "No hay ningún parche disponible para esta selección.",
+    before: "Contenido registrado antes",
+    after: "Contenido registrado después",
+    expand_file: "Expandir {path}",
+    collapse_file: "Contraer {path}",
+    toggle_right_panel: "Mostrar u ocultar el panel derecho",
+    toggle_terminal: "Mostrar u ocultar el panel de terminal",
+    truncated: "Esta vista previa supera el límite de tamaño. Los cambios mostrados están incompletos.",
+    content_without_diff: "El proveedor registró el contenido del archivo sin un diff.",
+};
+
+const RECORDED_DIFF_FR: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Ouvrir le diff",
+    diff: "Diff",
+    tool_call: "Appel d’outil",
+    loading: "Chargement du diff…",
+    no_patch: "Aucun patch disponible pour cette sélection.",
+    before: "Contenu enregistré avant",
+    after: "Contenu enregistré après",
+    expand_file: "Développer {path}",
+    collapse_file: "Réduire {path}",
+    toggle_right_panel: "Afficher/masquer le panneau de droite",
+    toggle_terminal: "Afficher/masquer le tiroir du terminal",
+    truncated: "Cet aperçu dépasse la taille limite. Les modifications affichées sont incomplètes.",
+    content_without_diff: "Le fournisseur a enregistré le contenu du fichier sans diff.",
+};
+
+const RECORDED_DIFF_DE: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Diff öffnen",
+    diff: "Diff",
+    tool_call: "Tool-Aufruf",
+    loading: "Diff wird geladen…",
+    no_patch: "Für diese Auswahl ist kein Patch verfügbar.",
+    before: "Aufgezeichneter Inhalt vorher",
+    after: "Aufgezeichneter Inhalt nachher",
+    expand_file: "{path} ausklappen",
+    collapse_file: "{path} einklappen",
+    toggle_right_panel: "Rechtes Panel umschalten",
+    toggle_terminal: "Terminalbereich umschalten",
+    truncated: "Diese Vorschau überschreitet das Größenlimit. Die angezeigten Änderungen sind unvollständig.",
+    content_without_diff: "Der Anbieter hat Dateiinhalt ohne Diff aufgezeichnet.",
+};
+
+const RECORDED_DIFF_PT_BR: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Abrir diff",
+    diff: "Diff",
+    tool_call: "Chamada de ferramenta",
+    loading: "Carregando o diff…",
+    no_patch: "Nenhum patch disponível para esta seleção.",
+    before: "Conteúdo gravado antes",
+    after: "Conteúdo gravado depois",
+    expand_file: "Expandir {path}",
+    collapse_file: "Recolher {path}",
+    toggle_right_panel: "Alternar painel direito",
+    toggle_terminal: "Alternar gaveta do terminal",
+    truncated: "Esta pré-visualização excede o limite de tamanho. As alterações mostradas estão incompletas.",
+    content_without_diff: "O provedor gravou o conteúdo do arquivo sem um diff.",
+};
+
+const RECORDED_DIFF_SV: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Öppna diff",
+    diff: "Diff",
+    tool_call: "Verktygsanrop",
+    loading: "Läser in diff…",
+    no_patch: "Ingen patch tillgänglig för den här markeringen.",
+    before: "Inspelat innehåll före",
+    after: "Inspelat innehåll efter",
+    expand_file: "Fäll ut {path}",
+    collapse_file: "Fäll ihop {path}",
+    toggle_right_panel: "Växla högerpanelen",
+    toggle_terminal: "Växla terminallådan",
+    truncated: "Den här förhandsvisningen överskrider storleksgränsen. Ändringarna som visas är ofullständiga.",
+    content_without_diff: "Leverantören sparade filinnehåll utan diff.",
+};
+
+const RECORDED_DIFF_RU: RecordedDiffStrings = RecordedDiffStrings {
+    open_diff: "Открыть дифф",
+    diff: "Дифф",
+    tool_call: "Вызов инструмента",
+    loading: "Загрузка диффа…",
+    no_patch: "Для этого выбора нет патча.",
+    before: "Записанное содержимое до",
+    after: "Записанное содержимое после",
+    expand_file: "Развернуть {path}",
+    collapse_file: "Свернуть {path}",
+    toggle_right_panel: "Показать/скрыть правую панель",
+    toggle_terminal: "Показать/скрыть панель терминала",
+    truncated: "Предпросмотр превышает лимит размера. Изменения показаны не полностью.",
+    content_without_diff: "Провайдер записал содержимое файла без диффа.",
+};
+
+#[cfg(test)]
+mod recorded_diff_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_diff_uses_localized_labels_with_file_placeholders() {
+        for &locale in Locale::ALL {
+            let messages = locale.recorded_diff();
+            assert!(!messages.open_diff.is_empty());
+            assert!(!messages.tool_call.is_empty());
+            assert!(messages.expand_file.contains("{path}"));
+            assert!(messages.collapse_file.contains("{path}"));
         }
     }
 }

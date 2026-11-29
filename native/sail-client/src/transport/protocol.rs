@@ -50,6 +50,7 @@ enum RequestKind {
     ForceStopThread,
     GetTurnItem {
         thread_id: String,
+        item_id: String,
     },
     SearchProjectEntries {
         query_id: u64,
@@ -428,8 +429,10 @@ impl RpcProtocolDriver {
         let mut step = DriverStep::default();
         let req_id = self.alloc_id();
         let payload = build_get_turn_item_payload(&thread_id, &item_id);
-        self.in_flight
-            .insert(req_id.clone(), RequestKind::GetTurnItem { thread_id });
+        self.in_flight.insert(
+            req_id.clone(),
+            RequestKind::GetTurnItem { thread_id, item_id },
+        );
         step.outbound
             .push(ClientFrame::request(req_id, METHOD_GET_TURN_ITEM, payload));
         step
@@ -1172,16 +1175,28 @@ impl RpcProtocolDriver {
                     });
                 }
             },
-            RequestKind::GetTurnItem { thread_id } => {
-                if let RpcExit::Success { value } = exit {
-                    let item_val = value.get("item").cloned().unwrap_or(value);
-                    if let Ok(item) = serde_json::from_value::<TurnItem>(item_val) {
+            RequestKind::GetTurnItem { thread_id, item_id } => {
+                if let RpcExit::Success { value } = &exit {
+                    let item_val = value.get("item").unwrap_or(value);
+                    if let Ok(item) = serde_json::from_value::<TurnItem>(item_val.clone())
+                        && item.id == item_id
+                        && item.thread_id == thread_id
+                    {
                         step.events.push(TransportEvent::TurnItemLoaded {
-                            thread_id,
+                            thread_id: thread_id.clone(),
                             item: Box::new(item),
                         });
+                        return;
                     }
                 }
+                let message = RpcFailure::from_exit(&exit)
+                    .map(|failure| failure.display_message())
+                    .unwrap_or_else(|| "No recorded item is available.".to_owned());
+                step.events.push(TransportEvent::TurnItemLoadFailed {
+                    thread_id,
+                    item_id,
+                    message,
+                });
             }
             RequestKind::SearchProjectEntries { query_id } => {
                 if let RpcExit::Success { value } = exit {
@@ -1428,6 +1443,54 @@ mod tests {
         for frame in decode_server_frames(&auth_exit.to_string()).unwrap() {
             let step = driver.on_server_frame(frame);
             assert_eq!(step.fatal_auth_error.as_deref(), Some("Session revoked"));
+        }
+    }
+
+    #[test]
+    fn turn_item_detail_replies_are_bound_to_the_requested_item() {
+        let mut driver = RpcProtocolDriver::new(Some("t1".to_owned()), "web");
+        let _ = driver.on_socket_open();
+        for (item, expected) in [
+            (
+                json!({"id":"file-1","threadId":"t1","type":"file_change","fileName":"sample.ts","diffStr":"@@ -1 +1 @@\n-a\n+b"}),
+                true,
+            ),
+            (
+                json!({"id":"file-2","threadId":"t1","type":"file_change","fileName":"other.ts"}),
+                false,
+            ),
+            (
+                json!({"id":"file-1","threadId":"other","type":"file_change","fileName":"other.ts"}),
+                false,
+            ),
+            (Value::Null, false),
+        ] {
+            let request = driver.load_turn_item("t1".to_owned(), "file-1".to_owned());
+            let ClientFrame::Request {
+                id, tag, payload, ..
+            } = &request.outbound[0]
+            else {
+                panic!("expected request")
+            };
+            assert_eq!(tag, METHOD_GET_TURN_ITEM);
+            assert_eq!(payload["threadId"], "t1");
+            assert_eq!(payload["itemId"], "file-1");
+            let reply = json!({"_tag":"Exit","requestId":id,"exit":{"_tag":"Success","value":{"item":item}}});
+            let step = driver.on_server_frame(
+                decode_server_frames(&reply.to_string())
+                    .unwrap()
+                    .pop()
+                    .unwrap(),
+            );
+            if expected {
+                assert!(
+                    matches!(step.events.first(), Some(TransportEvent::TurnItemLoaded { thread_id, item }) if thread_id == "t1" && item.id == "file-1" && item.diff_str.is_some())
+                );
+            } else {
+                assert!(
+                    matches!(step.events.first(), Some(TransportEvent::TurnItemLoadFailed { thread_id, item_id, .. }) if thread_id == "t1" && item_id == "file-1")
+                );
+            }
         }
     }
 

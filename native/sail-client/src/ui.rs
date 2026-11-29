@@ -654,10 +654,17 @@ pub struct ChatApp {
     pub(crate) active_secret_field_index: usize,
     pub(crate) boats_subscribed: bool,
     pub(crate) scheduled_tasks_subscribed: bool,
+    pub(crate) recorded_diff_target: Option<crate::diff_panel::RecordedDiffTarget>,
+    pub(crate) recorded_diff_expanded: std::collections::HashSet<usize>,
+    pub(crate) recorded_diff_error: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ChatApp {
+    pub(crate) fn experimental_recorded_diff_enabled(&self) -> bool {
+        self.config.experimental_recorded_diff
+    }
+
     pub fn new(config: ClientLaunchConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let incumbent_base = config.parsed_incumbent_url();
         let initial_thread = config.thread_id.clone();
@@ -926,6 +933,9 @@ impl ChatApp {
             active_secret_field_index: 0,
             boats_subscribed: false,
             scheduled_tasks_subscribed: false,
+            recorded_diff_target: None,
+            recorded_diff_expanded: Default::default(),
+            recorded_diff_error: None,
             _subscriptions: vec![
                 sub_composer,
                 sub_credential,
@@ -1544,6 +1554,20 @@ impl ChatApp {
             }
             TransportEvent::TurnItemLoaded { thread_id, item } => {
                 self.state.apply_loaded_turn_item(&thread_id, *item);
+            }
+            TransportEvent::TurnItemLoadFailed {
+                thread_id,
+                item_id,
+                message,
+            } => {
+                if self.state.selected_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.state.loading_turn_items.remove(&item_id);
+                    if self.recorded_diff_target.as_ref().is_some_and(|target| {
+                        target.scope.thread_id == thread_id && target.item_id == item_id
+                    }) {
+                        self.recorded_diff_error = Some(message);
+                    }
+                }
             }
             TransportEvent::OlderHistoryLoaded {
                 thread_id,
@@ -2212,9 +2236,16 @@ impl ChatApp {
             return;
         };
         if self.state.loading_turn_items.insert(item_id.clone()) {
-            let _ = self
+            if self
                 .transport_tx
-                .unbounded_send(TransportCommand::LoadTurnItem { thread_id, item_id });
+                .unbounded_send(TransportCommand::LoadTurnItem {
+                    thread_id,
+                    item_id: item_id.clone(),
+                })
+                .is_err()
+            {
+                self.state.loading_turn_items.remove(&item_id);
+            }
             cx.notify();
         }
     }
@@ -2809,7 +2840,7 @@ impl ChatApp {
         )
     }
 
-    fn open_incumbent(&mut self, feature: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn open_incumbent(&mut self, feature: Option<&str>, cx: &mut Context<Self>) {
         let Some(url) = self.fallback_url(feature) else {
             self.state.error_banner = Some("No incumbent Sail URL is configured.".to_owned());
             cx.notify();
@@ -6844,15 +6875,18 @@ impl Render for ChatApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_1()
                                     .items_center()
                                     .gap_3()
                                     .min_w_0()
+                                    .overflow_hidden()
                                     .when_some(project_title, |el, proj| {
                                         el.child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap_1p5()
+                                                .min_w_0()
                                                 .child(render_project_monogram(
                                                     &proj,
                                                     14.,
@@ -6861,6 +6895,8 @@ impl Render for ChatApp {
                                                 ))
                                                 .child(
                                                     div()
+                                                        .min_w_0()
+                                                        .truncate()
                                                         .text_size(px(14.))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(palette.fg_muted))
@@ -6879,6 +6915,8 @@ impl Render for ChatApp {
                                             .id("thread-heading")
                                             .role(Role::Heading)
                                             .aria_label(title.clone())
+                                            .min_w_0()
+                                            .truncate()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_size(px(14.))
                                             .text_color(rgb(palette.fg_primary))
@@ -6931,6 +6969,7 @@ impl Render for ChatApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_shrink_0()
                                     .items_center()
                                     .gap_1()
                                     .when(has_selection, |bar| {
@@ -7005,48 +7044,63 @@ impl Render for ChatApp {
                                             }))
                                             .child(icon(ICON_SQUARE_MENU, 16., palette.fg_muted)),
                                     )
-                                    .child(
-                                        div()
-                                            .id("header-terminal-btn")
-                                            .role(Role::Button)
-                                            .aria_label("Toggle terminal drawer")
-                                            .w(px(28.))
-                                            .h(px(28.))
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_incumbent(Some("terminal"), cx);
-                                            }))
-                                            .child(icon(ICON_PANEL_BOTTOM, 16., palette.fg_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("header-diff-btn")
-                                            .role(Role::Button)
-                                            .aria_label("Toggle right panel")
-                                            .w(px(28.))
-                                            .h(px(28.))
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_incumbent(Some("diff"), cx);
-                                            }))
-                                            .child(icon(ICON_PANEL_RIGHT, 16., palette.fg_muted)),
-                                    )
+                                    .when(self.recorded_diff().is_none(), |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("header-terminal-btn")
+                                                .role(Role::Button)
+                                                .aria_label("Toggle terminal drawer")
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_incumbent(Some("terminal"), cx);
+                                                }))
+                                                .child(icon(
+                                                    ICON_PANEL_BOTTOM,
+                                                    16.,
+                                                    palette.fg_muted,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("header-diff-btn")
+                                                .role(Role::Button)
+                                                .aria_label("Toggle right panel")
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.recorded_diff().is_some() {
+                                                        this.recorded_diff_target = None;
+                                                        cx.notify();
+                                                    } else {
+                                                        this.open_incumbent(Some("diff"), cx);
+                                                    }
+                                                }))
+                                                .child(icon(
+                                                    ICON_PANEL_RIGHT,
+                                                    16.,
+                                                    palette.fg_muted,
+                                                )),
+                                        )
+                                    })
                                     .when_some(
                                         self.render_window_controls(window, palette),
                                         |bar, controls| bar.child(controls),
@@ -7106,6 +7160,10 @@ impl Render for ChatApp {
                     .child(self.render_composer_dock(palette, cx))
                     .into_any_element()
             })
+            .when_some(
+                self.render_recorded_diff(window, palette, cx),
+                |root, panel| root.child(panel),
+            )
             .child(self.render_sidebar_control("sidebar-toggle-btn", window, palette, cx))
             .when_some(
                 self.render_notification_toasts(palette, cx),

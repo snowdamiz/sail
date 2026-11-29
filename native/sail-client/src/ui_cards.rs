@@ -1442,12 +1442,15 @@ fn render_file_change_row(
     cx: &mut Context<ChatApp>,
 ) -> AnyElement {
     let s = app.state.locale.strings();
+    let recorded_target = app.recorded_diff_target_for(&item.id);
+    let native_inspector = recorded_target.is_some();
+    let recorded_labels = app.state.locale.recorded_diff();
     let diff_lines = parse_diff_lines(
         item.diff_str.as_deref(),
         item.old_str.as_deref(),
         item.new_str.as_deref(),
     );
-    let default_open = !diff_lines.is_empty() && diff_lines.len() <= 24;
+    let default_open = !native_inspector && !diff_lines.is_empty() && diff_lines.len() <= 24;
     let toggled = app.state.expanded_items.contains(&item.id);
     let expanded = if default_open { !toggled } else { toggled };
     let item_id = item.id.clone();
@@ -1456,6 +1459,12 @@ fn render_file_change_row(
         .clone()
         .or_else(|| item.title.clone())
         .unwrap_or_else(|| "File change".to_owned());
+    let file_name = if native_inspector {
+        crate::diff_panel::workspace_relative_label(&file_name, app.state.active_thread_cwd())
+    } else {
+        file_name
+    };
+    let inspector_file_name = file_name.clone();
     let additions = item.additions.unwrap_or_else(|| {
         diff_lines
             .iter()
@@ -1478,7 +1487,7 @@ fn render_file_change_row(
         div()
             .id(("toggle-diff", index))
             .role(Role::Button)
-            .aria_label(format!("Diff {file_name}"))
+            .aria_label(format!("{} {file_name}", recorded_labels.diff))
             .w_full()
             .min_h(px(26.))
             .px_0p5()
@@ -1550,7 +1559,7 @@ fn render_file_change_row(
                     .flex()
                     .items_center()
                     .gap_1()
-                    .when(!diff_copy.is_empty(), |el| {
+                    .when(!native_inspector && !diff_copy.is_empty(), |el| {
                         el.child(
                             ghost_icon_btn_style(
                                 div()
@@ -1582,7 +1591,46 @@ fn render_file_change_row(
             ),
     );
 
-    if expanded && !diff_lines.is_empty() {
+    if expanded && let Some(target) = recorded_target {
+        row = row.child(
+            work_log_detail_box(palette)
+                .px_2()
+                .py_2()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_size(px(12.))
+                        .text_color(rgb(palette.fg_muted))
+                        .child(inspector_file_name),
+                )
+                .child(
+                    div()
+                        .id(("open-recorded-diff", index))
+                        .role(Role::Button)
+                        .aria_label(recorded_labels.open_diff)
+                        .h(px(24.))
+                        .px_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(rgb(palette.border_subtle))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.open_recorded_diff(target.clone(), cx);
+                        }))
+                        .child(recorded_labels.open_diff),
+                ),
+        );
+    } else if expanded && !diff_lines.is_empty() {
         let mut diff_body = work_log_detail_box(palette)
             .py_1()
             .font_family(MONO_FONT)
