@@ -75,11 +75,11 @@ impl ChatApp {
         let selected_idx = self.state.palette_selected_index;
         let results = self.state.palette_results.clone();
 
-        // Exact Electron `DIALOG_BACKDROP_CLASS` (`bg-background/64` dark, `bg-background/60` light)
+        // Match Electron's dimmed blurred `DIALOG_BACKDROP_CLASS` scrim
         let backdrop_bg = if palette.is_dark {
-            rgba(0x000000a3)
+            rgba(0x000000d9)
         } else {
-            rgba(0xfcfcfc99)
+            rgba(0xfcfcfcd4)
         };
         let highlight_bg = if palette.is_dark {
             rgba(0xffffff17)

@@ -288,13 +288,21 @@ pub fn parse_created_worktree(value: &Value) -> Option<VcsWorktreeEntry> {
 pub struct BoatMachineEntry {
     pub id: String,
     pub name: String,
-    /// `"running"`, `"sleeping"`, `"waking"`, `"stopped"`, `"error"`
+    /// `"running"`, `"idle"`, `"working"`, `"sleeping"`, `"asleep"`, `"waking"`, `"stopped"`, `"error"`
     #[serde(default)]
     pub status: String,
     #[serde(default)]
     pub provider: Option<String>,
     #[serde(default)]
     pub region: Option<String>,
+    #[serde(default)]
+    pub size: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub hourly_label: Option<String>,
+    #[serde(default)]
+    pub project_count: usize,
     #[serde(default)]
     pub environment_id: Option<String>,
     #[serde(default)]
@@ -305,6 +313,15 @@ pub struct BoatMachineEntry {
     pub keep_awake: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoatCostsSummary {
+    pub today_label: String,
+    pub month_label: String,
+    pub starts_today: u32,
+    pub starts_limit: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BoatStreamEvent {
     Status {
@@ -313,6 +330,7 @@ pub enum BoatStreamEvent {
     },
     State {
         machines: Vec<BoatMachineEntry>,
+        costs: Option<BoatCostsSummary>,
     },
     Unknown,
 }
@@ -340,6 +358,33 @@ impl BoatStreamEvent {
             }
             "state" => {
                 let state = value.get("state").unwrap_or(value);
+                let size_hourly: std::collections::HashMap<String, f64> = state
+                    .get("sizes")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|s| {
+                                let id = s.get("id").and_then(Value::as_str)?.to_owned();
+                                let hourly = s.get("hourly").and_then(Value::as_f64)?;
+                                Some((id, hourly))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let costs = state.get("costs").and_then(|c| {
+                    let today = c.get("today").and_then(Value::as_f64)?;
+                    let month = c.get("month").and_then(Value::as_f64)?;
+                    let starts_today =
+                        c.get("startsToday").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    let starts_limit =
+                        c.get("startsLimit").and_then(Value::as_u64).unwrap_or(0) as u32;
+                    Some(BoatCostsSummary {
+                        today_label: format!("${today:.2}"),
+                        month_label: format!("${month:.2}"),
+                        starts_today,
+                        starts_limit,
+                    })
+                });
                 let machines = state
                     .get("machines")
                     .and_then(Value::as_array)
@@ -358,6 +403,23 @@ impl BoatStreamEvent {
                                     .and_then(Value::as_str)
                                     .unwrap_or("unknown")
                                     .to_owned();
+                                let size = m
+                                    .get("size")
+                                    .and_then(Value::as_str)
+                                    .map(ToOwned::to_owned);
+                                let hourly_label = size
+                                    .as_deref()
+                                    .and_then(|s| size_hourly.get(s).copied())
+                                    .map(|h| format!("${h:.2}/hr"));
+                                let detail = m
+                                    .get("detail")
+                                    .and_then(Value::as_str)
+                                    .filter(|d| !d.trim().is_empty())
+                                    .map(ToOwned::to_owned);
+                                let project_count = m
+                                    .get("projects")
+                                    .and_then(Value::as_array)
+                                    .map_or(0, Vec::len);
                                 Some(BoatMachineEntry {
                                     id,
                                     name,
@@ -370,6 +432,10 @@ impl BoatStreamEvent {
                                         .get("region")
                                         .and_then(Value::as_str)
                                         .map(ToOwned::to_owned),
+                                    size,
+                                    detail,
+                                    hourly_label,
+                                    project_count,
                                     environment_id: m
                                         .get("environmentId")
                                         .and_then(Value::as_str)
@@ -384,6 +450,7 @@ impl BoatStreamEvent {
                                         .map(ToOwned::to_owned),
                                     keep_awake: m
                                         .get("keepAwake")
+                                        .or_else(|| m.get("keepAwakeForever"))
                                         .and_then(Value::as_bool)
                                         .unwrap_or(false),
                                 })
@@ -391,7 +458,7 @@ impl BoatStreamEvent {
                             .collect()
                     })
                     .unwrap_or_default();
-                Self::State { machines }
+                Self::State { machines, costs }
             }
             _ => Self::Unknown,
         }

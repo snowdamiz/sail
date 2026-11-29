@@ -1,13 +1,17 @@
 //! Settings sections for `/settings/projects` and `/settings/worktrees` matching Electron Sail's
-//! `SettingsGroup` divided-row styling inside `AppRouteModal`.
+//! `WorktreesSettingsPanel`, `StorageSettings`, `BranchNamingSettings`, and `SettingsGroup`.
 
 use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px, rgb};
+use serde_json::json;
 
-use crate::icons::{ICON_GIT_FORK, ICON_PLUS, icon};
+use crate::icons::{ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_GIT_FORK, ICON_PLUS, icon};
 use crate::state::SettingsSection;
 use crate::theme::ThemePalette;
 use crate::ui::ChatApp;
 use crate::ui_cards::render_project_monogram;
+use crate::ui_settings::{
+    settings_input_box, settings_row, settings_section, settings_select, settings_switch,
+};
 
 impl ChatApp {
     /// Renders `/settings/projects` inside `AppRouteModal` using Electron's `SettingsGroup` card.
@@ -209,78 +213,295 @@ impl ChatApp {
             .into_any_element()
     }
 
-    /// Renders `/settings/worktrees` inside `AppRouteModal` using Electron's `SettingsGroup` card.
+    /// Renders `/settings/worktrees` matching Electron Sail's exact `WorktreesSettingsPanel`:
+    /// `Creation`, `Branches`, and `Cleanup` sections, plus active worktrees when present.
     pub(crate) fn render_settings_worktrees(
         &self,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let projects = self.state.shell.projects.clone();
-        let selected_id = self
+        let start_from_origin = self
             .state
-            .selected_project_id
-            .clone()
-            .or_else(|| projects.first().map(|p| p.id.clone()));
+            .synced_pref_bool("newWorktreesStartFromOrigin", false);
+        let branch_naming_mode = self.state.synced_pref_str("branchNamingMode", "static");
+        let branch_naming_label = match branch_naming_mode.as_str() {
+            "semantic" => "Semantic prefix",
+            "custom" => "Custom instructions",
+            _ => "Static prefix",
+        };
+        let next_branch_mode = match branch_naming_mode.as_str() {
+            "static" => "semantic",
+            "semantic" => "custom",
+            _ => "static",
+        };
+        let branch_prefix = self.state.synced_pref_str("branchNamePrefix", "t3");
+        let worktrees_dir = self.state.synced_pref_str("worktreesDirectory", "");
+        let worktrees_dir_empty = worktrees_dir.is_empty();
+        let branch_prefix_empty = branch_prefix.is_empty();
+        let delete_with_threads = self
+            .state
+            .synced_pref_bool("worktreeCleanupDeleteWithDeletedThreads", true);
+        let delete_merged = self
+            .state
+            .synced_pref_bool("worktreeCleanupDeleteMerged", false);
+        let delete_inactive = self
+            .state
+            .synced_pref_bool("worktreeCleanupInactiveEnabled", false);
+        let init_submodules = self
+            .state
+            .synced_pref_bool("worktreeInitSubmodules", false);
+        let advanced_open = self.state.worktree_advanced_open;
 
-        let mut root = div().flex().flex_col().gap_5();
-
-        if projects.len() > 1 {
-            let mut switcher = div().flex().flex_wrap().items_center().gap_1p5();
-            for proj in &projects {
-                let active = selected_id.as_deref() == Some(proj.id.as_str());
-                let pid = proj.id.clone();
-                let cwd = proj.workspace_root.clone();
-                switcher = switcher.child(
+        // Section 1: Creation (`WorktreesSettings.tsx`)
+        let mut creation_rows = vec![
+            settings_row(
+                "Worktree location",
+                Some(
+                    "Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.",
+                ),
+                None,
+                settings_input_box(
+                    "worktree-location-input",
+                    "Worktree location",
+                    200.0,
+                    if worktrees_dir.is_empty() {
+                        "Default".to_owned()
+                    } else {
+                        worktrees_dir
+                    },
+                    worktrees_dir_empty,
+                    palette,
+                ),
+                palette,
+            ),
+            settings_row(
+                "Start new worktrees from remote by default",
+                Some(
+                    "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing.",
+                ),
+                None,
+                settings_switch(
+                    "worktree-start-from-origin",
+                    "Start new worktrees from remote by default",
+                    start_from_origin,
+                    palette,
+                    cx.listener(move |this, _ev, _w, cx| {
+                        this.set_synced_preference(
+                            "newWorktreesStartFromOrigin",
+                            json!(!start_from_origin),
+                            cx,
+                        );
+                    }),
+                ),
+                palette,
+            ),
+            // Exact Electron `AdvancedSettings` disclosure row
+            div()
+                .id("worktree-advanced-toggle")
+                .role(Role::Button)
+                .aria_label("Advanced")
+                .px_4()
+                .py_3()
+                .flex()
+                .items_center()
+                .gap_2()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                .on_click(cx.listener(|this, _ev, _w, cx| {
+                    this.state.worktree_advanced_open = !this.state.worktree_advanced_open;
+                    cx.notify();
+                }))
+                .child(icon(
+                    if advanced_open {
+                        ICON_CHEVRON_DOWN
+                    } else {
+                        ICON_CHEVRON_RIGHT
+                    },
+                    13.0,
+                    palette.fg_muted,
+                ))
+                .child(
                     div()
-                        .id(format!("wt-project-pill-{}", proj.id))
-                        .role(Role::Button)
-                        .aria_label(proj.title.clone())
-                        .h(px(28.0))
-                        .px_2p5()
-                        .rounded(px(7.0))
-                        .border_1()
-                        .border_color(rgb(if active {
-                            palette.border_strong
-                        } else {
-                            palette.border_input
-                        }))
-                        .bg(rgb(if active {
-                            palette.bg_row_selected
-                        } else {
-                            palette.bg_card
-                        }))
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.fg_muted))
+                        .child("Advanced"),
+                )
+                .into_any_element(),
+        ];
+        if advanced_open {
+            creation_rows.push(settings_row(
+                "Initialize Git submodules",
+                Some("Automatically initialize and update submodules inside new worktrees."),
+                None,
+                settings_switch(
+                    "worktree-init-submodules",
+                    "Initialize Git submodules",
+                    init_submodules,
+                    palette,
+                    cx.listener(move |this, _ev, _w, cx| {
+                        this.set_synced_preference(
+                            "worktreeInitSubmodules",
+                            json!(!init_submodules),
+                            cx,
+                        );
+                    }),
+                ),
+                palette,
+            ));
+        }
+        let creation_section = settings_section("Creation", None, None, creation_rows, palette);
+
+        // Section 2: Branches (`BranchNamingSettings.tsx`)
+        let mut branch_rows = vec![settings_row(
+            "Worktree branch naming",
+            Some("Choose how new worktree branches are named from your first message."),
+            None,
+            settings_select(
+                "worktree-branch-naming-select",
+                "Worktree branch naming",
+                168.0,
+                branch_naming_label,
+                palette,
+                cx.listener(move |this, _ev, _w, cx| {
+                    this.set_synced_preference("branchNamingMode", json!(next_branch_mode), cx);
+                }),
+            ),
+            palette,
+        )];
+        if branch_naming_mode == "static" {
+            branch_rows.push(settings_row(
+                "Branch prefix",
+                Some("For example, t3 or t3/ produces t3/add-search. Leave empty for no prefix."),
+                None,
+                settings_input_box(
+                    "worktree-branch-prefix-input",
+                    "Branch prefix",
+                    168.0,
+                    if branch_prefix.is_empty() {
+                        "No prefix".to_owned()
+                    } else {
+                        branch_prefix
+                    },
+                    branch_prefix_empty,
+                    palette,
+                ),
+                palette,
+            ));
+        }
+        let branches_section = settings_section("Branches", None, None, branch_rows, palette);
+
+        // Section 3: Cleanup (`StorageSettings.tsx`)
+        let cleanup_section = settings_section(
+            "Cleanup",
+            None,
+            None,
+            vec![
+                settings_row(
+                    "Delete worktrees with deleted threads",
+                    Some(
+                        "Remove unused worktrees when active or archived threads are deleted. Worktrees with local changes are kept.",
+                    ),
+                    None,
+                    settings_switch(
+                        "worktree-cleanup-deleted-threads",
+                        "Delete worktrees with deleted threads",
+                        delete_with_threads,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.set_synced_preference(
+                                "worktreeCleanupDeleteWithDeletedThreads",
+                                json!(!delete_with_threads),
+                                cx,
+                            );
+                        }),
+                    ),
+                    palette,
+                ),
+                settings_row(
+                    "Delete merged worktrees",
+                    Some(
+                        "Remove worktrees whose pull request is merged and whose commits are included in the default branch.",
+                    ),
+                    None,
+                    settings_switch(
+                        "worktree-cleanup-merged",
+                        "Delete merged worktrees",
+                        delete_merged,
+                        palette,
+                        cx.listener(move |this, _ev, _w, cx| {
+                            this.set_synced_preference(
+                                "worktreeCleanupDeleteMerged",
+                                json!(!delete_merged),
+                                cx,
+                            );
+                        }),
+                    ),
+                    palette,
+                ),
+                settings_row(
+                    "Delete inactive worktrees",
+                    Some(
+                        "Remove worktrees after their threads have been inactive for this many days. Branches and thread history are kept.",
+                    ),
+                    None,
+                    div()
                         .flex()
                         .items_center()
-                        .gap_1p5()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            FontWeight::MEDIUM
-                        } else {
-                            FontWeight::NORMAL
-                        })
-                        .text_color(rgb(if active {
-                            palette.fg_primary
-                        } else {
-                            palette.fg_secondary
-                        }))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                            this.select_project_for_worktrees(pid.clone(), cwd.clone(), cx);
-                        }))
-                        .child(render_project_monogram(
-                            &proj.title,
-                            14.0,
-                            palette.bg_card,
+                        .gap_2p5()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.fg_muted))
+                                .child(if delete_inactive { "8 days" } else { "Off" }),
+                        )
+                        .child(settings_switch(
+                            "worktree-cleanup-inactive",
+                            "Delete inactive worktrees",
+                            delete_inactive,
                             palette,
+                            cx.listener(move |this, _ev, _w, cx| {
+                                this.set_synced_preference(
+                                    "worktreeCleanupInactiveEnabled",
+                                    json!(!delete_inactive),
+                                    cx,
+                                );
+                            }),
                         ))
-                        .child(proj.title.clone()),
-                );
-            }
-            root = root.child(switcher);
+                        .into_any_element(),
+                    palette,
+                ),
+            ],
+            palette,
+        );
+
+        let selected_cwd = self
+            .state
+            .selected_project_id
+            .as_deref()
+            .and_then(|id| self.state.shell.projects.iter().find(|p| p.id == id))
+            .or_else(|| self.state.shell.projects.first())
+            .map(|p| p.workspace_root.as_str());
+        let has_extra_worktrees = selected_cwd.is_some_and(|cwd| {
+            self.state
+                .vcs_worktrees_by_cwd
+                .get(cwd)
+                .is_some_and(|wts| wts.iter().any(|w| !w.is_main && w.path != cwd))
+        }) || self.state.worktree_status.is_some();
+
+        let mut root = div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(creation_section)
+            .child(branches_section)
+            .child(cleanup_section);
+
+        if has_extra_worktrees {
+            root = root.child(self.render_worktrees_group(palette, cx));
         }
 
-        root.child(self.render_worktrees_group(palette, cx))
-            .into_any_element()
+        root.into_any_element()
     }
 
     fn render_worktrees_group(&self, palette: ThemePalette, cx: &mut Context<Self>) -> AnyElement {

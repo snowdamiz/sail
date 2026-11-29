@@ -6251,7 +6251,6 @@ impl ChatApp {
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let s = self.state.locale.strings();
         let host_context = if !self.state.server_label.is_empty() {
             Some(self.state.server_label.clone())
         } else if !self.state.active_server_url.is_empty() {
@@ -6436,13 +6435,32 @@ impl ChatApp {
                                                     }))
                                                     .child("Continue"),
                                             )
-                                            .child(self.fallback_chip(
-                                                "relink-fallback",
-                                                s.open_in_sail,
-                                                None,
-                                                palette,
-                                                cx,
-                                            )),
+                                            .child(
+                                                div()
+                                                    .id("pair-reload-app")
+                                                    .role(Role::Button)
+                                                    .aria_label("Reload app")
+                                                    .h(px(32.))
+                                                    .px_3()
+                                                    .rounded(px(8.))
+                                                    .border_1()
+                                                    .border_color(rgb(palette.border_input))
+                                                    .bg(rgb(palette.bg_canvas))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_size(px(13.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(rgb(palette.fg_primary))
+                                                    .cursor_pointer()
+                                                    .hover(move |st| {
+                                                        st.bg(rgb(palette.bg_row_hover))
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                                        this.retry_now(cx);
+                                                    }))
+                                                    .child("Reload app"),
+                                            ),
                                     ),
                             )
                             // Helper footer matching `PairingRouteSurface` (`mt-6 rounded-lg border border-border/70 bg-background/55 px-3 py-3 text-xs text-muted-foreground`)
@@ -6456,9 +6474,10 @@ impl ChatApp {
                                     .border_color(rgb(palette.border_subtle))
                                     .bg(rgb(palette.bg_canvas))
                                     .text_size(px(12.))
+                                    .line_height(px(18.))
                                     .text_color(rgb(palette.fg_muted))
                                     .child(
-                                        "Paste a one-time pairing token or bearer secret issued by this host to restore your session.",
+                                        "This environment accepts one-time pairing tokens. Pairing links can open this page directly, or you can paste the token here.",
                                     ),
                             ),
                     ),

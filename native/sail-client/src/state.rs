@@ -34,7 +34,8 @@ use crate::wire::{
     ThreadStreamItem, TurnItem, VisibleTurnItem,
 };
 use crate::wire_p06::{
-    BoatMachineEntry, BoatStreamEvent, ScheduledTaskEntry, ScheduledTaskStreamEvent,
+    BoatCostsSummary, BoatMachineEntry, BoatStreamEvent, ScheduledTaskEntry,
+    ScheduledTaskStreamEvent,
     ServerConfigSnapshot, ServerConfigStreamItem, VcsRefEntry, VcsWorktreeEntry,
 };
 
@@ -1073,6 +1074,13 @@ impl SettingsSection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConnectionsViewMode {
+    #[default]
+    Map,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ActiveModal {
     #[default]
     None,
@@ -1238,6 +1246,9 @@ pub struct ChatState {
     pub workspace_view: WorkspaceView,
     pub active_modal: ActiveModal,
     pub settings_search_query: String,
+    pub connections_view_mode: ConnectionsViewMode,
+    pub selected_env_node: Option<String>,
+    pub worktree_advanced_open: bool,
     pub nav_back_stack: Vec<String>,
     pub nav_forward_stack: Vec<String>,
     pub show_settled_threads: bool,
@@ -1258,6 +1269,7 @@ pub struct ChatState {
     pub worktree_status: Option<String>,
     pub boats_phase: String,
     pub boats_machines: Vec<BoatMachineEntry>,
+    pub boats_costs: Option<BoatCostsSummary>,
     pub boats_error: Option<String>,
     pub boats_waking_machine_id: Option<String>,
     pub forwarded_boat_machine_id: Option<String>,
@@ -1351,6 +1363,9 @@ impl ChatState {
             workspace_view: WorkspaceView::Chat,
             active_modal: ActiveModal::None,
             settings_search_query: String::new(),
+            connections_view_mode: ConnectionsViewMode::Map,
+            selected_env_node: None,
+            worktree_advanced_open: false,
             nav_back_stack: Vec::new(),
             nav_forward_stack: Vec::new(),
             show_settled_threads: false,
@@ -1371,6 +1386,7 @@ impl ChatState {
             worktree_status: None,
             boats_phase: "disabled".to_owned(),
             boats_machines: Vec::new(),
+            boats_costs: None,
             boats_error: None,
             boats_waking_machine_id: None,
             forwarded_boat_machine_id: None,
@@ -2391,13 +2407,19 @@ impl ChatState {
                 self.boats_phase = phase;
                 self.boats_error = error;
             }
-            BoatStreamEvent::State { machines } => {
+            BoatStreamEvent::State { machines, costs } => {
                 self.boats_machines = machines;
+                if costs.is_some() {
+                    self.boats_costs = costs;
+                }
                 if let Some(waking) = &self.boats_waking_machine_id
-                    && self
-                        .boats_machines
-                        .iter()
-                        .any(|m| &m.id == waking && m.status.eq_ignore_ascii_case("running"))
+                    && self.boats_machines.iter().any(|m| {
+                        &m.id == waking
+                            && matches!(
+                                m.status.to_ascii_lowercase().as_str(),
+                                "running" | "idle" | "working"
+                            )
+                    })
                 {
                     self.boats_waking_machine_id = None;
                     self.status_toast = Some(self.locale.p06().boat_ready.to_owned());

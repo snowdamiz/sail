@@ -442,7 +442,7 @@ function startProxy({
                         activeBoatStreamReqId = String(frame.id);
                         sendBoatChunk([
                           { type: "status", status: { phase: "connected", error: null } },
-                          { type: "state", state: { machines: boatFixture.machines } },
+                          { type: "state", state: boatFixture.uiState() },
                         ]);
                         continue;
                       }
@@ -453,24 +453,25 @@ function startProxy({
                         args: frame?.payload?.args ?? null,
                       });
                       if (boatFixture && boatFixture.enabled) {
-                        const machineId = frame?.payload?.args?.machineId;
+                        const machineId =
+                          frame?.payload?.args?.machineId ?? frame?.payload?.args?.id;
                         const machine = boatFixture.machines.find((m) => m.id === machineId);
-                        if (machine && cmd === "start") {
+                        if (machine && (cmd === "start" || cmd === "wake_machine")) {
                           machine.status = "waking";
-                          sendBoatChunk([
-                            { type: "state", state: { machines: boatFixture.machines } },
-                          ]);
+                          machine.state = "waking";
+                          machine.detail = "Waking";
+                          sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
                           setTimeout(() => {
                             machine.status = "running";
-                            sendBoatChunk([
-                              { type: "state", state: { machines: boatFixture.machines } },
-                            ]);
+                            machine.state = "idle";
+                            machine.detail = "Idle";
+                            sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
                           }, 180);
-                        } else if (machine && cmd === "stop") {
+                        } else if (machine && (cmd === "stop" || cmd === "sleep_machine")) {
                           machine.status = "sleeping";
-                          sendBoatChunk([
-                            { type: "state", state: { machines: boatFixture.machines } },
-                          ]);
+                          machine.state = "asleep";
+                          machine.detail = "Asleep";
+                          sendBoatChunk([{ type: "state", state: boatFixture.uiState() }]);
                         }
                         if (client.readyState === WebSocket.OPEN) {
                           client.send(
@@ -949,6 +950,16 @@ async function main() {
         id: "boat-p06-prod",
         name: "Sail Boat Prod (iad)",
         status: "sleeping",
+        state: "asleep",
+        size: "small",
+        detail: "Asleep",
+        countdown: null,
+        paired: true,
+        signedOut: [],
+        projects: [{ id: "proj-alpha", title: "Sail Alpha", repoKey: null, status: null }],
+        keepAwakeUntil: null,
+        keepAwakeForever: false,
+        waiting: false,
         provider: "fly",
         region: "iad",
         environmentId: primary.envId,
@@ -957,6 +968,18 @@ async function main() {
         keepAwake: false,
       },
     ],
+    uiState() {
+      return {
+        setup: "ready",
+        setupBusy: false,
+        account: { identifier: "owner@sail.dev", plan: "pro" },
+        machines: this.machines,
+        costs: { today: 0.12, month: 1.44, startsToday: 1, startsLimit: 50 },
+        settings: { startAtLogin: false },
+        sizes: [{ id: "small", spec: "2 vCPU · 4 GB", hourly: 0.08 }],
+        mcp: { claudeCode: null, codex: null },
+      };
+    },
   };
 
   // Start Direct HTTPS proxy (Primary), Test Relay HTTPS proxy (Primary + 18ms relay hop),
@@ -1726,15 +1749,15 @@ async function main() {
       });
       await sleep(300);
 
+      // Ensure Boat machine is in identical awake/idle state for both Electron and GPUI captures
+      boatFixture.machines[0].status = "running";
+      boatFixture.machines[0].state = "idle";
+      boatFixture.machines[0].detail = "Idle";
+
+      // Capture Electron incumbent on fresh primary server state
       // 1. Main Workspace
       const incWsPath = NodePath.join(rawDir, "parity-inc-workspace.png");
       await inc.page.screenshot({ path: incWsPath });
-      makeSideBySide(
-        incWsPath,
-        NodePath.join(outDir, "project-open.png"),
-        NodePath.join(outDir, "compare-workspace.png"),
-        "Workspace",
-      );
 
       // 2. Command Palette (Meta+K / Control+K + query "Sail Beta")
       const paletteKey = "ControlOrMeta+k";
@@ -1750,12 +1773,6 @@ async function main() {
       await inc.page.screenshot({ path: incPalPath });
       await inc.page.keyboard.press("Escape");
       await sleep(200);
-      makeSideBySide(
-        incPalPath,
-        NodePath.join(outDir, "project-palette.png"),
-        NodePath.join(outDir, "compare-palette.png"),
-        "Command Palette",
-      );
 
       // 3. Settings -> General
       await inc.page.goto(`${directProxy.origin}/settings/general`, {
@@ -1772,12 +1789,6 @@ async function main() {
       await sleep(600);
       const incSettingsConnPath = NodePath.join(rawDir, "parity-inc-settings-connections.png");
       await inc.page.screenshot({ path: incSettingsConnPath });
-      makeSideBySide(
-        incSettingsConnPath,
-        NodePath.join(outDir, "env-direct.png"),
-        NodePath.join(outDir, "compare-settings-connections.png"),
-        "Settings / Connections",
-      );
 
       // 5. Settings -> Worktrees
       await inc.page.goto(`${directProxy.origin}/settings/worktrees`, {
@@ -1786,12 +1797,6 @@ async function main() {
       await sleep(600);
       const incSettingsWtPath = NodePath.join(rawDir, "parity-inc-settings-worktrees.png");
       await inc.page.screenshot({ path: incSettingsWtPath });
-      makeSideBySide(
-        incSettingsWtPath,
-        NodePath.join(outDir, "project-worktree.png"),
-        NodePath.join(outDir, "compare-settings-worktrees.png"),
-        "Settings / Worktrees",
-      );
 
       // 6. Boats workspace route (in-pane right of persistent sidebar)
       await inc.page.goto(`${directProxy.origin}/boats`, {
@@ -1800,12 +1805,6 @@ async function main() {
       await sleep(700);
       const incBoatsPath = NodePath.join(rawDir, "parity-inc-boats.png");
       await inc.page.screenshot({ path: incBoatsPath });
-      makeSideBySide(
-        incBoatsPath,
-        NodePath.join(outDir, "env-boat.png"),
-        NodePath.join(outDir, "compare-boats.png"),
-        "Boats Workspace",
-      );
       await inc.context.close();
 
       // 7. Pair / Relink standalone card (unauthenticated /pair route)
@@ -1820,32 +1819,121 @@ async function main() {
       const incPairPath = NodePath.join(rawDir, "parity-inc-pair.png");
       await pairPage.screenshot({ path: incPairPath });
       await pairCtx.close();
-      makeSideBySide(
-        incPairPath,
-        NodePath.join(outDir, "env-revoke.png"),
-        NodePath.join(outDir, "compare-relink.png"),
-        "Pair / Relink Screen",
-      );
 
-      // Capture GPUI Settings -> General to pair with incSettingsGenPath
-      const gpuiGen = await openWasmChat(browser, directProxy.origin, {
-        credential: primary.mintPairing("p06-parity-gpui-gen"),
+      // Capture Rust/GPUI candidate on the EXACT SAME fresh primary server state
+      const gpuiParity = await openWasmChat(browser, directProxy.origin, {
+        credential: primary.mintPairing("p06-parity-gpui"),
         threadId: alphaThreadId,
         envId: primary.envId,
         theme: "dark",
         locale: "en",
       });
-      await gpuiGen.page.evaluate(() => window.__sailClient.openSettings("general"));
-      await waitForAttr(gpuiGen.page, "settings-section", "general");
+      await sleep(300);
+
+      // 1. GPUI Workspace
+      const gpuiWsPath = NodePath.join(rawDir, "parity-gpui-workspace.png");
+      await gpuiParity.page.screenshot({ path: gpuiWsPath });
+      makeSideBySide(
+        incWsPath,
+        gpuiWsPath,
+        NodePath.join(outDir, "compare-workspace.png"),
+        "Workspace",
+      );
+
+      // 2. GPUI Command Palette ("Sail Beta")
+      await gpuiParity.page.evaluate(() => {
+        window.__sailClient.openCommandPalette();
+        window.__sailClient.setPaletteQuery("Sail Beta");
+      });
+      await waitForAttr(gpuiParity.page, "modal", "command-palette");
+      await sleep(300);
+      const gpuiPalPath = NodePath.join(rawDir, "parity-gpui-palette.png");
+      await gpuiParity.page.screenshot({ path: gpuiPalPath });
+      makeSideBySide(
+        incPalPath,
+        gpuiPalPath,
+        NodePath.join(outDir, "compare-palette.png"),
+        "Command Palette",
+      );
+
+      // 3. GPUI Settings -> General
+      await gpuiParity.page.evaluate(() => window.__sailClient.openSettings("general"));
+      await waitForAttr(gpuiParity.page, "settings-section", "general");
       await sleep(300);
       const gpuiSettingsGenPath = NodePath.join(rawDir, "parity-gpui-settings-general.png");
-      await gpuiGen.page.screenshot({ path: gpuiSettingsGenPath });
-      await gpuiGen.context.close();
+      await gpuiParity.page.screenshot({ path: gpuiSettingsGenPath });
       makeSideBySide(
         incSettingsGenPath,
         gpuiSettingsGenPath,
         NodePath.join(outDir, "compare-settings-general.png"),
         "Settings / General",
+      );
+
+      // 4. GPUI Settings -> Connections (Environments Map on identical 1-host primary state)
+      await gpuiParity.page.evaluate(() => window.__sailClient.openSettings("environments"));
+      await waitForAttr(gpuiParity.page, "settings-section", "environments");
+      await sleep(300);
+      const gpuiSettingsConnPath = NodePath.join(rawDir, "parity-gpui-settings-connections.png");
+      await gpuiParity.page.screenshot({ path: gpuiSettingsConnPath });
+      makeSideBySide(
+        incSettingsConnPath,
+        gpuiSettingsConnPath,
+        NodePath.join(outDir, "compare-settings-connections.png"),
+        "Settings / Connections",
+      );
+
+      // 5. GPUI Settings -> Worktrees (identical clean worktree preferences state)
+      await gpuiParity.page.evaluate(() => window.__sailClient.openSettings("worktrees"));
+      await waitForAttr(gpuiParity.page, "settings-section", "worktrees");
+      await sleep(300);
+      const gpuiSettingsWtPath = NodePath.join(rawDir, "parity-gpui-settings-worktrees.png");
+      await gpuiParity.page.screenshot({ path: gpuiSettingsWtPath });
+      makeSideBySide(
+        incSettingsWtPath,
+        gpuiSettingsWtPath,
+        NodePath.join(outDir, "compare-settings-worktrees.png"),
+        "Settings / Worktrees",
+      );
+
+      // 6. GPUI Boats Workspace (identical awake/idle machine + costs state)
+      await gpuiParity.page.evaluate(() => window.__sailClient.openBoats());
+      await waitForAttr(gpuiParity.page, "workspace-view", "boats");
+      await waitForAttr(gpuiParity.page, "boat-count", "1");
+      await sleep(450);
+      const gpuiBoatsPath = NodePath.join(rawDir, "parity-gpui-boats.png");
+      await gpuiParity.page.screenshot({ path: gpuiBoatsPath });
+      makeSideBySide(
+        incBoatsPath,
+        gpuiBoatsPath,
+        NodePath.join(outDir, "compare-boats.png"),
+        "Boats Workspace",
+      );
+      await gpuiParity.context.close();
+
+      // 7. GPUI Pair / Relink Screen (identical unauthenticated /pair state)
+      const gpuiPair = await openWasmChat(browser, directProxy.origin, {
+        theme: "dark",
+        locale: "en",
+        waitLive: false,
+      });
+      await waitForDataset(
+        gpuiPair.page,
+        () => {
+          const c = document.documentElement.getAttribute("data-connection");
+          return c === "pairing" || c === "revoked";
+        },
+        15_000,
+        "GPUI Pair/Relink screen visible",
+      );
+      await sleep(350);
+      const gpuiPairPath = NodePath.join(rawDir, "parity-gpui-pair.png");
+      await gpuiPair.page.screenshot({ path: gpuiPairPath });
+      await gpuiPair.context.close();
+      makeSideBySide(
+        incPairPath,
+        gpuiPairPath,
+        NodePath.join(outDir, "compare-relink.png"),
+        "Pair / Relink Screen",
       );
 
       summary.visualParity = {

@@ -1,12 +1,12 @@
-//! Boats workspace route (`BoatsFrame` + `ReadyBoatsView`) rendered inside the main right
-//! workspace pane (`SidebarInset`) beside the persistent app sidebar, plus the forwarded
-//! Boat sleeping-machine Wake banner.
+//! Boats workspace route (`BoatsFrame` + `ReadyBoatsView` + `MachineRow` + `Costs`) rendered
+//! inside the main right workspace pane (`SidebarInset`) beside the persistent app sidebar,
+//! plus the forwarded Boat sleeping-machine Wake banner.
 
-use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::icons::{
-    ICON_PANEL_LEFT_CLOSE, ICON_PLUS, ICON_SAILBOAT, ICON_SERVER, ICON_SETTINGS_2, icon,
-    sail_brand_mark,
+    ICON_CHEVRON_RIGHT, ICON_ELLIPSIS, ICON_PANEL_LEFT_CLOSE, ICON_PLUS, ICON_SAILBOAT,
+    ICON_SERVER, ICON_SETTINGS_2, icon, sail_brand_mark,
 };
 use crate::state::SettingsSection;
 use crate::theme::ThemePalette;
@@ -24,7 +24,7 @@ impl ChatApp {
         let status = machine.status.to_ascii_lowercase();
         let is_waking = status == "waking"
             || self.state.boats_waking_machine_id.as_deref() == Some(machine.id.as_str());
-        let is_sleeping = matches!(status.as_str(), "sleeping" | "stopped" | "paused");
+        let is_sleeping = matches!(status.as_str(), "sleeping" | "asleep" | "stopped" | "paused");
         let p06 = self.state.locale.p06();
 
         if !is_sleeping && !is_waking {
@@ -120,8 +120,8 @@ impl ChatApp {
         )
     }
 
-    /// Exact Electron Sail `BoatsFrame` + `ReadyBoatsView` rendered inside the main right pane
-    /// (`SidebarInset`) while keeping the left app sidebar visible.
+    /// Exact Electron Sail `BoatsFrame` + `ReadyBoatsView` + `MachineRow` + `Costs` rendered
+    /// inside the main right pane (`SidebarInset`) while keeping the left app sidebar visible.
     pub(crate) fn render_boats_workspace(
         &self,
         window: &Window,
@@ -229,28 +229,90 @@ impl ChatApp {
                 let is_running = matches!(status_lower.as_str(), "running" | "working" | "idle");
                 let is_waking = status_lower == "waking"
                     || self.state.boats_waking_machine_id.as_deref() == Some(machine.id.as_str());
+                let is_asleep = matches!(status_lower.as_str(), "asleep" | "stopped" | "paused");
                 let dot_color = if is_running {
                     palette.success_fg
-                } else if is_waking {
-                    palette.info_fg
-                } else {
+                } else if is_waking || status_lower == "sleeping" {
                     palette.warning_fg
+                } else if is_asleep {
+                    palette.fg_muted
+                } else {
+                    palette.error_fg
                 };
+
+                let detail_label = machine.detail.clone().unwrap_or_else(|| match status_lower.as_str() {
+                    "working" => "Working".to_owned(),
+                    "idle" | "running" => "Idle".to_owned(),
+                    "waking" => "Waking".to_owned(),
+                    "sleeping" => "Going to sleep".to_owned(),
+                    "asleep" | "stopped" | "paused" => "Asleep".to_owned(),
+                    _ => machine.status.clone(),
+                });
+                let size_label = machine
+                    .size
+                    .clone()
+                    .unwrap_or_else(|| machine.provider.clone().unwrap_or_else(|| "small".to_owned()));
+                let hourly_label = machine.hourly_label.clone();
+                let project_label = if machine.project_count == 1 {
+                    Some("1 project".to_owned())
+                } else if machine.project_count > 1 {
+                    Some(format!("{} projects", machine.project_count))
+                } else {
+                    None
+                };
+
                 let mid_wake = machine.id.clone();
                 let mid_sleep = machine.id.clone();
                 let latest_thread = machine.latest_thread_id.clone();
                 let mid_open = machine.id.clone();
+                let mid_open_row = machine.id.clone();
+                let latest_thread_row = machine.latest_thread_id.clone();
 
                 let mut row = div()
                     .id(format!("boat-machine-row-{idx}"))
                     .px_4()
-                    .py_3p5()
+                    .py_3()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_3();
+                    .gap_3()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                    .on_click(cx.listener(move |this, _ev, window, cx| {
+                        if let Some(tid) = latest_thread_row.clone() {
+                            this.open_boat_thread(mid_open_row.clone(), tid, window, cx);
+                        }
+                    }));
                 if idx > 0 {
                     row = row.border_t_1().border_color(rgb(palette.border_subtle));
+                }
+
+                let mut meta_strip = div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(12.0))
+                    .text_color(rgb(palette.fg_muted))
+                    .child(
+                        div()
+                            .text_color(rgb(if status_lower == "working" {
+                                palette.success_fg
+                            } else {
+                                palette.fg_muted
+                            }))
+                            .child(detail_label),
+                    )
+                    .child(div().text_color(rgb(palette.fg_muted)).child("·"))
+                    .child(div().child(size_label));
+                if let Some(hourly) = hourly_label {
+                    meta_strip = meta_strip
+                        .child(div().text_color(rgb(palette.fg_muted)).child("·"))
+                        .child(div().child(hourly));
+                }
+                if let Some(proj_txt) = project_label {
+                    meta_strip = meta_strip
+                        .child(div().text_color(rgb(palette.fg_muted)).child("·"))
+                        .child(div().child(proj_txt));
                 }
 
                 rows = rows.child(
@@ -278,51 +340,45 @@ impl ChatApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(13.5))
+                                            .text_size(px(14.0))
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(palette.fg_primary))
+                                            .text_color(rgb(if is_asleep {
+                                                palette.fg_secondary
+                                            } else {
+                                                palette.fg_primary
+                                            }))
                                             .child(machine.name.clone()),
                                     )
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(12.0))
-                                            .text_color(rgb(palette.fg_muted))
-                                            .child(format!(
-                                                "{} · {}{}",
-                                                machine.status,
-                                                machine.provider.as_deref().unwrap_or("boat"),
-                                                machine
-                                                    .region
-                                                    .as_deref()
-                                                    .map(|r| format!(" ({r})"))
-                                                    .unwrap_or_default()
-                                            )),
-                                    ),
+                                    .child(meta_strip),
                             ),
                     )
                     .child(
+                        // Exact Electron `MachineRow` action cluster: primary xs button + ellipsis menu + ChevronRightIcon
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_1p5()
                             .when(!is_running, |d| {
                                 d.child(
                                     div()
                                         .id(format!("boat-wake-btn-{idx}"))
                                         .role(Role::Button)
                                         .aria_label(p06.wake_machine)
-                                        .h(px(30.0))
-                                        .px_3()
+                                        .h(px(26.0))
+                                        .px_2p5()
                                         .rounded(px(7.0))
-                                        .bg(rgb(palette.primary))
+                                        .border_1()
+                                        .border_color(rgb(palette.border_input))
+                                        .bg(rgb(palette.bg_canvas))
                                         .flex()
                                         .items_center()
-                                        .text_size(px(12.5))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(palette.primary_fg))
+                                        .text_color(rgb(palette.fg_primary))
                                         .cursor_pointer()
+                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
                                         .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                            cx.stop_propagation();
                                             this.wake_boat_machine(mid_wake.clone(), cx);
                                         }))
                                         .child(if is_waking {
@@ -333,60 +389,61 @@ impl ChatApp {
                                 )
                             })
                             .when(is_running, |d| {
-                                d.child(
-                                    div()
-                                        .id(format!("boat-sleep-btn-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(p06.sleep_machine)
-                                        .h(px(30.0))
-                                        .px_3()
-                                        .rounded(px(7.0))
-                                        .border_1()
-                                        .border_color(rgb(palette.border_input))
-                                        .bg(rgb(palette.bg_canvas))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(palette.fg_secondary))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                                        .on_click(cx.listener(move |this, _ev, _w, cx| {
-                                            this.sleep_boat_machine(mid_sleep.clone(), cx);
-                                        }))
-                                        .child(p06.sleep_machine),
-                                )
+                                if let Some(tid) = latest_thread {
+                                    d.child(
+                                        div()
+                                            .id(format!("boat-open-btn-{idx}"))
+                                            .role(Role::Button)
+                                            .aria_label(p06.open_machine)
+                                            .h(px(26.0))
+                                            .px_2p5()
+                                            .rounded(px(7.0))
+                                            .border_1()
+                                            .border_color(rgb(palette.border_input))
+                                            .bg(rgb(palette.bg_canvas))
+                                            .flex()
+                                            .items_center()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(palette.fg_primary))
+                                            .cursor_pointer()
+                                            .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                            .on_click(cx.listener(move |this, _ev, window, cx| {
+                                                cx.stop_propagation();
+                                                this.open_boat_thread(
+                                                    mid_open.clone(),
+                                                    tid.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }))
+                                            .child(p06.open_machine),
+                                    )
+                                } else {
+                                    d
+                                }
                             })
-                            .when_some(latest_thread, |d, tid| {
-                                d.child(
-                                    div()
-                                        .id(format!("boat-open-btn-{idx}"))
-                                        .role(Role::Button)
-                                        .aria_label(p06.open_machine)
-                                        .h(px(30.0))
-                                        .px_3()
-                                        .rounded(px(7.0))
-                                        .border_1()
-                                        .border_color(rgb(palette.border_input))
-                                        .bg(rgb(palette.bg_canvas))
-                                        .flex()
-                                        .items_center()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(palette.fg_primary))
-                                        .cursor_pointer()
-                                        .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
-                                        .on_click(cx.listener(move |this, _ev, window, cx| {
-                                            this.open_boat_thread(
-                                                mid_open.clone(),
-                                                tid.clone(),
-                                                window,
-                                                cx,
-                                            );
-                                        }))
-                                        .child(p06.open_machine),
-                                )
-                            }),
+                            .child(
+                                div()
+                                    .id(format!("boat-menu-btn-{idx}"))
+                                    .role(Role::Button)
+                                    .aria_label("Machine actions")
+                                    .size(px(26.0))
+                                    .rounded(px(7.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(palette.bg_row_hover)))
+                                    .on_click(cx.listener(move |this, _ev, _w, cx| {
+                                        cx.stop_propagation();
+                                        if is_running {
+                                            this.sleep_boat_machine(mid_sleep.clone(), cx);
+                                        }
+                                    }))
+                                    .child(icon(ICON_ELLIPSIS, 14.0, palette.fg_muted)),
+                            )
+                            .child(icon(ICON_CHEVRON_RIGHT, 15.0, palette.fg_muted)),
                     ),
                 );
             }
@@ -445,6 +502,130 @@ impl ChatApp {
                 .child(rows)
                 .into_any_element()
         };
+
+        // Exact Electron `Costs` footer (`border-t border-border/50 px-4 pt-5`)
+        let costs_footer = self.state.boats_costs.clone().map(|costs| {
+            let ratio = if costs.starts_limit > 0 {
+                (costs.starts_today.min(costs.starts_limit) as f32 / costs.starts_limit as f32)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let fill_px = (192.0 * ratio).max(if costs.starts_today > 0 { 4.0 } else { 0.0 });
+            let bar_bg = if palette.is_dark {
+                0x27272a
+            } else {
+                0xe4e4e7
+            };
+            let bar_fill = if ratio >= 0.8 {
+                rgb(palette.warning_fg)
+            } else if palette.is_dark {
+                rgba(0xfafafaa6)
+            } else {
+                rgba(0x18181ba6)
+            };
+
+            div()
+                .border_t_1()
+                .border_color(rgb(palette.border_subtle))
+                .px_4()
+                .pt_5()
+                .flex()
+                .items_start()
+                .gap_8()
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.fg_muted))
+                                .child("Today"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.fg_primary))
+                                .child(costs.today_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(palette.fg_muted))
+                                .child("This month"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(palette.fg_primary))
+                                .child(costs.month_label),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(192.0))
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .justify_between()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(palette.fg_muted))
+                                        .child("Starts today"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(
+                                            div()
+                                                .text_color(rgb(palette.fg_primary))
+                                                .child(costs.starts_today.to_string()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(rgb(palette.fg_muted))
+                                                .child(format!("/{}", costs.starts_limit)),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .h(px(6.0))
+                                .w_full()
+                                .rounded_full()
+                                .bg(rgb(bar_bg))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(px(fill_px))
+                                        .rounded_full()
+                                        .bg(bar_fill),
+                                ),
+                        ),
+                )
+        });
 
         div()
             .id("boats-workspace")
@@ -585,7 +766,8 @@ impl ChatApp {
                             .flex()
                             .flex_col()
                             .gap_6()
-                            .child(body_content),
+                            .child(body_content)
+                            .when_some(costs_footer, |d, f| d.child(f)),
                     ),
             )
             .into_any_element()

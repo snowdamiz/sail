@@ -84,6 +84,7 @@ pub const ICON_CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 pub const ICON_CIRCLE: &str = "icons/circle.svg";
 pub const ICON_CIRCLE_ARROW_UP: &str = "icons/circle-arrow-up.svg";
 pub const ICON_CIRCLE_DOT: &str = "icons/circle-dot.svg";
+pub const ICON_CIRCLE_HELP: &str = "icons/circle-help.svg";
 pub const ICON_ACP_REGISTRY: &str = "icons/acp-registry.svg";
 pub const ICON_COMPASS: &str = "icons/compass.svg";
 pub const ICON_COPY: &str = "icons/copy.svg";
@@ -104,7 +105,9 @@ pub const ICON_KEYBOARD: &str = "icons/keyboard.svg";
 pub const ICON_LAPTOP: &str = "icons/laptop.svg";
 pub const ICON_LIST_CHECKS: &str = "icons/list-checks.svg";
 pub const ICON_LOCK: &str = "icons/lock.svg";
+pub const ICON_MAXIMIZE: &str = "icons/maximize.svg";
 pub const ICON_MAXIMIZE_2: &str = "icons/maximize-2.svg";
+pub const ICON_MINUS: &str = "icons/minus.svg";
 pub const ICON_MESSAGE_SQUARE: &str = "icons/message-square.svg";
 pub const ICON_MESSAGES_SQUARE: &str = "icons/messages-square.svg";
 pub const ICON_MIC: &str = "icons/mic.svg";
@@ -158,6 +161,7 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_ACP_REGISTRY,
     ICON_CIRCLE_ARROW_UP,
     ICON_CIRCLE_DOT,
+    ICON_CIRCLE_HELP,
     ICON_COMPASS,
     ICON_COPY,
     ICON_CORNER_UP_RIGHT,
@@ -177,7 +181,9 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_LAPTOP,
     ICON_LIST_CHECKS,
     ICON_LOCK,
+    ICON_MAXIMIZE,
     ICON_MAXIMIZE_2,
+    ICON_MINUS,
     ICON_MESSAGE_SQUARE,
     ICON_MESSAGES_SQUARE,
     ICON_MIC,
@@ -422,6 +428,15 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ),
         ICON_ROTATE_CCW => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>"##,
+        ),
+        ICON_CIRCLE_HELP => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>"##,
+        ),
+        ICON_MINUS => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></svg>"##,
+        ),
+        ICON_MAXIMIZE => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>"##,
         ),
         ICON_SNAPSHOT => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H6a3 3 0 0 0-3 3v2M16 3h2a3 3 0 0 1 3 3v2M21 16v2a3 3 0 0 1-3 3h-2M8 21H6a3 3 0 0 1-3-3v-2"/><rect width="10" height="8" x="7" y="8" rx="2"/><circle cx="12" cy="12" r="1.5"/></svg>"##,
