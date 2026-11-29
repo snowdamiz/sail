@@ -7,18 +7,47 @@ use serde_json::{Value, json};
 
 use crate::transport::TransportEvent;
 use crate::wire::{
-    ClientFrame, METHOD_DISPATCH_COMMAND, METHOD_SERVER_GET_CONFIG, METHOD_SUBSCRIBE_SHELL,
-    METHOD_SUBSCRIBE_THREAD, RpcExit, RpcFailure, ServerEnvironmentInfo, ServerFrame,
-    ShellStreamItem, ThreadStreamItem, build_message_dispatch_command, build_run_interrupt_command,
-    build_thread_stop_command, subscribe_shell_payload, subscribe_thread_payload,
+    AttachmentUploadUrlResult, ChatAttachment, ClientFrame, DispatchMode,
+    METHOD_ATTACHMENTS_CREATE_UPLOAD_URL, METHOD_ATTACHMENTS_DELETE, METHOD_DISPATCH_COMMAND,
+    METHOD_FORCE_STOP_THREAD, METHOD_GET_TURN_ITEM, METHOD_PROJECTS_SEARCH_ENTRIES,
+    METHOD_SECRETS_ANSWER_REQUEST, METHOD_SERVER_GET_CONFIG, METHOD_SUBSCRIBE_SHELL,
+    METHOD_SUBSCRIBE_THREAD, ModelSelection, ProjectSearchEntry, RpcExit, RpcFailure, SecretAnswer,
+    ServerEnvironmentInfo, ServerFrame, ShellStreamItem, ThreadStreamItem, TurnItem,
+    build_attachments_create_upload_url_payload, build_attachments_delete_payload,
+    build_force_stop_thread_payload, build_get_turn_item_payload,
+    build_message_dispatch_command_full, build_projects_search_entries_payload,
+    build_run_interrupt_command, build_secrets_answer_request_payload, build_thread_stop_command,
+    subscribe_shell_payload, subscribe_thread_payload,
 };
 
 #[derive(Debug, Clone)]
 enum RequestKind {
     ServerConfig,
     ShellStream,
-    ThreadStream { thread_id: String },
-    DispatchCommand { command_id: String },
+    ThreadStream {
+        thread_id: String,
+    },
+    DispatchCommand {
+        command_id: String,
+    },
+    ForceStopThread,
+    GetTurnItem {
+        thread_id: String,
+    },
+    SearchProjectEntries {
+        query_id: u64,
+    },
+    CreateAttachmentUploadUrl {
+        local_id: String,
+    },
+    DeleteAttachment {
+        attachment_id: String,
+    },
+    AnswerSecretRequest {
+        thread_id: String,
+        turn_item_id: String,
+        saved: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -26,8 +55,7 @@ pub struct PendingSend {
     pub command_id: String,
     pub thread_id: String,
     pub message_id: String,
-    pub text: String,
-    pub creation_source: String,
+    pub payload: Value,
 }
 
 #[derive(Debug, Default)]
@@ -94,7 +122,7 @@ impl RpcProtocolDriver {
 
         let mut step = DriverStep::default();
 
-        // 1. Fetch server config (environment ID, label, threadStop capability).
+        // 1. Fetch server config (environment ID, label, capabilities, providers & models).
         let config_id = self.alloc_id();
         self.in_flight
             .insert(config_id.clone(), RequestKind::ServerConfig);
@@ -216,21 +244,61 @@ impl RpcProtocolDriver {
         message_id: String,
         text: String,
     ) -> DriverStep {
+        self.send_message_full(
+            command_id,
+            thread_id,
+            message_id,
+            text,
+            &[],
+            None,
+            &DispatchMode::StartImmediately,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_message_full(
+        &mut self,
+        command_id: String,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: &[ChatAttachment],
+        model_selection: Option<&ModelSelection>,
+        dispatch_mode: &DispatchMode,
+        manual_continuation_of_run_id: Option<&str>,
+    ) -> DriverStep {
         let mut step = DriverStep::default();
-        let payload = build_message_dispatch_command(
+        let payload = build_message_dispatch_command_full(
             &command_id,
             &thread_id,
             &message_id,
             &text,
             &self.creation_source,
+            attachments,
+            model_selection,
+            dispatch_mode,
+            manual_continuation_of_run_id,
         );
         self.pending_send = Some(PendingSend {
             command_id: command_id.clone(),
             thread_id,
             message_id,
-            text,
-            creation_source: self.creation_source.clone(),
+            payload: payload.clone(),
         });
+        let req_id = self.alloc_id();
+        self.in_flight
+            .insert(req_id.clone(), RequestKind::DispatchCommand { command_id });
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_DISPATCH_COMMAND,
+            payload,
+        ));
+        step
+    }
+
+    pub fn dispatch_command(&mut self, command_id: String, payload: Value) -> DriverStep {
+        let mut step = DriverStep::default();
         let req_id = self.alloc_id();
         self.in_flight
             .insert(req_id.clone(), RequestKind::DispatchCommand { command_id });
@@ -249,7 +317,6 @@ impl RpcProtocolDriver {
         active_run_id: Option<String>,
         supports_thread_stop: bool,
     ) -> DriverStep {
-        let mut step = DriverStep::default();
         let payload = if supports_thread_stop || active_run_id.is_none() {
             build_thread_stop_command(&command_id, &thread_id)
         } else {
@@ -259,12 +326,115 @@ impl RpcProtocolDriver {
                 active_run_id.as_deref().unwrap_or_default(),
             )
         };
+        self.dispatch_command(command_id, payload)
+    }
+
+    pub fn force_stop_thread(&mut self, thread_id: String, run_id: Option<String>) -> DriverStep {
+        let mut step = DriverStep::default();
         let req_id = self.alloc_id();
+        let payload = build_force_stop_thread_payload(&thread_id, run_id.as_deref());
         self.in_flight
-            .insert(req_id.clone(), RequestKind::DispatchCommand { command_id });
+            .insert(req_id.clone(), RequestKind::ForceStopThread);
         step.outbound.push(ClientFrame::request(
             req_id,
-            METHOD_DISPATCH_COMMAND,
+            METHOD_FORCE_STOP_THREAD,
+            payload,
+        ));
+        step
+    }
+
+    pub fn load_turn_item(&mut self, thread_id: String, item_id: String) -> DriverStep {
+        let mut step = DriverStep::default();
+        let req_id = self.alloc_id();
+        let payload = build_get_turn_item_payload(&thread_id, &item_id);
+        self.in_flight
+            .insert(req_id.clone(), RequestKind::GetTurnItem { thread_id });
+        step.outbound
+            .push(ClientFrame::request(req_id, METHOD_GET_TURN_ITEM, payload));
+        step
+    }
+
+    pub fn search_project_entries(
+        &mut self,
+        query_id: u64,
+        cwd: String,
+        query: String,
+        limit: usize,
+    ) -> DriverStep {
+        let mut step = DriverStep::default();
+        let req_id = self.alloc_id();
+        let payload = build_projects_search_entries_payload(&cwd, &query, limit);
+        self.in_flight.insert(
+            req_id.clone(),
+            RequestKind::SearchProjectEntries { query_id },
+        );
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_PROJECTS_SEARCH_ENTRIES,
+            payload,
+        ));
+        step
+    }
+
+    pub fn create_attachment_upload_url(
+        &mut self,
+        local_id: String,
+        name: &str,
+        mime_type: &str,
+        size_bytes: u64,
+    ) -> DriverStep {
+        let mut step = DriverStep::default();
+        let req_id = self.alloc_id();
+        let payload = build_attachments_create_upload_url_payload(name, mime_type, size_bytes);
+        self.in_flight.insert(
+            req_id.clone(),
+            RequestKind::CreateAttachmentUploadUrl { local_id },
+        );
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_ATTACHMENTS_CREATE_UPLOAD_URL,
+            payload,
+        ));
+        step
+    }
+
+    pub fn delete_attachment(&mut self, attachment_id: String) -> DriverStep {
+        let mut step = DriverStep::default();
+        let req_id = self.alloc_id();
+        let payload = build_attachments_delete_payload(&attachment_id);
+        self.in_flight.insert(
+            req_id.clone(),
+            RequestKind::DeleteAttachment { attachment_id },
+        );
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_ATTACHMENTS_DELETE,
+            payload,
+        ));
+        step
+    }
+
+    pub fn answer_secret_request(
+        &mut self,
+        thread_id: String,
+        turn_item_id: String,
+        answer: &SecretAnswer,
+    ) -> DriverStep {
+        let mut step = DriverStep::default();
+        let req_id = self.alloc_id();
+        let saved = !matches!(answer, SecretAnswer::Decline);
+        let payload = build_secrets_answer_request_payload(&thread_id, &turn_item_id, answer);
+        self.in_flight.insert(
+            req_id.clone(),
+            RequestKind::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                saved,
+            },
+        );
+        step.outbound.push(ClientFrame::request(
+            req_id,
+            METHOD_SECRETS_ANSWER_REQUEST,
             payload,
         ));
         step
@@ -428,13 +598,6 @@ impl RpcProtocolDriver {
                     && pending.thread_id == thread_id
                     && !self.has_in_flight_command(&pending.command_id)
                 {
-                    let payload = build_message_dispatch_command(
-                        &pending.command_id,
-                        &pending.thread_id,
-                        &pending.message_id,
-                        &pending.text,
-                        &pending.creation_source,
-                    );
                     let req_id = self.alloc_id();
                     self.in_flight.insert(
                         req_id.clone(),
@@ -445,7 +608,7 @@ impl RpcProtocolDriver {
                     step.outbound.push(ClientFrame::request(
                         req_id,
                         METHOD_DISPATCH_COMMAND,
-                        payload,
+                        pending.payload,
                     ));
                 }
             }
@@ -517,6 +680,94 @@ impl RpcProtocolDriver {
                     });
                 }
             },
+            RequestKind::ForceStopThread => {
+                if let Some(failure) = RpcFailure::from_exit(&exit)
+                    && !matches!(failure, RpcFailure::Interrupted)
+                {
+                    step.events.push(TransportEvent::CommandFailed {
+                        command_id: String::new(),
+                        failure,
+                    });
+                }
+            }
+            RequestKind::GetTurnItem { thread_id } => {
+                if let RpcExit::Success { value } = exit {
+                    let item_val = value.get("item").cloned().unwrap_or(value);
+                    if let Ok(item) = serde_json::from_value::<TurnItem>(item_val) {
+                        step.events.push(TransportEvent::TurnItemLoaded {
+                            thread_id,
+                            item: Box::new(item),
+                        });
+                    }
+                }
+            }
+            RequestKind::SearchProjectEntries { query_id } => {
+                if let RpcExit::Success { value } = exit {
+                    let entries = value
+                        .get("entries")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value::<Vec<ProjectSearchEntry>>(v).ok())
+                        .unwrap_or_default();
+                    step.events
+                        .push(TransportEvent::ProjectSearchResults { query_id, entries });
+                }
+            }
+            RequestKind::CreateAttachmentUploadUrl { local_id } => match exit {
+                RpcExit::Success { value } => {
+                    match serde_json::from_value::<AttachmentUploadUrlResult>(value) {
+                        Ok(result) => {
+                            step.events.push(TransportEvent::AttachmentUploadUrlReady {
+                                local_id,
+                                result,
+                            });
+                        }
+                        Err(err) => {
+                            step.events.push(TransportEvent::AttachmentUploadFailed {
+                                local_id,
+                                message: format!("Invalid upload URL response: {err}"),
+                            });
+                        }
+                    }
+                }
+                RpcExit::Failure { .. } => {
+                    let msg = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| "Failed to allocate upload URL.".to_owned());
+                    step.events.push(TransportEvent::AttachmentUploadFailed {
+                        local_id,
+                        message: msg,
+                    });
+                }
+            },
+            RequestKind::DeleteAttachment { attachment_id } => {
+                if matches!(exit, RpcExit::Success { .. }) {
+                    step.events
+                        .push(TransportEvent::AttachmentDeleted { attachment_id });
+                }
+            }
+            RequestKind::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                saved,
+            } => match exit {
+                RpcExit::Success { .. } => {
+                    step.events.push(TransportEvent::SecretRequestAnswered {
+                        thread_id,
+                        turn_item_id,
+                        saved,
+                    });
+                }
+                RpcExit::Failure { .. } => {
+                    let message = RpcFailure::from_exit(&exit)
+                        .map(|f| f.display_message())
+                        .unwrap_or_else(|| "Failed to submit secret response.".to_owned());
+                    step.events.push(TransportEvent::SecretRequestFailed {
+                        thread_id,
+                        turn_item_id,
+                        message,
+                    });
+                }
+            },
             RequestKind::ShellStream | RequestKind::ThreadStream { .. } => {
                 if let Some(failure) = RpcFailure::from_exit(&exit) {
                     match failure {
@@ -560,7 +811,6 @@ mod tests {
             ClientFrame::Request { id, tag, .. } if id == "3" && tag == METHOD_SUBSCRIBE_THREAD
         ));
 
-        // Incoming thread snapshot chunk must elicit Ack for requestId "3".
         let frames = decode_server_frames(
             r#"{"_tag":"Chunk","requestId":"3","values":[{"kind":"snapshot","snapshotSequence":4,"projection":{"thread":{"id":"thread-a","projectId":"p1","title":"A"},"updatedAt":"2026-11-28T00:00:00Z","messages":[],"runs":[],"turnItems":[],"visibleTurnItems":[]}},{"kind":"synchronized"}]}"#,
         )
@@ -569,7 +819,6 @@ mod tests {
         assert_eq!(step.outbound, vec![ClientFrame::ack("3")]);
         assert_eq!(driver.thread_cursor("thread-a"), Some(4));
 
-        // Switching threads interrupts request "3" and opens request "4".
         let switched = driver.select_thread("thread-b".to_owned(), None);
         assert_eq!(switched.outbound[0], ClientFrame::interrupt("3"));
         assert!(matches!(
@@ -578,7 +827,6 @@ mod tests {
                 if id == "4" && tag == METHOD_SUBSCRIBE_THREAD && payload["threadId"] == "thread-b"
         ));
 
-        // Reconnecting resumes both shell and thread from their saved cursors.
         let reopened = driver.on_socket_open();
         assert!(matches!(
             &reopened.outbound[2],
@@ -598,16 +846,13 @@ mod tests {
         );
         assert_eq!(send.outbound.len(), 1);
 
-        // Simulate disconnect before Exit arrives, then reconnect.
         let _reopen = driver.on_socket_open();
 
-        // Resumed stream delivers message "msg-once" -> settles pending send.
         let msg_frame = decode_server_frames(
             r#"{"_tag":"Chunk","requestId":"3","values":[{"kind":"event","sequence":9,"event":{"id":"e9","threadId":"t1","occurredAt":"2026-11-28T00:00:00Z","type":"message.updated","payload":{"id":"msg-once","role":"user","text":"hello","streaming":false}}},{"kind":"synchronized"}]}"#,
         )
         .unwrap();
         let step = driver.on_server_frame(msg_frame[0].clone());
-        // Only Ack is sent — NO duplicate dispatchCommand!
         assert_eq!(step.outbound, vec![ClientFrame::ack("3")]);
         assert!(step.events.iter().any(|ev| matches!(
             ev,
@@ -620,7 +865,6 @@ mod tests {
         let mut driver = RpcProtocolDriver::new(Some("thread-a".to_owned()), "web");
         let _ = driver.on_socket_open();
 
-        // Advance thread-a cursor to 10.
         let chunk = serde_json::json!({
             "_tag": "Chunk",
             "requestId": "3",
@@ -642,7 +886,6 @@ mod tests {
         }
         assert_eq!(driver.thread_cursor("thread-a"), Some(10));
 
-        // Selecting thread-a with after_sequence = None clears stale cursor and requests a snapshot.
         let _ = driver.select_thread("thread-b".to_owned(), None);
         let reselect = driver.select_thread("thread-a".to_owned(), None);
         assert_eq!(driver.thread_cursor("thread-a"), None);
@@ -652,7 +895,6 @@ mod tests {
                 if tag == METHOD_SUBSCRIBE_THREAD && payload.get("afterSequence").is_none()
         ));
 
-        // Queueing a selection while disconnected ensures reconnect subscribes to thread-c.
         driver.queue_thread_selection("thread-c".to_owned(), Some(25));
         let reopened = driver.on_socket_open();
         assert!(reopened.outbound.iter().any(|frame| matches!(
@@ -670,7 +912,6 @@ mod tests {
         let _ = driver.on_socket_open();
         let _ = driver.cancel_thread_stream();
 
-        // Late chunk arriving for interrupted requestId "3" must not be Acked.
         let late_chunk = serde_json::json!({
             "_tag": "Chunk",
             "requestId": "3",
@@ -682,7 +923,6 @@ mod tests {
             assert!(step.events.is_empty());
         }
 
-        // Auth failure on ServerConfig (requestId "1") must set fatal_auth_error.
         let auth_exit = serde_json::json!({
             "_tag": "Exit",
             "requestId": "1",
@@ -701,5 +941,76 @@ mod tests {
             let step = driver.on_server_frame(frame);
             assert_eq!(step.fatal_auth_error.as_deref(), Some("Session revoked"));
         }
+    }
+
+    #[test]
+    fn routes_p05_rpc_requests_and_decodes_results() {
+        let mut driver = RpcProtocolDriver::new(Some("t1".to_owned()), "web");
+        let _ = driver.on_socket_open();
+
+        let search = driver.search_project_entries(7, "/repo".to_owned(), "math".to_owned(), 10);
+        let search_id = match &search.outbound[0] {
+            ClientFrame::Request { id, tag, .. } => {
+                assert_eq!(tag, METHOD_PROJECTS_SEARCH_ENTRIES);
+                id.clone()
+            }
+            other => panic!("expected request, got {other:?}"),
+        };
+        let search_exit = json!({
+            "_tag": "Exit",
+            "requestId": search_id,
+            "exit": {
+                "_tag": "Success",
+                "value": {
+                    "entries": [{ "path": "src/math.ts", "kind": "file" }],
+                    "truncated": false
+                }
+            }
+        });
+        let step = driver.on_server_frame(
+            decode_server_frames(&search_exit.to_string())
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert!(matches!(
+            step.events.first(),
+            Some(TransportEvent::ProjectSearchResults { query_id: 7, entries })
+                if entries.len() == 1 && entries[0].path == "src/math.ts"
+        ));
+
+        let secret = driver.answer_secret_request(
+            "t1".to_owned(),
+            "item-sec".to_owned(),
+            &SecretAnswer::SaveSingle {
+                secret: "never-log-me".to_owned(),
+            },
+        );
+        let secret_id = match &secret.outbound[0] {
+            ClientFrame::Request { id, tag, .. } => {
+                assert_eq!(tag, METHOD_SECRETS_ANSWER_REQUEST);
+                id.clone()
+            }
+            other => panic!("expected secret request, got {other:?}"),
+        };
+        let secret_exit = json!({
+            "_tag": "Exit",
+            "requestId": secret_id,
+            "exit": { "_tag": "Success", "value": {} }
+        });
+        let sec_step = driver.on_server_frame(
+            decode_server_frames(&secret_exit.to_string())
+                .unwrap()
+                .pop()
+                .unwrap(),
+        );
+        assert!(matches!(
+            sec_step.events.first(),
+            Some(TransportEvent::SecretRequestAnswered {
+                thread_id,
+                turn_item_id,
+                saved: true
+            }) if thread_id == "t1" && turn_item_id == "item-sec"
+        ));
     }
 }

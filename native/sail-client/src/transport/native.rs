@@ -1,5 +1,6 @@
 //! Native (macOS/Linux) HTTP auth/pairing + Effect RPC v2 WebSocket adapter.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use futures_channel::mpsc;
@@ -16,10 +17,16 @@ use crate::transport::{
     TransportHandle,
 };
 use crate::wire::{
-    AUTH_SESSION_PATH, AuthSessionState, ClientFrame, OAUTH_TOKEN_PATH, RpcFailure,
+    AUTH_SESSION_PATH, AuthSessionState, ChatAttachment, ClientFrame, OAUTH_TOKEN_PATH, RpcFailure,
     TokenExchangeRequest, TokenExchangeResponse, WS_TICKET_LEGACY_PATH, WS_TICKET_RPC_PATH,
     WebSocketTicketResponse, decode_server_frames, endpoint_url, rpc_ws_url,
 };
+
+struct StagedUpload {
+    name: String,
+    mime_type: String,
+    bytes: Vec<u8>,
+}
 
 pub fn spawn_native_transport(config: ClientLaunchConfig) -> TransportHandle {
     let (cmd_tx, cmd_rx) = mpsc::unbounded();
@@ -97,6 +104,21 @@ enum AuthOutcome {
     },
 }
 
+fn is_supported_image_mime(mime: &str) -> bool {
+    matches!(
+        mime.to_ascii_lowercase().as_str(),
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+    )
+}
+
+fn resolve_same_origin_url(base_url: &Url, relative_url: &str) -> anyhow::Result<Url> {
+    let resolved = base_url.join(relative_url)?;
+    if resolved.origin() != base_url.origin() {
+        anyhow::bail!("Refusing cross-origin attachment upload URL");
+    }
+    Ok(resolved)
+}
+
 async fn run_native_loop(
     config: ClientLaunchConfig,
     mut cmd_rx: mpsc::UnboundedReceiver<TransportCommand>,
@@ -115,7 +137,7 @@ async fn run_native_loop(
     };
 
     let http = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
@@ -134,6 +156,7 @@ async fn run_native_loop(
     let mut pending_credential = config.credential.clone();
     let scopes = config.scopes.clone();
     let mut driver = RpcProtocolDriver::new(config.thread_id.clone(), "web");
+    let mut staged_uploads: HashMap<String, StagedUpload> = HashMap::new();
     let mut attempt: u32 = 0;
 
     loop {
@@ -479,11 +502,133 @@ async fn run_native_loop(
                                 }
                             }
                         }
+                        TransportCommand::SendMessageFull {
+                            command_id,
+                            thread_id,
+                            message_id,
+                            text,
+                            attachments,
+                            model_selection,
+                            dispatch_mode,
+                            manual_continuation_of_run_id,
+                        } => {
+                            let step = driver.send_message_full(
+                                command_id,
+                                thread_id,
+                                message_id,
+                                text,
+                                &attachments,
+                                model_selection.as_ref(),
+                                &dispatch_mode,
+                                manual_continuation_of_run_id.as_deref(),
+                            );
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost sending message.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::DispatchCommand { command_id, payload } => {
+                            let step = driver.dispatch_command(command_id, payload);
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost dispatching command.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
                         TransportCommand::StopThread { command_id, thread_id, active_run_id, supports_thread_stop } => {
                             let step = driver.stop_thread(command_id, thread_id, active_run_id, supports_thread_stop);
                             for frame in step.outbound {
                                 if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
                                     disconnect_reason = "Connection lost stopping run.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::ForceStopThread { thread_id, run_id } => {
+                            let step = driver.force_stop_thread(thread_id, run_id);
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost force-stopping thread.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::LoadTurnItem { thread_id, item_id } => {
+                            let step = driver.load_turn_item(thread_id, item_id);
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost loading turn item.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::LoadOlderHistory { thread_id, before_cursor } => {
+                            spawn_native_history_fetch(
+                                http.clone(),
+                                base_url.clone(),
+                                bearer_header.clone(),
+                                thread_id,
+                                before_cursor,
+                                evt_tx.clone(),
+                            );
+                        }
+                        TransportCommand::SearchProjectEntries { query_id, cwd, query, limit } => {
+                            let step = driver.search_project_entries(query_id, cwd, query, limit);
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost searching files.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::UploadAttachment { local_id, name, mime_type, bytes } => {
+                            let mime_type = mime_type.trim().to_ascii_lowercase();
+                            let size_bytes = bytes.len() as u64;
+                            staged_uploads.insert(
+                                local_id.clone(),
+                                StagedUpload {
+                                    name: name.clone(),
+                                    mime_type: mime_type.clone(),
+                                    bytes,
+                                },
+                            );
+                            let step = driver.create_attachment_upload_url(
+                                local_id,
+                                &name,
+                                &mime_type,
+                                size_bytes,
+                            );
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost uploading attachment.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::DeleteAttachment { attachment_id } => {
+                            let step = driver.delete_attachment(attachment_id);
+                            for frame in step.outbound {
+                                if ws.send(Message::Text(frame.to_json_text().into())).await.is_err() {
+                                    disconnect_reason = "Connection lost removing attachment.".to_owned();
+                                    break 'session;
+                                }
+                            }
+                        }
+                        TransportCommand::AnswerSecretRequest { thread_id, turn_item_id, answer } => {
+                            let mut step = driver.answer_secret_request(thread_id, turn_item_id, &answer);
+                            drop(answer);
+                            for mut frame in step.outbound.drain(..) {
+                                let mut payload_text = frame.to_json_text();
+                                if let crate::wire::ClientFrame::Request { payload, .. } = &mut frame {
+                                    crate::wire::zeroize_json_value(payload);
+                                }
+                                let send_res = ws.send(Message::Text(payload_text.as_str().into())).await;
+                                crate::wire::zeroize_string(&mut payload_text);
+                                if send_res.is_err() {
+                                    disconnect_reason = "Connection lost answering secret request.".to_owned();
                                     break 'session;
                                 }
                             }
@@ -526,7 +671,25 @@ async fn run_native_loop(
                                 for frame in frames {
                                     let step = driver.on_server_frame(frame);
                                     for ev in step.events {
-                                        let _ = evt_tx.unbounded_send(ev);
+                                        if let TransportEvent::AttachmentUploadUrlReady {
+                                            local_id,
+                                            result,
+                                        } = ev
+                                        {
+                                            let staged = staged_uploads.remove(&local_id);
+                                            spawn_native_attachment_upload(
+                                                http.clone(),
+                                                base_url.clone(),
+                                                bearer_header.clone(),
+                                                local_id,
+                                                result.attachment_id,
+                                                result.relative_url,
+                                                staged,
+                                                evt_tx.clone(),
+                                            );
+                                        } else {
+                                            let _ = evt_tx.unbounded_send(ev);
+                                        }
                                     }
                                     for out in step.outbound {
                                         if ws.send(Message::Text(out.to_json_text().into())).await.is_err() {
@@ -583,6 +746,14 @@ async fn run_native_loop(
             }
         }
 
+        // Fail any remaining staged uploads whose URL RPC never completed before disconnect.
+        for (local_id, _) in staged_uploads.drain() {
+            let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+                local_id,
+                message: "Upload interrupted by disconnect.".to_owned(),
+            });
+        }
+
         if shutdown_requested {
             return;
         }
@@ -635,6 +806,79 @@ async fn run_native_loop(
             return;
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_native_attachment_upload(
+    http: reqwest::Client,
+    base_url: Url,
+    bearer: Option<String>,
+    local_id: String,
+    attachment_id: String,
+    relative_url: String,
+    staged: Option<StagedUpload>,
+    evt_tx: mpsc::UnboundedSender<TransportEvent>,
+) {
+    let Some(staged) = staged else {
+        let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+            local_id,
+            message: "Staged attachment data was missing.".to_owned(),
+        });
+        return;
+    };
+    tokio::spawn(async move {
+        let upload_url = match resolve_same_origin_url(&base_url, &relative_url) {
+            Ok(url) => url,
+            Err(error) => {
+                let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+                    local_id,
+                    message: error.to_string(),
+                });
+                return;
+            }
+        };
+        let size_bytes = staged.bytes.len() as u64;
+        let mut req = http
+            .post(upload_url)
+            .header("content-type", &staged.mime_type)
+            .body(staged.bytes);
+        if let Some(tok) = &bearer {
+            req = req.bearer_auth(tok);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let attachment_type = if is_supported_image_mime(&staged.mime_type) {
+                    "image"
+                } else {
+                    "file"
+                };
+                let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploaded {
+                    local_id,
+                    attachment: ChatAttachment {
+                        attachment_type: attachment_type.to_owned(),
+                        id: attachment_id,
+                        name: staged.name,
+                        mime_type: staged.mime_type,
+                        size_bytes,
+                    },
+                });
+            }
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+                    local_id,
+                    message: format!("Upload rejected (HTTP {status}): {}", text.trim()),
+                });
+            }
+            Err(error) => {
+                let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+                    local_id,
+                    message: format!("Upload failed: {error}"),
+                });
+            }
+        }
+    });
 }
 
 async fn exchange_bootstrap_token(
@@ -894,6 +1138,8 @@ fn handle_disconnected_command(
             None
         }
         TransportCommand::SendMessage { command_id, .. }
+        | TransportCommand::SendMessageFull { command_id, .. }
+        | TransportCommand::DispatchCommand { command_id, .. }
         | TransportCommand::StopThread { command_id, .. } => {
             let _ = evt_tx.unbounded_send(TransportEvent::CommandFailed {
                 command_id,
@@ -904,7 +1150,32 @@ fn handle_disconnected_command(
             });
             None
         }
-        TransportCommand::CancelThreadStream | TransportCommand::ForceDisconnect => None,
+        TransportCommand::UploadAttachment { local_id, .. } => {
+            let _ = evt_tx.unbounded_send(TransportEvent::AttachmentUploadFailed {
+                local_id,
+                message: "Host is disconnected; attachment was not uploaded.".to_owned(),
+            });
+            None
+        }
+        TransportCommand::AnswerSecretRequest {
+            thread_id,
+            turn_item_id,
+            ..
+        } => {
+            let _ = evt_tx.unbounded_send(TransportEvent::SecretRequestFailed {
+                thread_id,
+                turn_item_id,
+                message: "Host is disconnected; secret was not sent.".to_owned(),
+            });
+            None
+        }
+        TransportCommand::ForceStopThread { .. }
+        | TransportCommand::LoadTurnItem { .. }
+        | TransportCommand::LoadOlderHistory { .. }
+        | TransportCommand::SearchProjectEntries { .. }
+        | TransportCommand::DeleteAttachment { .. }
+        | TransportCommand::CancelThreadStream
+        | TransportCommand::ForceDisconnect => None,
     }
 }
 
@@ -953,4 +1224,68 @@ async fn wait_for_retry_or_shutdown(
         }
         None => wait_for_relink_command(cmd_rx, pending_credential, driver, evt_tx).await,
     }
+}
+
+fn spawn_native_history_fetch(
+    http: reqwest::Client,
+    base_url: Url,
+    bearer_header: Option<String>,
+    thread_id: String,
+    before_cursor: String,
+    evt_tx: mpsc::UnboundedSender<TransportEvent>,
+) {
+    tokio::spawn(async move {
+        let send_err = |message: String, thread_id: String| {
+            let _ = evt_tx.unbounded_send(TransportEvent::CommandFailed {
+                command_id: "history-load".to_owned(),
+                failure: crate::wire::RpcFailure::GetThreadProjection {
+                    thread_id,
+                    message,
+                    not_found: false,
+                },
+            });
+        };
+        let url = match crate::wire::thread_history_url(&base_url, &thread_id, &before_cursor) {
+            Ok(url) => url,
+            Err(err) => {
+                send_err(format!("Invalid thread history URL: {err}"), thread_id);
+                return;
+            }
+        };
+        let mut req = http.get(url).header(
+            crate::wire::ORCHESTRATION_PROTOCOL_HEADER,
+            crate::wire::ORCHESTRATION_PROTOCOL_VERSION.to_string(),
+        );
+        if let Some(auth) = bearer_header {
+            req = req.bearer_auth(auth);
+        }
+        match req.send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<serde_json::Value>().await {
+                    Ok(value) => {
+                        let (projection, history_cursor, has_more_history) =
+                            crate::wire::parse_thread_history_page(value);
+                        let _ = evt_tx.unbounded_send(TransportEvent::OlderHistoryLoaded {
+                            thread_id,
+                            projection: Box::new(projection),
+                            history_cursor,
+                            has_more_history,
+                        });
+                    }
+                    Err(err) => send_err(
+                        format!("Failed to decode thread history page: {err}"),
+                        thread_id,
+                    ),
+                }
+            }
+            Ok(resp) => send_err(
+                format!(
+                    "Failed to load older history (HTTP {}).",
+                    resp.status().as_u16()
+                ),
+                thread_id,
+            ),
+            Err(err) => send_err(format!("Failed to load older history: {err}"), thread_id),
+        }
+    });
 }

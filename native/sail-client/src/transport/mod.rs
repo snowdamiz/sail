@@ -16,7 +16,9 @@ use serde_json::Value;
 use url::Url;
 
 use crate::wire::{
-    AuthSessionState, RpcFailure, ServerEnvironmentInfo, ShellStreamItem, ThreadStreamItem,
+    AttachmentUploadUrlResult, AuthSessionState, ChatAttachment, DispatchMode, ModelSelection,
+    ProjectSearchEntry, RpcFailure, SecretAnswer, ServerEnvironmentInfo, ShellStreamItem,
+    ThreadProjection, ThreadStreamItem, TurnItem,
 };
 
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(10);
@@ -42,6 +44,16 @@ pub struct ClientLaunchConfig {
     pub window_width: Option<f32>,
     #[serde(default)]
     pub window_height: Option<f32>,
+    #[serde(default)]
+    pub draft: Option<String>,
+    #[serde(default)]
+    pub caret: Option<usize>,
+    #[serde(default)]
+    pub theme: Option<String>,
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub state_dir: Option<String>,
 }
 
 impl ClientLaunchConfig {
@@ -69,7 +81,7 @@ impl ClientLaunchConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum TransportCommand {
     SelectThread {
         thread_id: String,
@@ -81,11 +93,57 @@ pub enum TransportCommand {
         message_id: String,
         text: String,
     },
+    SendMessageFull {
+        command_id: String,
+        thread_id: String,
+        message_id: String,
+        text: String,
+        attachments: Vec<ChatAttachment>,
+        model_selection: Option<ModelSelection>,
+        dispatch_mode: DispatchMode,
+        manual_continuation_of_run_id: Option<String>,
+    },
+    DispatchCommand {
+        command_id: String,
+        payload: Value,
+    },
     StopThread {
         command_id: String,
         thread_id: String,
         active_run_id: Option<String>,
         supports_thread_stop: bool,
+    },
+    ForceStopThread {
+        thread_id: String,
+        run_id: Option<String>,
+    },
+    LoadTurnItem {
+        thread_id: String,
+        item_id: String,
+    },
+    LoadOlderHistory {
+        thread_id: String,
+        before_cursor: String,
+    },
+    SearchProjectEntries {
+        query_id: u64,
+        cwd: String,
+        query: String,
+        limit: usize,
+    },
+    UploadAttachment {
+        local_id: String,
+        name: String,
+        mime_type: String,
+        bytes: Vec<u8>,
+    },
+    DeleteAttachment {
+        attachment_id: String,
+    },
+    AnswerSecretRequest {
+        thread_id: String,
+        turn_item_id: String,
+        answer: SecretAnswer,
     },
     SubmitCredential {
         credential: String,
@@ -95,6 +153,123 @@ pub enum TransportCommand {
     ForceDisconnect,
     CancelThreadStream,
     Shutdown,
+}
+
+impl std::fmt::Debug for TransportCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SelectThread {
+                thread_id,
+                after_sequence,
+            } => f
+                .debug_struct("SelectThread")
+                .field("thread_id", thread_id)
+                .field("after_sequence", after_sequence)
+                .finish(),
+            Self::SendMessage {
+                command_id,
+                thread_id,
+                message_id,
+                ..
+            } => f
+                .debug_struct("SendMessage")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("message_id", message_id)
+                .finish(),
+            Self::SendMessageFull {
+                command_id,
+                thread_id,
+                message_id,
+                ..
+            } => f
+                .debug_struct("SendMessageFull")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("message_id", message_id)
+                .finish(),
+            Self::DispatchCommand { command_id, .. } => f
+                .debug_struct("DispatchCommand")
+                .field("command_id", command_id)
+                .finish(),
+            Self::StopThread {
+                command_id,
+                thread_id,
+                active_run_id,
+                supports_thread_stop,
+            } => f
+                .debug_struct("StopThread")
+                .field("command_id", command_id)
+                .field("thread_id", thread_id)
+                .field("active_run_id", active_run_id)
+                .field("supports_thread_stop", supports_thread_stop)
+                .finish(),
+            Self::ForceStopThread { thread_id, run_id } => f
+                .debug_struct("ForceStopThread")
+                .field("thread_id", thread_id)
+                .field("run_id", run_id)
+                .finish(),
+            Self::LoadTurnItem { thread_id, item_id } => f
+                .debug_struct("LoadTurnItem")
+                .field("thread_id", thread_id)
+                .field("item_id", item_id)
+                .finish(),
+            Self::LoadOlderHistory {
+                thread_id,
+                before_cursor,
+            } => f
+                .debug_struct("LoadOlderHistory")
+                .field("thread_id", thread_id)
+                .field("before_cursor", before_cursor)
+                .finish(),
+            Self::SearchProjectEntries {
+                query_id,
+                cwd,
+                query,
+                limit,
+            } => f
+                .debug_struct("SearchProjectEntries")
+                .field("query_id", query_id)
+                .field("cwd", cwd)
+                .field("query", query)
+                .field("limit", limit)
+                .finish(),
+            Self::UploadAttachment {
+                local_id,
+                name,
+                mime_type,
+                bytes,
+            } => f
+                .debug_struct("UploadAttachment")
+                .field("local_id", local_id)
+                .field("name", name)
+                .field("mime_type", mime_type)
+                .field("bytes_len", &bytes.len())
+                .finish(),
+            Self::DeleteAttachment { attachment_id } => f
+                .debug_struct("DeleteAttachment")
+                .field("attachment_id", attachment_id)
+                .finish(),
+            Self::AnswerSecretRequest {
+                thread_id,
+                turn_item_id,
+                answer,
+            } => f
+                .debug_struct("AnswerSecretRequest")
+                .field("thread_id", thread_id)
+                .field("turn_item_id", turn_item_id)
+                .field("answer", answer)
+                .finish(),
+            Self::SubmitCredential { .. } => f
+                .debug_struct("SubmitCredential")
+                .field("credential", &"<redacted>")
+                .finish(),
+            Self::RetryNow => f.write_str("RetryNow"),
+            Self::ForceDisconnect => f.write_str("ForceDisconnect"),
+            Self::CancelThreadStream => f.write_str("CancelThreadStream"),
+            Self::Shutdown => f.write_str("Shutdown"),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -121,6 +296,46 @@ pub enum TransportEvent {
     ThreadItem {
         thread_id: String,
         item: ThreadStreamItem,
+    },
+    TurnItemLoaded {
+        thread_id: String,
+        item: Box<TurnItem>,
+    },
+    OlderHistoryLoaded {
+        thread_id: String,
+        projection: Box<ThreadProjection>,
+        history_cursor: Option<String>,
+        has_more_history: bool,
+    },
+    ProjectSearchResults {
+        query_id: u64,
+        entries: Vec<ProjectSearchEntry>,
+    },
+    /// Internal step between WS RPC `attachments.createUploadUrl` and HTTP POST upload.
+    AttachmentUploadUrlReady {
+        local_id: String,
+        result: AttachmentUploadUrlResult,
+    },
+    AttachmentUploaded {
+        local_id: String,
+        attachment: ChatAttachment,
+    },
+    AttachmentUploadFailed {
+        local_id: String,
+        message: String,
+    },
+    AttachmentDeleted {
+        attachment_id: String,
+    },
+    SecretRequestAnswered {
+        thread_id: String,
+        turn_item_id: String,
+        saved: bool,
+    },
+    SecretRequestFailed {
+        thread_id: String,
+        turn_item_id: String,
+        message: String,
     },
     CommandAccepted {
         command_id: String,

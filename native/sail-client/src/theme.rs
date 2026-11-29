@@ -1,0 +1,399 @@
+//! Sail visual theme tokens matching `apps/web/src/index.css` for dark and light modes,
+//! plus deterministic project monogram identity matching `projectMonogram.ts` + `projectIdentity.ts`.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl ThemeMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some(Self::Dark),
+            "light" => Some(Self::Light),
+            _ => None,
+        }
+    }
+
+    pub fn from_window_appearance(appearance: gpui::WindowAppearance) -> Self {
+        match appearance {
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark => Self::Dark,
+            gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight => Self::Light,
+        }
+    }
+
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
+        }
+    }
+
+    pub fn is_dark(self) -> bool {
+        matches!(self, Self::Dark)
+    }
+
+    pub fn palette(self) -> ThemePalette {
+        match self {
+            Self::Dark => DARK_PALETTE,
+            Self::Light => LIGHT_PALETTE,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePalette {
+    pub is_dark: bool,
+
+    pub bg_canvas: u32,
+    pub bg_sidebar: u32,
+    pub bg_card: u32,
+    pub bg_popover: u32,
+    pub bg_elevated: u32,
+    pub bg_message_user: u32,
+    pub bg_code: u32,
+    pub bg_code_header: u32,
+    pub bg_row_selected: u32,
+    pub bg_row_hover: u32,
+    pub bg_chip: u32,
+    pub bg_button_muted: u32,
+    pub bg_selection: u32,
+
+    pub border_sidebar: u32,
+    pub border_card: u32,
+    pub border_row_selected: u32,
+    pub border_subtle: u32,
+    pub border_input: u32,
+    pub border_strong: u32,
+
+    pub fg_primary: u32,
+    pub fg_prose: u32,
+    pub fg_secondary: u32,
+    pub fg_muted: u32,
+    pub fg_sidebar_icon: u32,
+    pub fg_secondary_label: u32,
+
+    pub primary: u32,
+    pub primary_fg: u32,
+    pub accent_ring: u32,
+
+    pub info_bg: u32,
+    pub info_border: u32,
+    pub info_fg: u32,
+
+    pub success_bg: u32,
+    pub success_border: u32,
+    pub success_fg: u32,
+
+    pub warning_bg: u32,
+    pub warning_border: u32,
+    pub warning_fg: u32,
+
+    pub error_bg: u32,
+    pub error_border: u32,
+    pub error_fg: u32,
+
+    pub diff_add_bg: u32,
+    pub diff_add_fg: u32,
+    pub diff_del_bg: u32,
+    pub diff_del_fg: u32,
+    pub diff_hunk_bg: u32,
+    pub diff_hunk_fg: u32,
+
+    pub syntax_keyword: u32,
+    pub syntax_string: u32,
+    pub syntax_comment: u32,
+    pub syntax_number: u32,
+    pub syntax_type: u32,
+    pub syntax_function: u32,
+}
+
+/// Exact Sail Dark theme tokens derived from `apps/web/src/index.css` `@variant dark`
+/// and `[data-app-sidebar]` dark surfaces.
+pub const DARK_PALETTE: ThemePalette = ThemePalette {
+    is_dark: true,
+
+    bg_canvas: 0x000000,
+    bg_sidebar: 0x000000,
+    bg_card: 0x111111,
+    bg_popover: 0x141416,
+    bg_elevated: 0x171719,
+    bg_message_user: 0x1d1d1d,
+    bg_code: 0x101012,
+    bg_code_header: 0x101012,
+    bg_row_selected: 0x1a1b1d,
+    bg_row_hover: 0x131416,
+    bg_chip: 0x1a1a1d,
+    bg_button_muted: 0x222226,
+    bg_selection: 0x1e3a5f,
+
+    border_sidebar: 0x141414,
+    border_card: 0x1f1f22,
+    border_row_selected: 0x1a1b1d,
+    border_subtle: 0x18181b,
+    border_input: 0x27272a,
+    border_strong: 0x3f3f46,
+
+    fg_primary: 0xf5f5f5,
+    fg_prose: 0xe5e5e5,
+    fg_secondary: 0xd4d4d4,
+    fg_muted: 0xa3a3a3,
+    fg_sidebar_icon: 0x8a8a8a,
+    fg_secondary_label: 0x8f8f8f,
+
+    primary: 0x4668f6,
+    primary_fg: 0xffffff,
+    accent_ring: 0x6085ff,
+
+    info_bg: 0x101c31,
+    info_border: 0x1e3a5f,
+    info_fg: 0x60a5fa,
+
+    success_bg: 0x0d2219,
+    success_border: 0x1a4d38,
+    success_fg: 0x34d399,
+
+    warning_bg: 0x241a0c,
+    warning_border: 0x573f18,
+    warning_fg: 0xfbbf24,
+
+    error_bg: 0x261115,
+    error_border: 0x5f202b,
+    error_fg: 0xf87171,
+
+    diff_add_bg: 0x0d2116,
+    diff_add_fg: 0x4ade80,
+    diff_del_bg: 0x271115,
+    diff_del_fg: 0xf87171,
+    diff_hunk_bg: 0x121b2b,
+    diff_hunk_fg: 0x7dd3fc,
+
+    syntax_keyword: 0xc084fc,
+    syntax_string: 0x86efac,
+    syntax_comment: 0x71717a,
+    syntax_number: 0xfdba74,
+    syntax_type: 0x67e8f9,
+    syntax_function: 0x93c5fd,
+};
+
+/// Exact Sail Light theme tokens derived from `apps/web/src/index.css` `:root`.
+pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
+    is_dark: false,
+
+    bg_canvas: 0xfcfcfc,
+    bg_sidebar: 0xf9f9f9,
+    bg_card: 0xfefefe,
+    bg_popover: 0xffffff,
+    bg_elevated: 0xf4f4f5,
+    bg_message_user: 0xebebed,
+    bg_code: 0xfafafa,
+    bg_code_header: 0xfafafa,
+    bg_row_selected: 0xffffff,
+    bg_row_hover: 0xf4f4f5,
+    bg_chip: 0xe9e9ec,
+    bg_button_muted: 0xe3e3e6,
+    bg_selection: 0xdbeafe,
+
+    border_sidebar: 0xe4e4e7,
+    border_card: 0xeaeaea,
+    border_row_selected: 0xeeeef1,
+    border_subtle: 0xebebed,
+    border_input: 0xe4e4e7,
+    border_strong: 0xd4d4d8,
+
+    fg_primary: 0x18181b,
+    fg_prose: 0x2c2c30,
+    fg_secondary: 0x3f3f46,
+    fg_muted: 0x71717a,
+    fg_sidebar_icon: 0x85858d,
+    fg_secondary_label: 0x71717a,
+
+    primary: 0x2d51e0,
+    primary_fg: 0xffffff,
+    accent_ring: 0x2d51e0,
+
+    info_bg: 0xeff6ff,
+    info_border: 0xbfdbfe,
+    info_fg: 0x1d4ed8,
+
+    success_bg: 0xecfdf5,
+    success_border: 0xa7f3d0,
+    success_fg: 0x047857,
+
+    warning_bg: 0xfffbeb,
+    warning_border: 0xfde68a,
+    warning_fg: 0xb45309,
+
+    error_bg: 0xfef2f2,
+    error_border: 0xfecaca,
+    error_fg: 0xb91c1c,
+
+    diff_add_bg: 0xecfdf5,
+    diff_add_fg: 0x15803d,
+    diff_del_bg: 0xfef2f2,
+    diff_del_fg: 0xb91c1c,
+    diff_hunk_bg: 0xeff6ff,
+    diff_hunk_fg: 0x1d4ed8,
+
+    syntax_keyword: 0x693acf,
+    syntax_string: 0x15803d,
+    syntax_comment: 0x5c5c5c,
+    syntax_number: 0x0b5267,
+    syntax_type: 0x006781,
+    syntax_function: 0x693acf,
+};
+
+/// 18 Tailwind project icon colors (`text-*-600` light, `text-*-400` dark) in the exact order
+/// of `apps/web/src/projectIconColors.ts`.
+const PROJECT_COLORS_LIGHT: [u32; 18] = [
+    0x4b5563, // gray-600
+    0xdc2626, // red-600
+    0xea580c, // orange-600
+    0xd97706, // amber-600
+    0xca8a04, // yellow-600
+    0x65a30d, // lime-600
+    0x16a34a, // green-600
+    0x059669, // emerald-600
+    0x0d9488, // teal-600
+    0x0891b2, // cyan-600
+    0x0284c7, // sky-600
+    0x2563eb, // blue-600
+    0x4f46e5, // indigo-600
+    0x7c3aed, // violet-600
+    0x9333ea, // purple-600
+    0xc026d3, // fuchsia-600
+    0xdb2777, // pink-600
+    0xe11d48, // rose-600
+];
+
+const PROJECT_COLORS_DARK: [u32; 18] = [
+    0x9ca3af, // gray-400
+    0xf87171, // red-400
+    0xfb923c, // orange-400
+    0xfbbf24, // amber-400
+    0xfacc15, // yellow-400
+    0xa3e635, // lime-400
+    0x4ade80, // green-400
+    0x34d399, // emerald-400
+    0x2dd4bf, // teal-400
+    0x22d3ee, // cyan-400
+    0x38bdf8, // sky-400
+    0x60a5fa, // blue-400
+    0x818cf8, // indigo-400
+    0xa78bfa, // violet-400
+    0xc084fc, // purple-400
+    0xe879f9, // fuchsia-400
+    0xf472b6, // pink-400
+    0xfb7185, // rose-400
+];
+
+fn blend_rgb(fg: u32, bg: u32, fg_percent: u32) -> u32 {
+    let bg_percent = 100 - fg_percent;
+    let r = (((fg >> 16) & 0xff) * fg_percent + ((bg >> 16) & 0xff) * bg_percent) / 100;
+    let g = (((fg >> 8) & 0xff) * fg_percent + ((bg >> 8) & 0xff) * bg_percent) / 100;
+    let b = ((fg & 0xff) * fg_percent + (bg & 0xff) * bg_percent) / 100;
+    (r << 16) | (g << 8) | b
+}
+
+/// Derives the exact project monogram text + (fg, bg) colors matching `projectMonogram.ts`
+/// and `deriveProjectIdentity` in `apps/web/src/projectIdentity.ts`.
+pub fn project_monogram_identity(
+    project_name: &str,
+    surface_bg: u32,
+    is_dark: bool,
+) -> (String, u32, u32) {
+    let trimmed = project_name.trim();
+    let seed = if trimmed.is_empty() {
+        "project".to_owned()
+    } else {
+        trimmed.to_lowercase()
+    };
+    let mut index: usize = 0;
+    for ch in seed.chars() {
+        index = (index * 31 + ch as usize) % PROJECT_COLORS_LIGHT.len();
+    }
+    let fg = if is_dark {
+        PROJECT_COLORS_DARK[index]
+    } else {
+        PROJECT_COLORS_LIGHT[index]
+    };
+    let bg = blend_rgb(fg, surface_bg, 14);
+
+    // Split into alphanumeric words mirroring `projectMonogram.ts`.
+    let words: Vec<String> = trimmed
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    let monogram = if let Some(first_word) = words.first() {
+        let chars: Vec<char> = first_word.chars().collect();
+        let first = chars[0];
+        let second = chars
+            .iter()
+            .skip(1)
+            .copied()
+            .find(|c| c.is_numeric())
+            .or_else(|| {
+                if words.len() > 1 {
+                    words.last().and_then(|w| w.chars().next())
+                } else {
+                    chars.last().copied()
+                }
+            })
+            .unwrap_or(first);
+        format!("{first}{second}").to_uppercase()
+    } else {
+        "PR".to_owned()
+    };
+
+    (monogram, fg, bg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_roundtrip_and_distinct_palettes() {
+        assert_eq!(ThemeMode::parse("dark"), Some(ThemeMode::Dark));
+        assert_eq!(ThemeMode::parse("LIGHT"), Some(ThemeMode::Light));
+        assert_eq!(ThemeMode::parse("unknown"), None);
+        assert_eq!(ThemeMode::Dark.toggle(), ThemeMode::Light);
+        assert_eq!(ThemeMode::Light.toggle(), ThemeMode::Dark);
+        assert_eq!(
+            ThemeMode::from_window_appearance(gpui::WindowAppearance::Light),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            ThemeMode::from_window_appearance(gpui::WindowAppearance::Dark),
+            ThemeMode::Dark
+        );
+        assert_ne!(
+            ThemeMode::Dark.palette().bg_canvas,
+            ThemeMode::Light.palette().bg_canvas
+        );
+        assert_ne!(
+            ThemeMode::Dark.palette().fg_primary,
+            ThemeMode::Light.palette().fg_primary
+        );
+    }
+
+    #[test]
+    fn sail_demo_monogram_matches_incumbent_identity() {
+        let (mono, fg, _bg) = project_monogram_identity("Sail Demo", 0xffffff, false);
+        assert_eq!(mono, "SD");
+        assert_eq!(fg, 0x0d9488); // teal-600
+    }
+}
