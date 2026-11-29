@@ -1,9 +1,14 @@
 use gpui::{
-    AnyElement, ContentMask, Context, FontWeight, HighlightStyle, MouseButton, PathBuilder, Role,
-    SharedString, StyledText, Window, WindowControlArea, canvas, div, point, prelude::*, px, rgb,
+    AnyElement, ContentMask, Context, FontWeight, HighlightStyle, Hsla, MouseButton, PathBuilder,
+    Role, SharedString, StyledText, TextAlign, TextRun, Window, WindowControlArea, canvas, div,
+    font, point, prelude::*, px, rgb,
 };
 use std::{cell::Cell, rc::Rc};
 
+use crate::code_line::{
+    BlankCodeRow, CodeRowStyle, CodeText, SplitCodeRow, SplitCodeSide, code_gutter_width,
+    code_padding,
+};
 use crate::diff_panel::{
     RecordedDiff, RecordedDiffBlock, RecordedDiffBody, RecordedDiffLayout, RecordedDiffSyntax,
     RecordedDiffTarget, RecordedPatchFile, ThreadScope, diff_line_text, recorded_diff_blocks,
@@ -17,7 +22,7 @@ use crate::icons::{
     ICON_WRAP_TEXT, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
-use crate::theme::ThemePalette;
+use crate::theme::{ThemePalette, added_diff_colors, source_gutter_color};
 use crate::ui::{ChatApp, handle_titlebar_mouse_down, workspace_header_left};
 use crate::ui_cards::MONO_FONT;
 use crate::wire::TurnItem;
@@ -179,9 +184,14 @@ impl ChatApp {
             match &diff.body {
                 RecordedDiffBody::Patch(_) => {
                     for (index, (file, blocks)) in patches.iter().enumerate() {
-                        body = body.child(
-                            self.render_recorded_patch_file(index, file, blocks, palette, cx),
-                        );
+                        body = body.child(self.render_recorded_patch_file(
+                            index,
+                            file,
+                            blocks,
+                            palette,
+                            window.scale_factor(),
+                            cx,
+                        ));
                     }
                 }
                 RecordedDiffBody::Content { before, after } => {
@@ -691,6 +701,7 @@ impl ChatApp {
         file: &RecordedPatchFile,
         blocks: &[RecordedDiffBlock<'_>],
         palette: ThemePalette,
+        scale: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let collapsed = !self.recorded_diff_expanded.contains(&index);
@@ -781,16 +792,6 @@ impl ChatApp {
                 }),
         );
         if !collapsed {
-            let digits = file
-                .lines
-                .iter()
-                .flat_map(|line| [line.old_line, line.new_line])
-                .flatten()
-                .max()
-                .unwrap_or(1)
-                .to_string()
-                .len();
-            let gutter_width = (digits as f32 + 3.) * 7.82666 + 2.;
             let syntax = self.recorded_diff_syntax.borrow_mut().get(
                 file,
                 if palette.is_dark {
@@ -801,129 +802,14 @@ impl ChatApp {
             );
             let split = self.recorded_diff_layout == RecordedDiffLayout::Split;
             let wrap = self.recorded_diff_wrap;
-            let long_width = (file
-                .lines
-                .iter()
-                .map(|line| {
-                    diff_line_text(line)
-                        .chars()
-                        .map(|ch| if ch == '\t' { 4 } else { 1 })
-                        .sum::<usize>()
-                })
-                .max()
-                .unwrap_or(1) as f32
-                * 7.82666
-                + gutter_width
-                + 16.)
-                * if split { 2. } else { 1. };
-            let mut content = div()
-                .id(("recorded-diff-lines", index))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .when(!wrap, |el| el.overflow_x_scroll());
-            let mut rows = div()
-                .flex()
-                .flex_col()
-                .w_full()
-                .when(!wrap, |el| el.min_w(px(long_width)));
-            let mut first_hunk = true;
-            for block in blocks {
-                match block {
-                    RecordedDiffBlock::Header(line) => {
-                        if line.kind == DiffLineKind::Metadata
-                            && (line.text.starts_with("diff --git ")
-                                || line.text.starts_with("index ")
-                                || line.text.starts_with("--- ")
-                                || line.text.starts_with("+++ "))
-                        {
-                            continue;
-                        }
-                        if line.kind == DiffLineKind::Hunk {
-                            let omit_header = first_hunk && hunk_starts_file(&line.text);
-                            first_hunk = false;
-                            if omit_header {
-                                continue;
-                            }
-                        }
-                        rows = rows.child(render_line(
-                            line,
-                            line.kind,
-                            None,
-                            &[],
-                            gutter_width,
-                            wrap,
-                            palette,
-                        ));
-                    }
-                    RecordedDiffBlock::Context { old, new } => {
-                        if split {
-                            rows = rows.child(split_diff_row(
-                                Some((old, DiffLineKind::Context, old.old_line)),
-                                Some((new, DiffLineKind::Context, new.new_line)),
-                                &syntax,
-                                gutter_width,
-                                wrap,
-                                palette,
-                                None,
-                            ));
-                        } else {
-                            rows = rows.child(render_line(
-                                new,
-                                DiffLineKind::Context,
-                                new.new_line.or(old.old_line),
-                                syntax.line(new, false),
-                                gutter_width,
-                                wrap,
-                                palette,
-                            ));
-                        }
-                    }
-                    RecordedDiffBlock::Change { old, new } => {
-                        if split {
-                            let phases = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
-                            for row in 0..old.len().max(new.len()) {
-                                rows = rows.child(split_diff_row(
-                                    old.get(row)
-                                        .map(|line| (*line, DiffLineKind::Delete, line.old_line)),
-                                    new.get(row)
-                                        .map(|line| (*line, DiffLineKind::Add, line.new_line)),
-                                    &syntax,
-                                    gutter_width,
-                                    wrap,
-                                    palette,
-                                    Some(&phases),
-                                ));
-                            }
-                        } else {
-                            for line in old {
-                                rows = rows.child(render_line(
-                                    line,
-                                    DiffLineKind::Delete,
-                                    line.old_line,
-                                    syntax.line(line, true),
-                                    gutter_width,
-                                    wrap,
-                                    palette,
-                                ));
-                            }
-                            for line in new {
-                                rows = rows.child(render_line(
-                                    line,
-                                    DiffLineKind::Add,
-                                    line.new_line,
-                                    syntax.line(line, false),
-                                    gutter_width,
-                                    wrap,
-                                    palette,
-                                ));
-                            }
-                        }
-                    }
-                }
-            }
-            content = content.child(rows);
-            element = element.child(content);
+            element = element.child(render_recorded_rows(
+                index,
+                file,
+                blocks,
+                &syntax,
+                RecordedRowsLayout { split, wrap, scale },
+                palette,
+            ));
         }
         element.into_any_element()
     }
@@ -1058,35 +944,217 @@ fn hunk_starts_file(text: &str) -> bool {
         && parts.next() == Some("@@")
 }
 
+pub fn recorded_diff_row_surface(
+    file: &RecordedPatchFile,
+    split: bool,
+    wrap: bool,
+    palette: ThemePalette,
+    scale: f32,
+) -> AnyElement {
+    let blocks = recorded_diff_blocks(&file.lines, true);
+    let syntax = RecordedDiffSyntax::from_patch(
+        file,
+        if palette.is_dark {
+            SyntaxTheme::Dark
+        } else {
+            SyntaxTheme::Light
+        },
+    );
+    render_recorded_rows(
+        0,
+        file,
+        &blocks,
+        &syntax,
+        RecordedRowsLayout { split, wrap, scale },
+        palette,
+    )
+}
+
+struct RecordedRowsLayout {
+    split: bool,
+    wrap: bool,
+    scale: f32,
+}
+
+fn render_recorded_rows(
+    index: usize,
+    file: &RecordedPatchFile,
+    blocks: &[RecordedDiffBlock<'_>],
+    syntax: &RecordedDiffSyntax,
+    RecordedRowsLayout { split, wrap, scale }: RecordedRowsLayout,
+    palette: ThemePalette,
+) -> AnyElement {
+    let digits = file
+        .lines
+        .iter()
+        .flat_map(|line| [line.old_line, line.new_line])
+        .flatten()
+        .max()
+        .unwrap_or(1)
+        .to_string()
+        .len();
+    let gutter_width = code_gutter_width(digits).as_f32();
+    let layout = DiffRowLayout {
+        gutter_width,
+        padding: code_padding(scale).as_f32(),
+        wrap,
+    };
+    let long_width = (file
+        .lines
+        .iter()
+        .map(|line| {
+            diff_line_text(line)
+                .chars()
+                .map(|ch| if ch == '\t' { 4 } else { 1 })
+                .sum::<usize>()
+        })
+        .max()
+        .unwrap_or(1) as f32
+        * 7.82666
+        + gutter_width
+        + 16.)
+        * if split { 2. } else { 1. };
+    let content = div()
+        .id(("recorded-diff-lines", index))
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .when(!wrap, |el| el.overflow_x_scroll());
+    let mut rows = div()
+        .flex()
+        .flex_col()
+        .w_full()
+        .when(!wrap, |el| el.min_w(px(long_width)));
+    let mut first_hunk = true;
+    for block in blocks {
+        match block {
+            RecordedDiffBlock::Header(line) => {
+                if line.kind == DiffLineKind::Metadata
+                    && (line.text.starts_with("diff --git ")
+                        || line.text.starts_with("index ")
+                        || line.text.starts_with("--- ")
+                        || line.text.starts_with("+++ "))
+                {
+                    continue;
+                }
+                if line.kind == DiffLineKind::Hunk {
+                    let omit_header = first_hunk && hunk_starts_file(&line.text);
+                    first_hunk = false;
+                    if omit_header {
+                        continue;
+                    }
+                }
+                rows = rows.child(render_line(line, line.kind, None, &[], layout, palette));
+            }
+            RecordedDiffBlock::Context { old, new } => {
+                if split {
+                    rows = rows.child(split_diff_row(
+                        Some((old, DiffLineKind::Context, old.old_line)),
+                        Some((new, DiffLineKind::Context, new.new_line)),
+                        syntax,
+                        layout,
+                        palette,
+                        None,
+                    ));
+                } else {
+                    rows = rows.child(render_line(
+                        new,
+                        DiffLineKind::Context,
+                        new.new_line.or(old.old_line),
+                        syntax.line(new, false),
+                        layout,
+                        palette,
+                    ));
+                }
+            }
+            RecordedDiffBlock::Change { old, new } => {
+                if split {
+                    let phases = (Rc::new(Cell::new(None)), Rc::new(Cell::new(None)));
+                    for row in 0..old.len().max(new.len()) {
+                        rows = rows.child(split_diff_row(
+                            old.get(row)
+                                .map(|line| (*line, DiffLineKind::Delete, line.old_line)),
+                            new.get(row)
+                                .map(|line| (*line, DiffLineKind::Add, line.new_line)),
+                            syntax,
+                            layout,
+                            palette,
+                            Some(&phases),
+                        ));
+                    }
+                } else {
+                    for line in old {
+                        rows = rows.child(render_line(
+                            line,
+                            DiffLineKind::Delete,
+                            line.old_line,
+                            syntax.line(line, true),
+                            layout,
+                            palette,
+                        ));
+                    }
+                    for line in new {
+                        rows = rows.child(render_line(
+                            line,
+                            DiffLineKind::Add,
+                            line.new_line,
+                            syntax.line(line, false),
+                            layout,
+                            palette,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    content.child(rows).into_any_element()
+}
+
 type BlankPhases = (Rc<Cell<Option<f32>>>, Rc<Cell<Option<f32>>>);
 
 fn split_diff_row(
     old: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
     new: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
     syntax: &RecordedDiffSyntax,
-    gutter_width: f32,
-    wrap: bool,
+    layout: DiffRowLayout,
     palette: ThemePalette,
     phases: Option<&BlankPhases>,
 ) -> AnyElement {
+    let side = |value: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
+                old: bool,
+                phase: Option<&Rc<Cell<Option<f32>>>>| {
+        match value {
+            Some((line, kind, number)) => make_code_text(
+                line,
+                syntax.line(line, old),
+                layout.wrap,
+                diff_row_style(kind, number, layout, palette),
+                palette,
+            )
+            .map(SplitCodeSide::Line),
+            None => Some(SplitCodeSide::Blank(BlankCodeRow {
+                gutter_width: px(layout.gutter_width),
+                palette,
+                phase: phase.cloned().unwrap_or_else(|| Rc::new(Cell::new(None))),
+            })),
+        }
+    };
+    if let (Some(left), Some(right)) = (
+        side(old, true, phases.map(|p| &p.0)),
+        side(new, false, phases.map(|p| &p.1)),
+    ) {
+        return SplitCodeRow { left, right }.into_any_element();
+    }
     let cell = |value: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
                 old: bool,
                 phase: Option<&Rc<Cell<Option<f32>>>>| {
         value
             .map(|(line, kind, number)| {
-                render_line(
-                    line,
-                    kind,
-                    number,
-                    syntax.line(line, old),
-                    gutter_width,
-                    wrap,
-                    palette,
-                )
+                render_line(line, kind, number, syntax.line(line, old), layout, palette)
             })
             .unwrap_or_else(|| {
                 hatched_blank(
-                    gutter_width,
+                    layout.gutter_width,
                     palette,
                     phase.cloned().unwrap_or_else(|| Rc::new(Cell::new(None))),
                 )
@@ -1182,51 +1250,137 @@ fn hatched_blank(
         .into_any_element()
 }
 
+#[derive(Clone, Copy)]
+struct DiffRowLayout {
+    gutter_width: f32,
+    padding: f32,
+    wrap: bool,
+}
+
+fn diff_row_style(
+    display_kind: DiffLineKind,
+    number: Option<u64>,
+    layout: DiffRowLayout,
+    palette: ThemePalette,
+) -> CodeRowStyle {
+    let DiffRowLayout {
+        gutter_width,
+        padding,
+        ..
+    } = layout;
+    let (gutter_bg, code_bg, gutter_fg, accent): (Hsla, Hsla, Hsla, Option<Hsla>) =
+        match display_kind {
+            DiffLineKind::Add => {
+                let (gutter, code, accent) = added_diff_colors(palette);
+                (gutter, code, rgb(0x07c480).into(), Some(accent))
+            }
+            DiffLineKind::Delete => (
+                rgb(palette.diff_del_bg).into(),
+                rgb(palette.diff_del_bg).into(),
+                rgb(palette.diff_del_fg).into(),
+                Some(rgb(palette.diff_del_fg).into()),
+            ),
+            DiffLineKind::Hunk => (
+                rgb(palette.diff_hunk_bg).into(),
+                rgb(palette.diff_hunk_bg).into(),
+                rgb(palette.diff_hunk_fg).into(),
+                None,
+            ),
+            _ => (
+                rgb(palette.bg_canvas).into(),
+                rgb(palette.bg_canvas).into(),
+                source_gutter_color(palette),
+                None,
+            ),
+        };
+    CodeRowStyle {
+        gutter_width: px(gutter_width),
+        padding: px(padding),
+        gutter_bg,
+        code_bg,
+        number_fg: gutter_fg,
+        separator: rgb(palette.bg_canvas).into(),
+        accent,
+        number,
+    }
+}
+
+fn make_code_text(
+    line: &DiffLine,
+    spans: &[HighlightSpan],
+    wrap: bool,
+    style: CodeRowStyle,
+    palette: ThemePalette,
+) -> Option<CodeText> {
+    let code = diff_line_text(line);
+    let default_color = rgb(if palette.is_dark {
+        0xa3a3a3
+    } else {
+        palette.fg_primary
+    })
+    .into();
+    if code.is_ascii() && !code.contains('\t') {
+        let face = font(MONO_FONT);
+        let mut runs = Vec::new();
+        let mut position = 0;
+        for span in spans {
+            if span.bytes.start > position {
+                runs.push(TextRun {
+                    len: span.bytes.start - position,
+                    font: face.clone(),
+                    color: default_color,
+                    ..Default::default()
+                });
+            }
+            let mut span_face = face.clone();
+            if span.style.bold {
+                span_face.weight = FontWeight::BOLD;
+            }
+            if span.style.italic {
+                span_face.style = gpui::FontStyle::Italic;
+            }
+            runs.push(TextRun {
+                len: span.bytes.len(),
+                font: span_face,
+                color: rgb(span.style.color).into(),
+                ..Default::default()
+            });
+            position = span.bytes.end;
+        }
+        if position < code.len() {
+            runs.push(TextRun {
+                len: code.len() - position,
+                font: face,
+                color: default_color,
+                ..Default::default()
+            });
+        }
+        return Some(CodeText::new(code.to_owned().into(), runs, wrap, style));
+    }
+    None
+}
+
 fn render_line(
     line: &DiffLine,
     display_kind: DiffLineKind,
     number: Option<u64>,
     spans: &[HighlightSpan],
-    gutter_width: f32,
-    wrap: bool,
+    layout: DiffRowLayout,
     palette: ThemePalette,
 ) -> AnyElement {
-    let (gutter_bg, code_bg, gutter_fg, accent) = match display_kind {
-        DiffLineKind::Add if palette.is_dark && cfg!(target_os = "macos") => {
-            (rgb(0x03100b), rgb(0x02100b), 0x07c481, Some(0x07c481))
-        }
-        DiffLineKind::Add if palette.is_dark => {
-            (rgb(0x04110b), rgb(0x02110b), 0x07c480, Some(0x07c480))
-        }
-        DiffLineKind::Add => (
-            rgb(palette.diff_add_bg),
-            rgb(palette.diff_add_bg),
-            palette.diff_add_fg,
-            Some(palette.diff_add_fg),
-        ),
-        DiffLineKind::Delete => (
-            rgb(palette.diff_del_bg),
-            rgb(palette.diff_del_bg),
-            palette.diff_del_fg,
-            Some(palette.diff_del_fg),
-        ),
-        DiffLineKind::Hunk => (
-            rgb(palette.diff_hunk_bg),
-            rgb(palette.diff_hunk_bg),
-            palette.diff_hunk_fg,
-            None,
-        ),
-        _ => (
-            rgb(palette.bg_canvas),
-            rgb(palette.bg_canvas),
-            if palette.is_dark {
-                0x9b9b9b
-            } else {
-                palette.fg_muted
-            },
-            None,
-        ),
-    };
+    let DiffRowLayout {
+        gutter_width,
+        padding,
+        wrap,
+    } = layout;
+    let style = diff_row_style(display_kind, number, layout, palette);
+    let CodeRowStyle {
+        gutter_bg,
+        code_bg,
+        number_fg: gutter_fg,
+        accent,
+        ..
+    } = style;
     let code = diff_line_text(line);
     let highlights = spans
         .iter()
@@ -1242,6 +1396,12 @@ fn render_line(
             )
         })
         .collect::<Vec<_>>();
+    if let Some(code_text) = make_code_text(line, spans, wrap, style, palette) {
+        return code_text.into_any_element();
+    }
+    let code_element = StyledText::new(SharedString::from(code.to_owned()))
+        .with_highlights(highlights)
+        .into_any_element();
     div()
         .min_w_0()
         .min_h(px(20.))
@@ -1258,12 +1418,42 @@ fn render_line(
                 .w(px(gutter_width))
                 .flex_shrink_0()
                 .bg(gutter_bg)
-                .text_color(rgb(gutter_fg))
+                .text_color(gutter_fg)
                 .flex()
                 .items_start()
                 .justify_end()
-                .pr(px(9.82666))
-                .child(number.map(|n| n.to_string()).unwrap_or_default())
+                .child(
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| {
+                            let Some(number) = number else {
+                                return;
+                            };
+                            let text = number.to_string();
+                            let line = window.text_system().shape_line(
+                                text.clone().into(),
+                                px(13.),
+                                &[TextRun {
+                                    len: text.len(),
+                                    font: font(MONO_FONT),
+                                    color: gutter_fg,
+                                    ..Default::default()
+                                }],
+                                None,
+                            );
+                            let _ = line.paint(
+                                bounds.origin,
+                                px(20.),
+                                TextAlign::Right,
+                                Some(px((gutter_width - 9.82666).max(0.))),
+                                window,
+                                cx,
+                            );
+                        },
+                    )
+                    .w_full()
+                    .h(px(20.)),
+                )
                 .child(
                     div()
                         .absolute()
@@ -1281,7 +1471,7 @@ fn render_line(
                             .top_0()
                             .bottom_0()
                             .w(px(4.))
-                            .bg(rgb(color)),
+                            .bg(color),
                     )
                 }),
         )
@@ -1290,16 +1480,13 @@ fn render_line(
                 .flex_1()
                 .min_w_0()
                 .when(!wrap, |el| el.whitespace_nowrap())
-                .px(px(7.82666))
+                .px(px(padding))
                 .text_color(rgb(if palette.is_dark {
                     0xa3a3a3
                 } else {
                     palette.fg_primary
                 }))
-                .child(
-                    StyledText::new(SharedString::from(code.to_owned()))
-                        .with_highlights(highlights),
-                ),
+                .child(code_element),
         )
         .into_any_element()
 }

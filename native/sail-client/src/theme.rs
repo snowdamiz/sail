@@ -3,8 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-// Pierre's line-number color is a 65% CSS Lab mix, not an integer sRGB swatch.
-pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
+fn lab_mix(foreground: [f64; 3], background: [f64; 3], foreground_weight: f64) -> gpui::Hsla {
     const SRGB_TO_XYZ: [[f64; 3]; 3] = [
         [0.436065674, 0.385147095, 0.143066406],
         [0.222488403, 0.716873169, 0.060607910],
@@ -20,21 +19,25 @@ pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
         m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>())
     };
     let decode = |v: f64| {
-        if v <= 0.04045 {
-            v / 12.92
+        let magnitude = v.abs();
+        (if magnitude <= 0.04045 {
+            magnitude / 12.92
         } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
+            ((magnitude + 0.055) / 1.055).powf(2.4)
+        })
+        .copysign(v)
     };
     let encode = |v: f64| {
-        if v <= 0.0031308 {
-            v * 12.92
+        let magnitude = v.abs();
+        (if magnitude <= 0.0031308 {
+            magnitude * 12.92
         } else {
-            1.055 * v.powf(1. / 2.4) - 0.055
-        }
+            1.055 * magnitude.powf(1. / 2.4) - 0.055
+        })
+        .copysign(v)
     };
-    let to_lab = |color: u32| {
-        let rgb = [16, 8, 0].map(|shift| decode(((color >> shift) & 255) as f64 / 255.));
+    let to_lab = |color: [f64; 3]| {
+        let rgb = color.map(decode);
         let xyz = matrix(SRGB_TO_XYZ, rgb);
         let f = |value: f64| {
             if value <= (6_f64 / 29.).powi(3) {
@@ -46,10 +49,11 @@ pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
         let [x, y, z] = std::array::from_fn(|i| f(xyz[i] / D50[i]));
         [116. * y - 16., 500. * (x - y), 200. * (y - z)]
     };
-    let foreground = to_lab(if palette.is_dark { 0xfafafa } else { 0x0a0a0a });
-    let background = to_lab(palette.bg_canvas);
-    let [l, a, b] =
-        std::array::from_fn(|index| foreground[index] * 0.65 + background[index] * 0.35);
+    let foreground = to_lab(foreground);
+    let background = to_lab(background);
+    let [l, a, b] = std::array::from_fn(|index| {
+        foreground[index] * foreground_weight + background[index] * (1. - foreground_weight)
+    });
     let y = (l + 16.) / 116.;
     let xyz = [y + a / 500., y, y - b / 200.];
     let xyz = std::array::from_fn(|i| {
@@ -63,6 +67,68 @@ pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
     });
     let [r, g, b] = matrix(XYZ_TO_SRGB, xyz).map(|v| encode(v).clamp(0., 1.) as f32);
     gpui::Rgba { r, g, b, a: 1. }.into()
+}
+
+fn srgb_components(color: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f64 / 255.)
+}
+
+// Pierre's line-number color is a 65% CSS Lab mix, not an integer sRGB swatch.
+pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
+    lab_mix(
+        srgb_components(if palette.is_dark { 0xfafafa } else { 0x0a0a0a }),
+        srgb_components(palette.bg_canvas),
+        0.65,
+    )
+}
+
+fn oklch_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
+    let a = c * h.to_radians().cos();
+    let b = c * h.to_radians().sin();
+    let ll = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let mm = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let ss = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    [
+        4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss,
+        -1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss,
+        -0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss,
+    ]
+    .map(|v| {
+        let magnitude = v.abs();
+        (if magnitude <= 0.0031308 {
+            12.92 * magnitude
+        } else {
+            1.055 * magnitude.powf(1. / 2.4) - 0.055
+        })
+        .copysign(v)
+    })
+}
+
+pub(crate) fn added_diff_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    // Emerald-500, passed through the two nested CSS mixes in StyledDiffCodeView.
+    let green = oklch_srgb(0.696, 0.17, 162.48);
+    let bg = srgb_components(palette.bg_canvas);
+    let mix = |weight| std::array::from_fn(|i| bg[i] * (1. - weight) + green[i] * weight);
+    let (gutter_weight, code_weight, gutter_lab, code_lab) = if palette.is_dark {
+        (0.4, 0.3, 0.15, 0.2)
+    } else {
+        (0.65, 0.5, 0.09, 0.12)
+    };
+    let accent = gpui::rgb(0x07c480).into();
+    (
+        lab_mix(mix(gutter_weight), bg, gutter_lab),
+        lab_mix(mix(code_weight), bg, code_lab),
+        accent,
+    )
+}
+
+pub(crate) fn diff_buffer_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsla) {
+    let mixer = if palette.is_dark { [1.; 3] } else { [0.; 3] };
+    let bg = srgb_components(palette.bg_canvas);
+    // Pierre's context-gutter mix is 45% of a 7.5% dark context tint
+    // (90% of 1.5% in light mode); the buffer stripe is an 8% Lab mix.
+    let gutter = lab_mix(mixer, bg, if palette.is_dark { 0.03375 } else { 0.0135 });
+    (gutter, lab_mix(mixer, bg, 0.08))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -59,7 +59,7 @@ pub(crate) struct RecordedDiffSyntax {
 }
 
 impl RecordedDiffSyntax {
-    fn from_patch(file: &RecordedPatchFile, theme: SyntaxTheme) -> Self {
+    pub(crate) fn from_patch(file: &RecordedPatchFile, theme: SyntaxTheme) -> Self {
         let mut result = Self::default();
         let old_path = file.old_path.as_deref().unwrap_or(&file.path);
         for hunk in file.lines.split(|line| line.kind == DiffLineKind::Hunk) {

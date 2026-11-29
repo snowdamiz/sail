@@ -1,3 +1,4 @@
+mod code_line;
 pub mod composer;
 pub mod connection;
 pub mod deeplink;
@@ -25,6 +26,7 @@ pub mod ui;
 pub mod ui_boats;
 pub mod ui_cards;
 mod ui_diff;
+pub use ui_diff::recorded_diff_row_surface;
 pub mod ui_p06;
 pub mod ui_palette;
 pub mod ui_projects;
