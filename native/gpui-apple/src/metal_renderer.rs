@@ -1,3 +1,6 @@
+#[cfg(target_os = "macos")]
+use crate::display_color::DisplayColorManagement;
+use crate::display_color::{DISPLAY_COLOR_BUFFER_INDEX, DisplayColorTransform};
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -116,6 +119,9 @@ impl InstanceBufferPool {
 pub struct MetalRenderer {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     layer: Option<Retained<CAMetalLayer>>,
+    display_color_transform: DisplayColorTransform,
+    #[cfg(target_os = "macos")]
+    display_color_management: Option<DisplayColorManagement>,
     is_apple_gpu: bool,
     is_unified_memory: bool,
     presents_with_transaction: bool,
@@ -155,7 +161,13 @@ impl MetalRenderer {
         let device = Self::create_device()?;
         let layer = CAMetalLayer::new();
         Self::configure_layer(&layer, &device, transparent, use_display_p3);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+        Self::new_internal(
+            device,
+            Some(layer),
+            !transparent,
+            instance_buffer_pool,
+            !use_display_p3,
+        )
     }
 
     /// Creates a renderer for a CAMetalLayer owned by a platform view, such as
@@ -169,7 +181,13 @@ impl MetalRenderer {
         let device = Self::create_device()?;
         let layer = layer.retain();
         Self::configure_layer(&layer, &device, transparent, false);
-        Self::new_internal(device, Some(layer), !transparent, instance_buffer_pool)
+        Self::new_internal(
+            device,
+            Some(layer),
+            !transparent,
+            instance_buffer_pool,
+            false,
+        )
     }
 
     fn configure_layer(
@@ -215,7 +233,7 @@ impl MetalRenderer {
     #[cfg(any(test, feature = "bench-support", feature = "test-support"))]
     pub fn new_headless(instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>) -> Result<Self> {
         let device = Self::create_device()?;
-        Self::new_internal(device, None, true, instance_buffer_pool)
+        Self::new_internal(device, None, true, instance_buffer_pool, false)
     }
 
     #[cfg(target_os = "macos")]
@@ -252,6 +270,7 @@ impl MetalRenderer {
         layer: Option<Retained<CAMetalLayer>>,
         opaque: bool,
         instance_buffer_pool: Arc<Mutex<InstanceBufferPool>>,
+        _color_managed: bool,
     ) -> Result<Self> {
         #[cfg(feature = "runtime_shaders")]
         let library = device
@@ -385,6 +404,9 @@ impl MetalRenderer {
         Ok(Self {
             device,
             layer,
+            display_color_transform: DisplayColorTransform::default(),
+            #[cfg(target_os = "macos")]
+            display_color_management: _color_managed.then(DisplayColorManagement::default),
             presents_with_transaction: false,
             is_apple_gpu,
             is_unified_memory,
@@ -464,6 +486,10 @@ impl MetalRenderer {
                 return;
             }
         };
+        #[cfg(target_os = "macos")]
+        if let Some(management) = &mut self.display_color_management {
+            self.display_color_transform = management.update(&layer);
+        }
         // Native views sit beneath the layer, so it can only be opaque, and
         // eligible for direct-to-display presentation, while none are showing.
         let shows_native_views = !scene.native_views.is_empty();
@@ -722,6 +748,17 @@ impl MetalRenderer {
         // SAFETY: Metal copies both values, which match every vertex shader's
         // `GlobalInputIndex_ViewportSize` and `GlobalInputIndex_DepthScale` arguments.
         unsafe {
+            // Metal copies the matching 20-float DisplayColorTransform uniform.
+            command_encoder.setVertexBytes_length_atIndex(
+                ptr::NonNull::from(&self.display_color_transform).cast(),
+                mem::size_of::<DisplayColorTransform>(),
+                DISPLAY_COLOR_BUFFER_INDEX,
+            );
+            command_encoder.setFragmentBytes_length_atIndex(
+                ptr::NonNull::from(&self.display_color_transform).cast(),
+                mem::size_of::<DisplayColorTransform>(),
+                DISPLAY_COLOR_BUFFER_INDEX,
+            );
             command_encoder.setVertexBytes_length_atIndex(
                 ptr::NonNull::from(&viewport_size).cast(),
                 mem::size_of_val(&viewport_size),

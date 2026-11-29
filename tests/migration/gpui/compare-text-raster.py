@@ -27,7 +27,8 @@ def compare(reference, masks, out):
     baseline = Image.new("L", reference_image.size)
     receipts = []
     for cell in metadata["cells"]:
-        if cell["smoothing"] != "antialiased" or cell["color"] != "#ffffff":
+        if (cell["smoothing"] != "antialiased" or cell["color"] != "#ffffff"
+                or cell.get("background", "#000000") != "#000000"):
             continue
         x, y = cell["x"] * 2, cell["y"] * 2
         region = reference_image.crop((x, y, x + 64, y + 64))

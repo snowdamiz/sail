@@ -14,6 +14,7 @@ const { values: args } = NodeUtil.parseArgs({
     viewport: { type: "string" },
     driver: { type: "string" },
     python: { type: "string", default: "python3" },
+    "window-id": { type: "string" },
   },
 });
 for (const name of ["cdp", "thread", "native", "out"])
@@ -22,6 +23,10 @@ NodeAssert.equal(
   Boolean(args.viewport),
   Boolean(args.driver),
   "Supply both --viewport and --driver for rendered comparisons",
+);
+NodeAssert.ok(
+  !args["window-id"] || args.viewport,
+  "An actual Electron window requires rendered comparison",
 );
 NodeAssert.ok(
   ["127.0.0.1", "localhost", "[::1]"].includes(new URL(args.cdp).hostname),
@@ -69,6 +74,10 @@ await new Promise((resolve, reject) => {
 
 let incumbent;
 let rendered;
+let actualWindowReference;
+const out = NodePath.resolve(args.out);
+NodeFS.mkdirSync(out);
+const gridHeight = 96 * Math.ceil(fixture.steps.length / 4);
 try {
   const expression = `(async () => {
     const fixture = ${JSON.stringify(fixture)};
@@ -115,6 +124,12 @@ try {
           })),
         });
       }
+      if (${Boolean(args["window-id"])}) {
+        if (window.__p07TerminalFixture) throw Error('Terminal fixture already mounted');
+        canvas.style.cssText='position:fixed;left:200px;top:100px;width:512px;height:${gridHeight}px;pointer-events:none;z-index:2147483647';
+        window.__p07TerminalFixture=canvas;
+        document.body.append(canvas);
+      }
       return {states, png: capturePixels ? canvas.toDataURL('image/png').split(',')[1] : null};
     } finally { core.dispose(); }
   })()`;
@@ -144,12 +159,84 @@ try {
   });
   incumbent = receipt.states;
   rendered = receipt.png;
+  if (args["window-id"]) {
+    // A renderer capture forces a paint even when the owned Electron window is occluded.
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Terminal fixture paint timed out")), 10000);
+      socket.addEventListener("message", (event) => {
+        const message = JSON.parse(event.data);
+        if (message.id !== 3) return;
+        clearTimeout(timer);
+        if (message.error) reject(new Error(message.error.message));
+        else resolve(message.result);
+      });
+      socket.send(
+        JSON.stringify({
+          id: 3,
+          method: "Page.captureScreenshot",
+          params: {
+            format: "png",
+            clip: { x: 200, y: 100, width: 512, height: gridHeight, scale: 1 },
+            captureBeyondViewport: false,
+          },
+        }),
+      );
+    });
+    const captures = Array.from({ length: 3 }, (_, index) =>
+      NodePath.join(out, `electron-window-${index}.png`),
+    );
+    for (const path of captures) {
+      const capture = NodeChildProcess.spawnSync(
+        "screencapture",
+        ["-l", args["window-id"], "-o", "-x", path],
+        { stdio: "inherit" },
+      );
+      NodeAssert.equal(capture.status, 0, "Electron terminal window capture failed");
+    }
+    actualWindowReference = NodePath.join(out, "electron-terminal-window-srgb.png");
+    const crop = NodeChildProcess.spawnSync(
+      args.python,
+      [
+        NodeURL.fileURLToPath(new URL("./normalize-native-viewport.py", import.meta.url)),
+        "--size",
+        "2200",
+        "1560",
+        "--rect",
+        "400",
+        "200",
+        "1424",
+        String(200 + gridHeight * 2),
+        "--out",
+        actualWindowReference,
+        ...captures,
+      ],
+      { stdio: "inherit" },
+    );
+    NodeAssert.equal(crop.status, 0, "Actual Electron terminal viewport did not settle");
+  }
 } finally {
+  if (args["window-id"]) {
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 3000);
+      socket.addEventListener("message", (event) => {
+        if (JSON.parse(event.data).id !== 2) return;
+        clearTimeout(timer);
+        resolve();
+      });
+      socket.send(
+        JSON.stringify({
+          id: 2,
+          method: "Runtime.evaluate",
+          params: {
+            expression: "window.__p07TerminalFixture?.remove();delete window.__p07TerminalFixture;",
+          },
+        }),
+      );
+    });
+  }
   socket.close();
 }
 
-const out = NodePath.resolve(args.out);
-NodeFS.mkdirSync(out);
 NodeFS.writeFileSync(
   NodePath.join(out, "incumbent.json"),
   `${JSON.stringify(incumbent, null, 2)}\n`,
@@ -180,7 +267,6 @@ if (args.viewport) {
   NodeAssert.ok(rendered, "Incumbent renderer did not return pixels");
   const baseline = NodePath.join(out, "electron-terminal-viewport.png");
   NodeFS.writeFileSync(baseline, Buffer.from(rendered, "base64"));
-  const gridHeight = 96 * Math.ceil(fixture.steps.length / 4);
   const captures = [0, 1, 2, 3, 4].map((index) => NodePath.join(out, `native-window-${index}.png`));
   const driver = NodeChildProcess.spawnSync(
     NodePath.resolve(args.driver),
@@ -248,7 +334,7 @@ if (args.viewport) {
     args.python,
     [
       NodeURL.fileURLToPath(new URL("./region-parity.py", import.meta.url)),
-      baseline,
+      actualWindowReference ?? baseline,
       candidatePng,
       "--spec",
       spec,

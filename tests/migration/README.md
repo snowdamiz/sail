@@ -86,7 +86,7 @@ node tests/migration/gpui/compare-p07-terminal-core.mjs \
 
 This compares every viewport cell, resolved colors, text styles, wrapping, cursor and dirty-row state exactly. It is an engine-state check, not a terminal renderer pixel or interactive PTY qualification.
 
-For an isolated macOS renderer comparison, also build `--example terminal_viewport`, compile the native chat driver above, and add `--viewport native/sail-client/target/debug/examples/terminal_viewport --driver "$scratch/native-chat-driver"` to the comparison command. The Electron fixture draws the same frames using its Canvas renderer; the GPUI fixture draws them in an actual native window. The harness requires consecutive identical captures, extracts the fixed viewport rectangle, converts the native display ICC profile to sRGB, and checks every pixel and each frame region without a tolerance. This fixture does not qualify the interactive drawer or main-window parity.
+For an isolated macOS renderer comparison, also build `--example terminal_viewport`, compile the native chat driver above, and add `--viewport native/sail-client/target/debug/examples/terminal_viewport --driver "$scratch/native-chat-driver"` to the comparison command. The Electron fixture draws the same frames using its Canvas renderer; the GPUI fixture draws them in an actual native window. Pass `--window-id "$electron_window_id"` to mount the reference Canvas in the isolated Electron window and compare actual window captures on both sides rather than the Canvas's sRGB export. The harness requires consecutive identical captures, extracts the fixed viewport rectangle, converts the native display ICC profile to sRGB, and checks every pixel and each frame region without a tolerance. This fixture does not qualify the interactive drawer or main-window parity.
 
 ### Exercise the native source editor
 
@@ -111,7 +111,7 @@ Run the installed, pinned Electron executable against the isolated glyph fixture
 ```sh
 env -u ELECTRON_RUN_AS_NODE \
   apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron \
-  tests/migration/gpui/capture-text-raster-reference.cjs "$scratch/glyph-reference"
+  tests/migration/gpui/capture-text-raster-reference.cjs "$scratch/glyph-reference" --actual-window
 cargo run --locked --manifest-path native/sail-client/Cargo.toml \
   --example text_raster_probe > "$scratch/glyph-masks.json"
 python3 tests/migration/gpui/compare-text-raster.py \
@@ -120,6 +120,18 @@ python3 tests/migration/gpui/compare-text-raster.py \
 ```
 
 The strict mask audit must report 32 exact matches and zero differing pixels; repeat with `--example text_raster_probe -- --stock` and a separate output path to verify the original GPUI raster mode fails. This isolates mask construction from color compositing, text layout, and UI drawing; the complete viewport comparisons remain separate gates.
+
+The actual-window glyph grid verifies the complete Metal draw path on both black and white backgrounds, using 192 tiles with matched fractional glyph positions. Compile the native chat driver as above, then run:
+
+```sh
+cargo build --locked --manifest-path native/sail-client/Cargo.toml --example text_render_fixture
+node tests/migration/gpui/compare-text-render.mjs \
+  --reference "$scratch/glyph-reference" \
+  --native native/sail-client/target/debug/examples/text_render_fixture \
+  --driver "$scratch/native-chat-driver" --out "$scratch/glyph-window-audit"
+```
+
+Both windows must produce consecutive identical captures. The comparator applies the recorded display profiles, compares all 786,432 pixels in the same viewport, and requires zero differences. This tests glyph rendering and compositing, not DOM layout or text shaping parity for an entire application.
 
 The native editor uses the same pinned Highlights WebAssembly lexer and resolved themes as the incumbent. After changing the incumbent Highlights dependency or syntax themes, regenerate its native assets and token oracle from the installed web dependencies:
 

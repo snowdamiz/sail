@@ -154,6 +154,23 @@ pathfinder_geometry = { version = "0.5", optional = true }
 smallvec = { version = "1.6", features = ["union", "const_new"] }
 thiserror = { version = "2.0.12" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = [
+  "CGDisplayConfiguration",
+] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+  "NSScreen",
+  "NSColorSpace",
+  "objc2-core-graphics",
+  "std",
+] }
+
+[build-dependencies]
+cc = "1.12"
+
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dev-dependencies]
 gpui = { default-features = false, git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", features = [
   "test-support",

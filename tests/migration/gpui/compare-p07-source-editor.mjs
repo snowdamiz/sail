@@ -133,6 +133,33 @@ try {
       `${state}: incumbent text mismatch`,
     );
     NodeFS.writeFileSync(NodePath.join(out, `${state}-style.json`), JSON.stringify(style, null, 2));
+    const layout = await evaluate(`(()=>{
+      const shadow=window.__p07SourceFixture.el.querySelector('diffs-container').shadowRoot;
+      return [...shadow.querySelectorAll('[data-line]')].map(line=>{
+        const glyphs=[];
+        const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);
+        let node;
+        let run=0;
+        while(node=walker.nextNode()){
+          let offset=0;
+          for(const char of node.textContent){
+            const range=document.createRange();
+            range.setStart(node,offset);
+            offset+=char.length;
+            range.setEnd(node,offset);
+            const bounds=range.getBoundingClientRect();
+            glyphs.push({char,run,x:bounds.x-${fixtureOrigin.x},y:bounds.y-${fixtureOrigin.y},width:bounds.width});
+          }
+          run++;
+        }
+        const style=getComputedStyle(line);
+        return {paddingLeft:style.paddingLeft,glyphs};
+      })
+    })()`);
+    NodeFS.writeFileSync(
+      NodePath.join(out, `${state}-layout.json`),
+      JSON.stringify(layout, null, 2),
+    );
     let previous;
     let settled;
     for (let attempt = 0; attempt < 5; attempt += 1) {

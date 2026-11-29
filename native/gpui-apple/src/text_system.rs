@@ -862,7 +862,7 @@ mod tests {
         let fonts = AppleTextSystem::new();
         fonts
             .add_fonts(vec![
-                include_bytes!("../../../assets/fonts/lilex/Lilex-Regular.ttf")
+                include_bytes!("../tests/fonts/Lilex-Regular.ttf")
                     .as_slice()
                     .into(),
             ])

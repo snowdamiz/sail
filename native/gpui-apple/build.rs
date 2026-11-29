@@ -15,6 +15,23 @@ mod apple_build {
     };
 
     pub fn run() {
+        if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+            println!("cargo:rerun-if-changed=skcms");
+            println!("cargo:rerun-if-changed=src/display_color.cc");
+            cc::Build::new()
+                .cpp(true)
+                .std("c++17")
+                .flag("-ffp-contract=off")
+                .opt_level(3)
+                .define("SKCMS_DISABLE_HSW", None)
+                .define("SKCMS_DISABLE_SKX", None)
+                .files([
+                    "skcms/skcms.cc",
+                    "skcms/src/skcms_TransformBaseline.cc",
+                    "src/display_color.cc",
+                ])
+                .compile("sail_display_color");
+        }
         let header_path = generate_shader_bindings();
 
         #[cfg(feature = "runtime_shaders")]
