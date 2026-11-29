@@ -4196,6 +4196,242 @@ describe("SessionTransferCoordinator", () => {
         }).pipe(Effect.scoped, Effect.provide(reconcileHarness.layer));
       }),
   );
+
+  it.effect(
+    "rejects local_to_boat preflight and start when sourceEnvironmentId does not match the local environment",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        const mismatchedEnvId = EnvironmentId.make("env-different-source");
+
+        yield* Effect.gen(function* () {
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+          const preflightExit = yield* coordinator
+            .preflight({
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(preflightExit)).toBe(true);
+          if (Exit.isFailure(preflightExit)) {
+            const failure = preflightExit.cause.reasons.find((r) => r._tag === "Fail");
+            expect(failure?._tag).toBe("Fail");
+            if (failure?._tag === "Fail") {
+              expect(failure.error).toBeInstanceOf(SessionTransferError);
+              expect((failure.error as SessionTransferError).code).toBe("invalid_request");
+            }
+          }
+
+          const startExit = yield* coordinator
+            .start({
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(startExit)).toBe(true);
+          if (Exit.isFailure(startExit)) {
+            const failure = startExit.cause.reasons.find((r) => r._tag === "Fail");
+            expect(failure?._tag).toBe("Fail");
+            if (failure?._tag === "Fail") {
+              expect(failure.error).toBeInstanceOf(SessionTransferError);
+              expect((failure.error as SessionTransferError).code).toBe("invalid_request");
+            }
+          }
+
+          // Neither preflight nor start touched BoatSupervisor or created any transfer row.
+          expect(harness.calls.boatInvoke).toHaveLength(0);
+          const listed = yield* coordinator.list({ activeOnly: false });
+          expect(listed.transfers).toHaveLength(0);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "rejects boat_to_local preflight and start when target.environmentId does not match the local environment",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+        const mismatchedEnvId = EnvironmentId.make("env-different-local-target");
+
+        yield* Effect.gen(function* () {
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+          const preflightError = yield* Effect.flip(
+            coordinator.preflight({
+              direction: "boat_to_local",
+              sourceEnvironmentId: BOAT_ENV_ID,
+              sourceThreadId: BOAT_THREAD_ID,
+              target: { kind: "local", environmentId: mismatchedEnvId },
+            }),
+          );
+          expect(preflightError).toBeInstanceOf(SessionTransferError);
+          expect(preflightError.code).toBe("invalid_request");
+          expect(preflightError.message).toContain(mismatchedEnvId);
+
+          const startError = yield* Effect.flip(
+            coordinator.start({
+              direction: "boat_to_local",
+              sourceEnvironmentId: BOAT_ENV_ID,
+              sourceThreadId: BOAT_THREAD_ID,
+              target: { kind: "local", environmentId: mismatchedEnvId },
+            }),
+          );
+          expect(startError).toBeInstanceOf(SessionTransferError);
+          expect(startError.code).toBe("invalid_request");
+          expect(startError.message).toContain(mismatchedEnvId);
+
+          expect(harness.calls.boatInvoke).toHaveLength(0);
+          const listed = yield* coordinator.list({ activeOnly: false });
+          expect(listed.transfers).toHaveLength(0);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "rejects mismatched local_to_boat sourceEnvironmentId before joining an in-flight keyed start",
+    () =>
+      Effect.gen(function* () {
+        const getConfigEntered = Deferred.makeUnsafe<void>();
+        const releaseGetConfig = Deferred.makeUnsafe<void>();
+        const transferId = SessionTransferId.make("tx-concurrent-mismatch");
+        const mismatchedEnvId = EnvironmentId.make("different-environment");
+
+        const harness = makeHarness({
+          onRemoteGetServerConfig: () =>
+            Deferred.succeed(getConfigEntered, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseGetConfig)),
+              Effect.as({
+                environmentId: BOAT_ENV_ID,
+                environmentLabel: "dev-boat",
+                sessionTransferSupported: true,
+                providers: [
+                  makeServerProvider("claudeAgent", "claudeAgent", ["claude-sonnet-4-6"]),
+                ],
+              }),
+            ),
+        });
+
+        yield* Effect.gen(function* () {
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+
+          const firstFiber = yield* Effect.forkChild(
+            collectTransferEventsUntilTerminal(
+              coordinator,
+              coordinator.start({
+                transferId,
+                direction: "local_to_boat",
+                sourceEnvironmentId: LOCAL_ENV_ID,
+                sourceThreadId: LOCAL_THREAD_ID,
+                target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+              }),
+            ),
+          );
+
+          // Wait until the valid start holds the key in-flight inside remoteClient.getServerConfig.
+          yield* Deferred.await(getConfigEntered);
+
+          // A concurrent start with the same transferId and a mismatched sourceEnvironmentId must
+          // fail immediately with invalid_request instead of awaiting/joining the in-flight start.
+          const concurrentError = yield* Effect.flip(
+            coordinator.start({
+              transferId,
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            }),
+          );
+          expect(concurrentError).toBeInstanceOf(SessionTransferError);
+          expect(concurrentError.code).toBe("invalid_request");
+          expect(concurrentError.message).toContain("different-environment");
+
+          // Release the first valid start and verify it still completes cleanly.
+          yield* Deferred.succeed(releaseGetConfig, undefined);
+          const firstResult = yield* Fiber.join(firstFiber);
+          expect(firstResult.initial.transferId).toBe(transferId);
+          expect(firstResult.final.phase).toBe("completed");
+
+          // Even after persistence, mismatched sourceEnvironmentId is rejected before replay.
+          const persistedError = yield* Effect.flip(
+            coordinator.start({
+              transferId,
+              direction: "local_to_boat",
+              sourceEnvironmentId: mismatchedEnvId,
+              sourceThreadId: LOCAL_THREAD_ID,
+              target: { kind: "boat", machineId: TrimmedNonEmptyString.make("machine-1") },
+            }),
+          );
+          expect(persistedError).toBeInstanceOf(SessionTransferError);
+          expect(persistedError.code).toBe("invalid_request");
+          expect(persistedError.message).toContain("different-environment");
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
+
+  it.effect(
+    "get(transferId) retrieves the oldest record directly even after 50 newer terminal records",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness();
+
+        yield* Effect.gen(function* () {
+          const repo = yield* SessionTransferRepository.SessionTransferRepository;
+          const coordinator = yield* SessionTransferCoordinator.SessionTransferCoordinator;
+          const oldestId = SessionTransferId.make("tx-direct-get-00");
+
+          for (let i = 0; i < 51; i += 1) {
+            const ts = IsoDateTime.make(`2026-11-28T05:00:${String(i).padStart(2, "0")}.000Z`);
+            yield* repo.insertIfAbsent({
+              transferId: SessionTransferId.make(`tx-direct-get-${String(i).padStart(2, "0")}`),
+              direction: "local_to_boat",
+              phase: "completed",
+              phaseDetail: null,
+              sourceEnvironmentId: LOCAL_ENV_ID,
+              sourceEnvironmentName: TrimmedNonEmptyString.make("MacBook Pro"),
+              sourceMachineId: null,
+              sourceProjectId: LOCAL_PROJECT_ID,
+              sourceThreadId: LOCAL_THREAD_ID,
+              destinationEnvironmentId: BOAT_ENV_ID,
+              destinationEnvironmentName: TrimmedNonEmptyString.make("dev-boat"),
+              destinationMachineId: TrimmedNonEmptyString.make("machine-1"),
+              destinationProjectId: BOAT_PROJECT_ID,
+              destinationThreadId: DEST_THREAD_ID,
+              destinationBranch: null,
+              destinationWorktreePath: null,
+              sourceWasRunning: false,
+              hadPendingRuntimeRequest: false,
+              modelSelectionOverride: null,
+              cloneDestinationPath: null,
+              autoResume: true,
+              warnings: [],
+              errorMessage: null,
+              createdAt: ts,
+              updatedAt: ts,
+              completedAt: ts,
+            });
+          }
+
+          const listed = yield* coordinator.list({ activeOnly: false });
+          expect(listed.transfers).toHaveLength(50);
+          expect(listed.transfers.some((record) => record.transferId === oldestId)).toBe(false);
+
+          const direct = yield* coordinator.get(oldestId);
+          expect(Option.isSome(direct)).toBe(true);
+          if (Option.isSome(direct)) {
+            expect(direct.value.transferId).toBe(oldestId);
+            expect(direct.value.phase).toBe("completed");
+          }
+
+          const missing = yield* coordinator.get(SessionTransferId.make("tx-does-not-exist"));
+          expect(Option.isNone(missing)).toBe(true);
+        }).pipe(Effect.scoped, Effect.provide(harness.layer));
+      }),
+  );
 });
 describe("makeLiveBoatRemoteClient", () => {
   const mockTicketFetch: typeof fetch = async (input) => {

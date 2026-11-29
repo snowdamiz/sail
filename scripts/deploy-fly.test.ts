@@ -22,7 +22,8 @@ const output = (value) => console.log(JSON.stringify(value));
 const option = (name) => args[args.indexOf(name) + 1];
 const environmentId = "sail-test-environment";
 const expectedOrigin = process.env.TEST_PUBLIC_ORIGIN ?? "${origin}";
-const readSecrets = () => (existsSync("secrets") ? JSON.parse(readFileSync("secrets", "utf8")) : {});
+const readJson = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {});
+const readSecrets = () => readJson("secrets");
 
 if (tool === "curl") {
   if (args.at(-1) === "https://api.github.com/repos/snowdamiz/sail/releases/latest") {
@@ -45,6 +46,37 @@ if (tool === "curl") {
     });
   } else {
     process.exitCode = 97;
+  }
+} else if (tool === "gh") {
+  switch (args.slice(0, 2).join(" ")) {
+    case "auth status":
+      process.exitCode = process.env.TEST_GH_SIGNED_OUT === "yes" ? 1 : 0;
+      break;
+    case "repo view":
+      if (process.env.TEST_GH_REPO_VIEW_FAIL === "yes") {
+        process.exitCode = 1;
+      } else {
+        console.log(process.env.TEST_GH_REPO ?? "octo/sail");
+      }
+      break;
+    case "secret set": {
+      const ghSecrets = readJson("gh-secrets");
+      const name = args[2];
+      const repo = option("--repo");
+      ghSecrets[repo + ":" + name] = readFileSync(0, "utf8");
+      writeFileSync("gh-secrets", JSON.stringify(ghSecrets));
+      break;
+    }
+    case "variable set": {
+      const ghVars = readJson("gh-vars");
+      const name = args[2];
+      const repo = option("--repo");
+      ghVars[repo + ":" + name] = option("--body");
+      writeFileSync("gh-vars", JSON.stringify(ghVars));
+      break;
+    }
+    default:
+      process.exitCode = 94;
   }
 } else {
   switch (args.slice(0, 2).join(" ")) {
@@ -72,6 +104,13 @@ if (tool === "curl") {
       break;
     case "volumes snapshots":
       console.log("Snapshot requested.");
+      break;
+    case "tokens create":
+      if (args[2] === "deploy") {
+        console.log(process.env.TEST_DEPLOY_TOKEN ?? "FlyV1 fm2_test_deploy_token_secret");
+      } else {
+        process.exitCode = 93;
+      }
       break;
     case "secrets list": {
       const secrets = readSecrets();
@@ -146,7 +185,7 @@ let directory: string;
 beforeEach(() => {
   directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "sail-deploy-fly-"));
   NodeFS.writeFileSync(NodePath.join(directory, "fixture.mjs"), fixture);
-  for (const tool of ["flyctl", "curl"]) {
+  for (const tool of ["flyctl", "curl", "gh"]) {
     const wrapper = NodePath.join(directory, tool);
     NodeFS.writeFileSync(wrapper, `#!/bin/sh\nexec "$SAIL_TEST_NODE" ./fixture.mjs ${tool} "$@"\n`);
     NodeFS.chmodSync(wrapper, 0o755);
@@ -161,12 +200,16 @@ const calls = (): string[][] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-const readStoredSecrets = (): Record<string, string> => {
-  const secretsPath = NodePath.join(directory, "secrets");
-  return NodeFS.existsSync(secretsPath)
-    ? (JSON.parse(NodeFS.readFileSync(secretsPath, "utf8")) as Record<string, string>)
+const readJsonFile = (name: string): Record<string, string> => {
+  const filePath = NodePath.join(directory, name);
+  return NodeFS.existsSync(filePath)
+    ? (JSON.parse(NodeFS.readFileSync(filePath, "utf8")) as Record<string, string>)
     : {};
 };
+
+const readStoredSecrets = (): Record<string, string> => readJsonFile("secrets");
+const readGhSecrets = (): Record<string, string> => readJsonFile("gh-secrets");
+const readGhVars = (): Record<string, string> => readJsonFile("gh-vars");
 
 const run = (args: string[], overrides?: NodeJS.ProcessEnv) =>
   NodeChildProcess.spawnSync(deploy, ["--app", "example-sail", ...args], {
@@ -354,15 +397,88 @@ describe("deploy/fly/deploy.sh", () => {
     expect(mints()).toHaveLength(4);
   });
 
-  it.each([{ args: [] }, { args: ["--build"] }, { args: ["--pair"] }, { args: ["--snapshot"] }])(
-    "makes no external calls for --dry-run $args",
-    ({ args }) => {
-      const result = run(["--dry-run", ...args]);
-      expect(result.status, result.stderr).toBe(0);
-      expect(result.stdout).toMatch(/^Would /);
-      expect(calls()).toEqual([]);
-    },
-  );
+  it("configures GitHub Actions release CI via --setup-ci without leaking the deploy token", () => {
+    NodeFS.writeFileSync(NodePath.join(directory, "app"), "");
+    NodeFS.writeFileSync(
+      NodePath.join(directory, "volume"),
+      JSON.stringify({ id: volumeId, name: "sail_data", state: "created", region: "iad" }),
+    );
+
+    const result = run(["--setup-ci"], {
+      TEST_GH_REPO: "alice/sail-fork",
+      TEST_DEPLOY_TOKEN: "FlyV1 fm2_super_secret_token_value",
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain("alice/sail-fork");
+    expect(result.stdout).toContain("SAIL_FLY_APP=example-sail");
+    expect(result.stdout).not.toContain("fm2_super_secret_token_value");
+    expect(result.stderr).not.toContain("fm2_super_secret_token_value");
+    expect(readGhSecrets()["alice/sail-fork:FLY_API_TOKEN"]).toBe(
+      "FlyV1 fm2_super_secret_token_value",
+    );
+    expect(readGhVars()["alice/sail-fork:SAIL_FLY_APP"]).toBe("example-sail");
+    expect(calls()).toContainEqual([
+      "flyctl",
+      "tokens",
+      "create",
+      "deploy",
+      "--app",
+      "example-sail",
+      "--name",
+      "github-actions-sail-release",
+    ]);
+    expect(mutations()).toHaveLength(0);
+    expect(mints()).toHaveLength(0);
+  });
+
+  it("accepts an explicit --repo with --setup-ci and validates prerequisites before minting tokens", () => {
+    const repoWithoutSetupCi = run(["--repo", "alice/sail-fork"]);
+    expect(repoWithoutSetupCi.status).toBe(1);
+    expect(repoWithoutSetupCi.stderr).toContain("--repo applies only to --setup-ci");
+    expect(calls()).toEqual([]);
+
+    const signedOutGh = run(["--setup-ci", "--repo", "alice/sail-fork"], {
+      TEST_GH_SIGNED_OUT: "yes",
+    });
+    expect(signedOutGh.status).toBe(1);
+    expect(signedOutGh.stderr).toContain("Run gh auth login");
+
+    const missingApp = run(["--setup-ci", "--repo", "alice/sail-fork"]);
+    expect(missingApp.status).toBe(1);
+    expect(missingApp.stderr).toContain("Fly app example-sail does not exist");
+
+    NodeFS.writeFileSync(NodePath.join(directory, "app"), "");
+    const missingVolume = run(["--setup-ci", "--repo", "alice/sail-fork"]);
+    expect(missingVolume.status).toBe(1);
+    expect(missingVolume.stderr).toContain("No sail_data volume exists for example-sail");
+
+    NodeFS.writeFileSync(
+      NodePath.join(directory, "volume"),
+      JSON.stringify({ id: volumeId, name: "sail_data", state: "created", region: "ord" }),
+    );
+    const explicitRepo = run(["--setup-ci", "--repo", "alice/sail-fork"], {
+      TEST_GH_REPO_VIEW_FAIL: "yes",
+    });
+    expect(explicitRepo.status, explicitRepo.stderr).toBe(0);
+    expect(readGhVars()["alice/sail-fork:SAIL_FLY_APP"]).toBe("example-sail");
+    expect(readGhSecrets()["alice/sail-fork:FLY_API_TOKEN"]).toBe(
+      "FlyV1 fm2_test_deploy_token_secret",
+    );
+  });
+
+  it.each([
+    { args: [] },
+    { args: ["--build"] },
+    { args: ["--pair"] },
+    { args: ["--snapshot"] },
+    { args: ["--setup-ci"] },
+    { args: ["--setup-ci", "--repo", "alice/sail-fork"] },
+  ])("makes no external calls for --dry-run $args", ({ args }) => {
+    const result = run(["--dry-run", ...args]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/^Would /);
+    expect(calls()).toEqual([]);
+  });
 
   it("does not mint or print links if the public and Machine environment IDs differ", () => {
     const result = run(["--pair"], { TEST_ENVIRONMENT_ID: "another-environment" });
