@@ -484,4 +484,78 @@ describe("ProjectCredentials", () => {
       });
     },
   );
+
+  it.effect(
+    "saveToProject replaces existing bookmarks with the same envVar while preserving unrelated ones",
+    () => {
+      const harness = makeHarness({
+        initialBookmarks: {
+          [projectId]: {
+            existingDb: {
+              label: "DATABASE_URL",
+              reference: { provider: vaultId, reference: "fake://dev/old/DATABASE_URL" },
+              envVar: ProjectCredentialEnvVar.make("DATABASE_URL"),
+              autoGrant: true,
+            },
+            existingOther: {
+              label: "RESEND_API_KEY",
+              reference: { provider: vaultId, reference: "fake://dev/old/RESEND_API_KEY" },
+              envVar: ProjectCredentialEnvVar.make("RESEND_API_KEY"),
+              autoGrant: true,
+            },
+          },
+        },
+        vaultValues: [
+          ["fake://dev/old/DATABASE_URL", "postgres://old"],
+          ["fake://dev/old/RESEND_API_KEY", "re_keep_me"],
+        ],
+      });
+
+      return Effect.gen(function* () {
+        const service = yield* ProjectCredentials.ProjectCredentials;
+        const settings = yield* ServerSettingsService;
+        const saved = yield* service.saveToProject({
+          projectId,
+          provider: vaultId,
+          vault: "Engineering",
+          label: ".env.production",
+          fields: [
+            {
+              name: "DATABASE_URL",
+              label: "DATABASE_URL",
+              value: "postgres://new",
+              envVar: ProjectCredentialEnvVar.make("DATABASE_URL"),
+            },
+            {
+              name: "STRIPE_SECRET_KEY",
+              label: "STRIPE_SECRET_KEY",
+              value: "sk_live_new",
+              envVar: ProjectCredentialEnvVar.make("STRIPE_SECRET_KEY"),
+            },
+          ],
+          autoGrant: true,
+        });
+        assert.equal(saved.savedIds.length, 2);
+
+        const bookmarks = (yield* settings.getSettings).projectCredentialBookmarks[projectId] ?? {};
+        assert.isUndefined(bookmarks.existingDb);
+        assert.isDefined(bookmarks.existingOther);
+        assert.equal(Object.keys(bookmarks).length, 3);
+
+        const env = yield* service.resolveEnvForProject(projectId);
+        assert.deepStrictEqual(env, {
+          DATABASE_URL: "postgres://new",
+          RESEND_API_KEY: "re_keep_me",
+          STRIPE_SECRET_KEY: "sk_live_new",
+        });
+
+        // No duplicate DATABASE_URL bookmarks, so single-value secret matching remains unambiguous.
+        const matched = yield* service.matchSecretRequest(projectId, { label: "DATABASE_URL" });
+        assert.isDefined(matched);
+        if (matched !== undefined && matched.kind === "single") {
+          assert.equal(matched.value, "postgres://new");
+        }
+      }).pipe(Effect.provide(harness.layer));
+    },
+  );
 });

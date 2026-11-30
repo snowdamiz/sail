@@ -293,4 +293,53 @@ describe("1Password driver", () => {
       assert.deepStrictEqual(op.envs, [{ OP_SERVICE_ACCOUNT_TOKEN: "ops_test_token_123" }]);
     }).pipe(Effect.provide(op.layer));
   });
+
+  it.effect(
+    "deduplicates case-colliding field IDs and preserves multiline values in saveFields",
+    () => {
+      const fixture = fakeOp((args) => {
+        const path = args.find((arg) => arg.startsWith("--template="))?.slice("--template=".length);
+        if (path === undefined) throw new Error("Expected template");
+        const parsed = JSON.parse(NodeFS.readFileSync(path, "utf8"));
+        assert.deepStrictEqual(
+          parsed.fields.map((field: { id: string; value: string }) => [field.id, field.value]),
+          [
+            ["API_KEY", "upper-secret"],
+            ["api_key_2", "lower-secret"],
+            ["PRIVATE_KEY", "-----BEGIN KEY-----\nabc\n-----END KEY-----"],
+          ],
+        );
+        return {
+          stdout: JSON.stringify({
+            id: "env-item-id",
+            vault: { id: "prod-vault-id" },
+          }),
+        };
+      });
+      return Effect.gen(function* () {
+        if (!driver.saveFields) throw new Error("Expected saveFields");
+        const refs = yield* driver.saveFields(
+          { serviceAccountToken: "ops_token" },
+          {
+            vault: "Sail Prod",
+            label: ".env.production",
+            fields: [
+              { id: "API_KEY", label: "API_KEY", value: "upper-secret" },
+              { id: "api_key", label: "api_key", value: "lower-secret" },
+              {
+                id: "PRIVATE_KEY",
+                label: "PRIVATE_KEY",
+                value: "-----BEGIN KEY-----\nabc\n-----END KEY-----",
+              },
+            ],
+          },
+        );
+        assert.deepStrictEqual(refs, {
+          API_KEY: "op://prod-vault-id/env-item-id/API_KEY",
+          api_key: "op://prod-vault-id/env-item-id/api_key_2",
+          PRIVATE_KEY: "op://prod-vault-id/env-item-id/PRIVATE_KEY",
+        });
+      }).pipe(Effect.provide(fixture.layer));
+    },
+  );
 });

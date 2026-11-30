@@ -103,7 +103,7 @@ export const ProjectCredentialsListResult = Schema.Struct({
 export type ProjectCredentialsListResult = typeof ProjectCredentialsListResult.Type;
 
 export const ProjectCredentialSaveField = Schema.Struct({
-  name: TrimmedNonEmptyString.check(Schema.isMaxLength(100)),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
   label: CredentialLabel,
   value: TrimmedNonEmptyString,
   envVar: Schema.optionalKey(ProjectCredentialEnvVar),

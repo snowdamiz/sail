@@ -1,4 +1,5 @@
 import {
+  isAllowedCredentialEnvVar,
   type PortableProjectCredentialsEntry,
   type PortableSecretProviderEntry,
   type ProjectCredentialBookmark,
@@ -43,51 +44,6 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 const ENV_VAR_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const REPO_KEY_CACHE_TTL_MS = 60_000;
 const GIT_REMOTE_TIMEOUT = Duration.seconds(2);
-
-const BLOCKED_ENV_VARS = new Set([
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "TERM",
-  "TMPDIR",
-  "TEMP",
-  "TMP",
-  "PWD",
-  "OLDPWD",
-  "SHLVL",
-  "IFS",
-  "ENV",
-  "BASH_ENV",
-  "ZDOTDIR",
-  "ELECTRON_RUN_AS_NODE",
-  "NODE_OPTIONS",
-  "NODE_EXTRA_CA_CERTS",
-  "LD_PRELOAD",
-  "LD_LIBRARY_PATH",
-  "DYLD_INSERT_LIBRARIES",
-  "DYLD_LIBRARY_PATH",
-  "DYLD_FRAMEWORK_PATH",
-  "SSLKEYLOGFILE",
-  "GIT_SSH_COMMAND",
-  "GIT_ASKPASS",
-  "SSH_ASKPASS",
-]);
-
-function isAllowedCredentialEnvVar(name: string): boolean {
-  const upper = name.toUpperCase();
-  if (BLOCKED_ENV_VARS.has(upper)) return false;
-  if (
-    upper.startsWith("SAIL_") ||
-    upper.startsWith("T3CODE_") ||
-    upper.startsWith("DYLD_") ||
-    upper.startsWith("LD_")
-  ) {
-    return false;
-  }
-  return ENV_VAR_PATTERN.test(name);
-}
 
 function normalizeGitRemoteRepoKey(remoteUrl: string): string | null {
   const trimmed = remoteUrl.trim();
@@ -644,8 +600,7 @@ const make = Effect.gen(function* () {
         const id = SecretProviderSlug.make(
           (yield* random.uuidV4().pipe(Effect.orDie)).replaceAll("-", ""),
         );
-        const entryLabel =
-          input.fields.length === 1 ? input.label : field.label.trim() || field.name.trim();
+        const entryLabel = field.label.trim() || field.name.trim() || input.label;
         bookmarksPatch[id] = {
           label: entryLabel.slice(0, 100),
           reference,
@@ -656,13 +611,51 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const savedEnvVars = new Set<string>();
+    for (const bookmark of Object.values(bookmarksPatch)) {
+      if (bookmark.envVar !== undefined) {
+        savedEnvVars.add(bookmark.envVar);
+      }
+    }
+
     const repoKey = yield* resolveProjectRepoKey(input.projectId);
+    const current =
+      savedEnvVars.size > 0
+        ? yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
+
+    const projectBookmarksPatch: Record<string, ProjectCredentialBookmark | null> = {};
+    if (current !== undefined) {
+      for (const [existingId, existing] of Object.entries(
+        current.projectCredentialBookmarks[input.projectId] ?? {},
+      )) {
+        if (existing.envVar !== undefined && savedEnvVars.has(existing.envVar)) {
+          projectBookmarksPatch[existingId] = null;
+        }
+      }
+    }
+    Object.assign(projectBookmarksPatch, bookmarksPatch);
+
+    const repoBookmarksPatch: Record<string, ProjectCredentialBookmark | null> = {};
+    if (repoKey !== null) {
+      if (current !== undefined) {
+        for (const [existingId, existing] of Object.entries(
+          current.repoCredentialBookmarks[repoKey] ?? {},
+        )) {
+          if (existing.envVar !== undefined && savedEnvVars.has(existing.envVar)) {
+            repoBookmarksPatch[existingId] = null;
+          }
+        }
+      }
+      Object.assign(repoBookmarksPatch, bookmarksPatch);
+    }
+
     yield* settings
       .updateSettings({
         projectCredentialBookmarks: {
-          [input.projectId]: bookmarksPatch,
+          [input.projectId]: projectBookmarksPatch,
         },
-        ...(repoKey !== null ? { repoCredentialBookmarks: { [repoKey]: bookmarksPatch } } : {}),
+        ...(repoKey !== null ? { repoCredentialBookmarks: { [repoKey]: repoBookmarksPatch } } : {}),
       })
       .pipe(
         Effect.mapError(() => new SecretRequestError({ reason: "vault_saved_reference_failed" })),
