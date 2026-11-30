@@ -1497,6 +1497,9 @@ pub struct RecordedDiffStrings {
     pub restore: &'static str,
     pub scope_label: &'static str,
     pub changes: &'static str,
+    pub files: &'static str,
+    pub expand_folders: &'static str,
+    pub collapse_folders: &'static str,
 }
 
 const RECORDED_DIFF_EN: RecordedDiffStrings = RecordedDiffStrings {
@@ -1528,6 +1531,9 @@ const RECORDED_DIFF_EN: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Restore panel size",
     scope_label: "Diff scope: {scope}",
     changes: "Changes",
+    files: "Files",
+    expand_folders: "Expand all folders",
+    collapse_folders: "Collapse all folders",
 };
 
 const RECORDED_DIFF_ES: RecordedDiffStrings = RecordedDiffStrings {
@@ -1559,6 +1565,9 @@ const RECORDED_DIFF_ES: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Restaurar el tamaño del panel",
     scope_label: "Alcance del diff: {scope}",
     changes: "Cambios",
+    files: "Archivos",
+    expand_folders: "Expandir todas las carpetas",
+    collapse_folders: "Contraer todas las carpetas",
 };
 
 const RECORDED_DIFF_FR: RecordedDiffStrings = RecordedDiffStrings {
@@ -1590,6 +1599,9 @@ const RECORDED_DIFF_FR: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Rétablir la taille du panneau",
     scope_label: "Portée du diff : {scope}",
     changes: "Modifications",
+    files: "Fichiers",
+    expand_folders: "Développer tous les dossiers",
+    collapse_folders: "Réduire tous les dossiers",
 };
 
 const RECORDED_DIFF_DE: RecordedDiffStrings = RecordedDiffStrings {
@@ -1621,6 +1633,9 @@ const RECORDED_DIFF_DE: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Panelgröße wiederherstellen",
     scope_label: "Diff-Umfang: {scope}",
     changes: "Änderungen",
+    files: "Dateien",
+    expand_folders: "Alle Ordner ausklappen",
+    collapse_folders: "Alle Ordner einklappen",
 };
 
 const RECORDED_DIFF_PT_BR: RecordedDiffStrings = RecordedDiffStrings {
@@ -1652,6 +1667,9 @@ const RECORDED_DIFF_PT_BR: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Restaurar tamanho do painel",
     scope_label: "Escopo do diff: {scope}",
     changes: "Alterações",
+    files: "Arquivos",
+    expand_folders: "Expandir todas as pastas",
+    collapse_folders: "Recolher todas as pastas",
 };
 
 const RECORDED_DIFF_SV: RecordedDiffStrings = RecordedDiffStrings {
@@ -1683,6 +1701,9 @@ const RECORDED_DIFF_SV: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Återställ panelens storlek",
     scope_label: "Diff-omfång: {scope}",
     changes: "Ändringar",
+    files: "Filer",
+    expand_folders: "Fäll ut alla mappar",
+    collapse_folders: "Fäll ihop alla mappar",
 };
 
 const RECORDED_DIFF_RU: RecordedDiffStrings = RecordedDiffStrings {
@@ -1714,6 +1735,9 @@ const RECORDED_DIFF_RU: RecordedDiffStrings = RecordedDiffStrings {
     restore: "Восстановить размер панели",
     scope_label: "Область диффа: {scope}",
     changes: "Изменения",
+    files: "Файлы",
+    expand_folders: "Развернуть все папки",
+    collapse_folders: "Свернуть все папки",
 };
 
 #[cfg(test)]

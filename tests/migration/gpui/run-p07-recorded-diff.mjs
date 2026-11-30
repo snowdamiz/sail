@@ -77,6 +77,10 @@ const child = NodeChildProcess.spawn(
 const messages = [];
 let pending;
 let exited;
+let driverReady = false;
+child.stdin.on("error", (error) => {
+  if (error.code !== "EPIPE") console.error("Driver input failed:", error.message);
+});
 NodeReadline.createInterface({ input: child.stdout }).on("line", (line) => {
   const message = JSON.parse(line);
   if (pending) {
@@ -152,7 +156,9 @@ async function capture(name) {
 
 let interactionError;
 try {
-  NodeAssert.ok((await next()).ready, "Native fixture did not start");
+  const startup = await next();
+  NodeAssert.ok(startup.ready, startup.error ?? "Native fixture did not start");
+  driverReady = true;
   await waitFor(() => {
     try {
       const rows = NodeFS.readFileSync(events, "utf8").trim().split("\n");
@@ -222,6 +228,19 @@ try {
   await waitForButton("Hide file tree");
   await waitForButton(args.file);
   await capture("tree");
+  if (args.file.includes("/")) {
+    await click("Collapse all folders", true);
+    await waitForButton("Expand all folders");
+    await waitFor(
+      async () => !(await nodes()).some((node) => node.title === args.file),
+      "collapsed tree hides the file",
+    );
+    await capture("tree-collapsed");
+    await click("Expand all folders", true);
+    await waitForButton("Collapse all folders");
+    await waitForButton(args.file);
+    await capture("tree-reopened");
+  }
   await click(args.file, true);
   await waitForButton(`Collapse ${args.file}`);
   await click("Hide file tree", true);
@@ -260,7 +279,7 @@ try {
 } catch (error) {
   interactionError = error;
   console.error(error);
-  if (exited === undefined) {
+  if (driverReady && exited === undefined) {
     try {
       NodeFS.writeFileSync(
         NodePath.join(output, "failed-interaction-ax.json"),
@@ -272,7 +291,7 @@ try {
     }
   }
 } finally {
-  if (exited === undefined) await command({ cmd: "quit" });
+  if (driverReady && exited === undefined) await command({ cmd: "quit" });
   child.stdin.end();
 }
 
@@ -286,6 +305,7 @@ for (const { state, reference, candidate } of [
     "nowrap",
     "whitespace",
     "tree",
+    ...(args.file.includes("/") ? ["tree-collapsed", "tree-reopened"] : []),
     "maximized",
     "scope-menu",
   ].map((state) => ({
@@ -293,6 +313,15 @@ for (const { state, reference, candidate } of [
     reference: NodePath.resolve(args.reference, `electron-tool-call-${state}.png`),
     candidate: NodePath.join(output, `gpui-tool-call-${state}.png`),
   })),
+  ...(args.file.includes("/")
+    ? [
+        {
+          state: "tree-repeatability",
+          reference: NodePath.join(output, "gpui-tool-call-tree.png"),
+          candidate: NodePath.join(output, "gpui-tool-call-tree-reopened.png"),
+        },
+      ]
+    : []),
   {
     state: "repeatability",
     reference: NodePath.join(output, "gpui-tool-call-collapsed.png"),

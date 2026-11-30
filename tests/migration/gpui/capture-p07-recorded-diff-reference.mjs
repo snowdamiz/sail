@@ -108,7 +108,7 @@ const has = (label) => `!!(${button(label)})`;
 const waitForButton = (label) => waitFor(has(label), label);
 async function styleSpec() {
   const spec = await evaluate(
-    `(()=>{const rect=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}};return{surface:'recorded-tool-call-diff',viewport:{width:innerWidth,height:innerHeight},components:[['workspace.diff-panel','[data-preview-panel-mode="inline"]'],['workspace.diff-tabbar','[data-right-panel-tabbar]'],['workspace.diff-toolbar','[data-surface-subheader]']].map(([id,selector])=>({id,rect:rect(document.querySelector(selector))}))}})()`,
+    `(()=>{const rect=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}};const components=[['workspace.diff-panel','[data-preview-panel-mode="inline"]'],['workspace.diff-tabbar','[data-right-panel-tabbar]'],['workspace.diff-toolbar','[data-surface-subheader]']].map(([id,selector])=>({id,rect:rect(document.querySelector(selector))}));const tree=document.querySelector('[data-preview-panel-mode="inline"] aside[aria-label="File explorer"]');if(tree)components.push({id:'workspace.diff-tree',rect:rect(tree)});return{surface:'recorded-tool-call-diff',viewport:{width:innerWidth,height:innerHeight},components}})()`,
   );
   NodeAssert.deepEqual(spec.viewport, { width: 1100, height: 780 });
   return spec;
@@ -140,6 +140,11 @@ function samePanel(leftFile, rightFile, spec) {
 }
 async function capture(state) {
   const spec = await styleSpec();
+  if (state.startsWith("tree"))
+    NodeAssert.ok(
+      spec.components.some((component) => component.id === "workspace.diff-tree"),
+      "Missing actual incumbent file tree geometry",
+    );
   const reference = NodePath.join(out, `electron-tool-call-${state}.png`);
   const renderer = NodePath.join(out, `electron-tool-call-${state}-renderer.png`);
   const previous = NodePath.join(out, `electron-tool-call-${state}-previous.png`);
@@ -218,6 +223,23 @@ try {
   await click("Show file tree");
   await waitForButton("Hide file tree");
   await capture("tree");
+  if (args.file.includes("/")) {
+    await click("Collapse all folders");
+    await waitForButton("Expand all folders");
+    await capture("tree-collapsed");
+    await click("Expand all folders");
+    await waitForButton("Collapse all folders");
+    await capture("tree-reopened");
+    const spec = await styleSpec();
+    NodeAssert.ok(
+      samePanel(
+        NodePath.join(out, "electron-tool-call-tree.png"),
+        NodePath.join(out, "electron-tool-call-tree-reopened.png"),
+        spec,
+      ),
+      "Incumbent file tree did not return to identical panel pixels",
+    );
+  }
   await click("Hide file tree");
   await click("Maximize panel");
   await waitForButton("Restore panel size");

@@ -1,8 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, ContentMask, Context, Entity, Hsla, Pixels, Role, TextRun, Window, canvas,
-    div, font, point, prelude::*, px, rgb, size, uniform_list,
+    AnyElement, Bounds, ContentMask, Context, Entity, FontWeight, Hsla, Pixels, Role, TextRun,
+    Window, canvas, div, font, point, prelude::*, px, rgb, size, uniform_list,
 };
 
 use crate::code_line::css_inline_width;
@@ -36,6 +37,45 @@ pub struct WorkspaceTreeView {
     selected_file: Option<String>,
     hovered: Option<String>,
     tree_hovered: bool,
+    diff_status: Rc<HashMap<String, DiffTreeStatus>>,
+    changed_folders: Rc<HashSet<String>>,
+    on_select: Option<FileSelection>,
+    header: Option<&'static crate::i18n::RecordedDiffStrings>,
+}
+
+type FileSelection = Rc<dyn Fn(&str, &mut gpui::App)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DiffTreeStatus {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+}
+
+impl DiffTreeStatus {
+    fn color(self, palette: ThemePalette) -> Hsla {
+        rgb(match (self, palette.is_dark) {
+            (Self::Added, true) => 0x00cab1,
+            (Self::Added, false) => 0x16a994,
+            (Self::Modified, true) => 0x08c0ef,
+            (Self::Modified, false) => 0x1ca1c7,
+            (Self::Deleted, true) => 0xff6762,
+            (Self::Deleted, false) => 0xff2e3f,
+            (Self::Renamed, true) => 0xffd452,
+            (Self::Renamed, false) => 0xd5a910,
+        })
+        .into()
+    }
+
+    fn badge(self) -> &'static str {
+        match self {
+            Self::Added => "A",
+            Self::Modified => "M",
+            Self::Deleted => "D",
+            Self::Renamed => "R",
+        }
+    }
 }
 
 impl WorkspaceTreeView {
@@ -52,7 +92,76 @@ impl WorkspaceTreeView {
             selected_file,
             hovered: None,
             tree_hovered: false,
+            diff_status: Rc::new(HashMap::new()),
+            changed_folders: Rc::new(HashSet::new()),
+            on_select: None,
+            header: None,
         }
+    }
+
+    pub(crate) fn for_diff(
+        tree: WorkspaceTree,
+        palette: ThemePalette,
+        diff_status: HashMap<String, DiffTreeStatus>,
+        on_select: FileSelection,
+        messages: &'static crate::i18n::RecordedDiffStrings,
+    ) -> Self {
+        let mut view = Self::new(tree, palette);
+        view.set_diff_metadata(diff_status, on_select, messages);
+        view
+    }
+
+    fn set_diff_metadata(
+        &mut self,
+        diff_status: HashMap<String, DiffTreeStatus>,
+        on_select: FileSelection,
+        messages: &'static crate::i18n::RecordedDiffStrings,
+    ) {
+        self.changed_folders = Rc::new(
+            diff_status
+                .keys()
+                .flat_map(|path| {
+                    path.match_indices('/')
+                        .map(|(index, _)| path[..=index].to_owned())
+                })
+                .collect(),
+        );
+        self.diff_status = Rc::new(diff_status);
+        self.on_select = Some(on_select);
+        self.header = Some(messages);
+    }
+
+    pub(crate) fn update_diff(
+        &mut self,
+        mut tree: WorkspaceTree,
+        palette: ThemePalette,
+        diff_status: HashMap<String, DiffTreeStatus>,
+        on_select: FileSelection,
+        messages: &'static crate::i18n::RecordedDiffStrings,
+        cx: &mut Context<Self>,
+    ) {
+        tree.restore_diff_presentation(&self.tree);
+        self.tree = tree;
+        self.palette = palette;
+        self.selected_file = self
+            .selected_file
+            .take()
+            .filter(|path| diff_status.contains_key(path));
+        self.set_diff_metadata(diff_status, on_select, messages);
+        self.refresh(cx);
+    }
+
+    pub(crate) fn all_directories_expanded(&self) -> bool {
+        self.tree.all_directories_expanded()
+    }
+
+    pub(crate) fn toggle_all_directories(&mut self, cx: &mut Context<Self>) {
+        if self.tree.all_directories_expanded() {
+            self.tree.collapse_all();
+        } else {
+            self.tree.expand_all();
+        }
+        self.refresh(cx);
     }
 
     pub fn visible_row_count(&self) -> usize {
@@ -91,6 +200,9 @@ impl WorkspaceTreeView {
             self.tree.toggle(&row.path);
         } else {
             self.selected_file = Some(row.path.clone());
+            if let Some(on_select) = self.on_select.clone() {
+                on_select(&row.path, cx);
+            }
         }
         self.refresh(cx);
     }
@@ -284,9 +396,15 @@ fn row_surface(
     view: Entity<WorkspaceTreeView>,
     hovered: bool,
     show_guides: bool,
+    status: Option<DiffTreeStatus>,
+    changed_folder: bool,
 ) -> AnyElement {
     let ident: gpui::SharedString = format!("tree:{}", row.path).into();
-    let label = row.segments.join(" / ");
+    let label = if status.is_some() {
+        row.path.clone()
+    } else {
+        row.segments.join(" / ")
+    };
     let selected = row.is_selected;
     let depth = row.depth;
     let (icon_path, icon_color) = file_icon(row, palette);
@@ -303,7 +421,9 @@ fn row_surface(
         4.
     };
     let label_x = LABEL_LEFT + INDENT * row.depth as f32;
-    let text_color = contrast_text_color(palette, row.ignored);
+    let text_color = status.map_or(contrast_text_color(palette, row.ignored), |status| {
+        status.color(palette)
+    });
     let segments = row.segments.clone();
     let icon_hsla: Hsla = rgb(icon_color).into();
     let action_row = row.clone();
@@ -385,7 +505,49 @@ fn row_surface(
                 let left = bounds.left()
                     + px(label_x)
                     + sticky_layer_paint_offset(bounds.left(), window.scale_factor());
-                let right = bounds.right() - px(6.4);
+                let right = bounds.right()
+                    - px(if status.is_some() || changed_folder {
+                        23.2
+                    } else {
+                        6.4
+                    });
+                if let Some(status) = status {
+                    let color = status.color(palette);
+                    let mut face = font(crate::CHAT_FONT);
+                    face.weight = FontWeight::SEMIBOLD;
+                    let text = status.badge();
+                    let line = window.text_system().shape_line(
+                        text.into(),
+                        px(FONT_SIZE),
+                        &[TextRun {
+                            len: text.len(),
+                            font: face,
+                            color,
+                            ..Default::default()
+                        }],
+                        None,
+                    );
+                    let x = bounds.right() - px(12.4) - line.width / 2.;
+                    let baseline = bounds.top()
+                        + (bounds.size.height - line.ascent - line.descent) / 2.
+                        + line.ascent;
+                    let _ = line.paint(
+                        point(x, baseline - line.ascent),
+                        px(ROW_HEIGHT),
+                        gpui::TextAlign::Left,
+                        None,
+                        window,
+                        cx,
+                    );
+                } else if changed_folder {
+                    let origin = point(bounds.right() - px(15.4), bounds.top() + px(9.));
+                    crate::css_paint::rounded_fill(
+                        Bounds::new(origin, size(px(6.), px(6.))),
+                        px(3.),
+                        DiffTreeStatus::Modified.color(palette).opacity(0.5),
+                        window,
+                    );
+                }
                 if right <= left {
                     return;
                 }
@@ -435,7 +597,10 @@ impl Render for WorkspaceTreeView {
         let palette = self.palette;
         let hovered = self.hovered.clone();
         let show_guides = self.tree_hovered;
+        let status = self.diff_status.clone();
+        let changed_folders = self.changed_folders.clone();
         let tree_hover_view = view.clone();
+        let header_view = view.clone();
         let mut surface = div()
             .id("workspace-tree")
             .size_full()
@@ -465,6 +630,8 @@ impl Render for WorkspaceTreeView {
                                 view.clone(),
                                 hovered.as_deref() == Some(rows[index].path.as_str()),
                                 show_guides,
+                                status.get(&rows[index].path).copied(),
+                                changed_folders.contains(&rows[index].path),
                             )
                         })
                         .collect::<Vec<_>>()
@@ -472,7 +639,71 @@ impl Render for WorkspaceTreeView {
                 .size_full(),
             );
         }
-        surface
+        if let Some(messages) = self.header {
+            use crate::icons::{ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN, icon};
+            let expanded = self.all_directories_expanded();
+            let mut header = div()
+                .h(px(40.))
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(rgb(palette.border_subtle).opacity(0.6))
+                .px_2()
+                .flex()
+                .items_center()
+                .gap_1()
+                .text_size(px(12.))
+                .text_color(rgb(palette.fg_muted))
+                .child(
+                    div()
+                        .px_1()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(palette.fg_primary))
+                        .child(messages.files),
+                )
+                .child(div().flex_1())
+                .child(self.diff_status.len().to_string());
+            if !self.changed_folders.is_empty() {
+                header = header.child(
+                    div()
+                        .id("diff-tree-toggle-folders")
+                        .role(Role::Button)
+                        .aria_label(if expanded {
+                            messages.collapse_folders
+                        } else {
+                            messages.expand_folders
+                        })
+                        .w(px(24.))
+                        .h(px(24.))
+                        .rounded_md()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                        .on_click(move |_, _, cx| {
+                            header_view.update(cx, |this, cx| this.toggle_all_directories(cx))
+                        })
+                        .child(icon(
+                            if expanded {
+                                ICON_CHEVRONS_DOWN_UP
+                            } else {
+                                ICON_CHEVRONS_UP_DOWN
+                            },
+                            14.,
+                            palette.fg_muted,
+                        )),
+                );
+            }
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(header)
+                .child(surface.flex_1().min_h_0())
+                .into_any_element()
+        } else {
+            surface.into_any_element()
+        }
     }
 }
 

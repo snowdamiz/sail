@@ -1,9 +1,9 @@
 use gpui::{
-    AnyElement, ContentMask, Context, FontWeight, HighlightStyle, Hsla, MouseButton, PathBuilder,
-    Role, SharedString, StyledText, TextAlign, TextRun, Window, WindowControlArea, canvas, div,
-    font, point, prelude::*, px, rgb,
+    AnyElement, ContentMask, Context, Entity, FontWeight, HighlightStyle, Hsla, MouseButton,
+    PathBuilder, Role, SharedString, StyledText, TextAlign, TextRun, Window, WindowControlArea,
+    canvas, div, font, point, prelude::*, px, rgb,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use crate::code_line::{
     BlankCodeRow, CodeRowStyle, CodeText, CommentAction, RowSelection, SelectionPaint,
@@ -19,14 +19,55 @@ use crate::highlights::{HighlightSpan, SyntaxTheme};
 use crate::icons::{
     ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP,
     ICON_CHEVRONS_UP_DOWN, ICON_COLUMNS_2, ICON_COPY, ICON_DIFF_MODIFIED, ICON_FILE_DIFF,
-    ICON_FOLDER, ICON_FOLDER_TREE, ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM,
-    ICON_PANEL_RIGHT, ICON_PILCROW, ICON_ROWS_3, ICON_WRAP_TEXT, icon,
+    ICON_FOLDER_TREE, ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT,
+    ICON_PILCROW, ICON_ROWS_3, ICON_WRAP_TEXT, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
 use crate::theme::{ThemePalette, added_diff_colors, source_gutter_color};
 use crate::ui::{ChatApp, handle_titlebar_mouse_down, workspace_header_left};
 use crate::ui_cards::MONO_FONT;
 use crate::wire::TurnItem;
+use crate::workspace_tree::{EntryKind, WorkspaceEntry, WorkspaceTree};
+use crate::workspace_tree_view::{DiffTreeStatus, WorkspaceTreeView};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecordedTreeEntry {
+    index: usize,
+    path: String,
+    status: DiffTreeStatus,
+}
+
+#[derive(PartialEq, Eq)]
+struct RecordedTreeKey {
+    target: RecordedDiffTarget,
+    palette: ThemePalette,
+    locale: crate::i18n::Locale,
+    entries: Vec<RecordedTreeEntry>,
+    banner_offset: usize,
+}
+
+pub(crate) struct RecordedFileTreeCache {
+    key: RecordedTreeKey,
+    view: Entity<WorkspaceTreeView>,
+}
+
+fn file_tree_status(file: &RecordedPatchFile) -> DiffTreeStatus {
+    for line in &file.lines {
+        if line.kind == DiffLineKind::Metadata {
+            if line.text == "--- /dev/null" || line.text.starts_with("new file mode ") {
+                return DiffTreeStatus::Added;
+            }
+            if line.text == "+++ /dev/null" || line.text.starts_with("deleted file mode ") {
+                return DiffTreeStatus::Deleted;
+            }
+        }
+    }
+    if file.old_path.as_ref().is_some_and(|old| old != &file.path) {
+        DiffTreeStatus::Renamed
+    } else {
+        DiffTreeStatus::Modified
+    }
+}
 
 impl ChatApp {
     fn recorded_diff_scope(&self) -> Option<ThreadScope> {
@@ -83,6 +124,7 @@ impl ChatApp {
         }
         let item_id = target.item_id.clone();
         self.recorded_diff_target = Some(target);
+        self.recorded_diff_tree_cache.get_mut().take();
         self.recorded_diff_selection.clear();
         self.recorded_diff_copied_path = None;
         self.recorded_diff_expanded.clear();
@@ -306,17 +348,16 @@ impl ChatApp {
             let paths = patches
                 .iter()
                 .enumerate()
-                .map(|(index, (file, _))| {
-                    (
-                        index,
-                        workspace_relative_label(&file.path, self.state.active_thread_cwd()),
-                    )
+                .map(|(index, (file, _))| RecordedTreeEntry {
+                    index,
+                    path: workspace_relative_label(&file.path, self.state.active_thread_cwd()),
+                    status: file_tree_status(file),
                 })
                 .collect::<Vec<_>>();
             body_row = body_row.child(self.render_recorded_file_tree(
-                &paths,
+                paths,
                 usize::from(diff.truncated),
-                (width * 0.4).clamp(120., 320.),
+                ((width - 1.) * 0.4).clamp(160., 256.),
                 palette,
                 cx,
             ));
@@ -438,6 +479,7 @@ impl ChatApp {
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.recorded_diff_target = None;
+                                            this.recorded_diff_tree_cache.get_mut().take();
                                             this.recorded_diff_selection.clear();
                                             this.recorded_diff_copied_path = None;
                                             this.recorded_diff_syntax.get_mut().clear();
@@ -956,78 +998,103 @@ impl ChatApp {
 
     fn render_recorded_file_tree(
         &self,
-        paths: &[(usize, String)],
+        paths: Vec<RecordedTreeEntry>,
         banner_offset: usize,
         width: f32,
         palette: ThemePalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut sorted = paths.iter().collect::<Vec<_>>();
-        sorted.sort_by(|a, b| a.1.cmp(&b.1));
-        let mut tree = div()
-            .id("recorded-diff-file-tree")
-            .w(px(width))
-            .flex_shrink_0()
-            .border_l_1()
-            .border_color(rgb(palette.border_subtle))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .py_2();
-        let mut previous: Vec<&str> = Vec::new();
-        for (index, path) in sorted {
-            let parts = path
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>();
-            let Some((file, folders)) = parts.split_last() else {
-                continue;
-            };
-            let common = folders
+        let target = self
+            .recorded_diff_target
+            .clone()
+            .expect("open recorded diff");
+        let key = RecordedTreeKey {
+            target: target.clone(),
+            palette,
+            locale: self.state.locale,
+            entries: paths,
+            banner_offset,
+        };
+        let mut cache = self.recorded_diff_tree_cache.borrow_mut();
+        if !cache.as_ref().is_some_and(|cache| cache.key == key) {
+            let entries = key
+                .entries
                 .iter()
-                .zip(&previous)
-                .take_while(|(a, b)| a == b)
-                .count();
-            for (depth, folder) in folders.iter().enumerate().skip(common) {
-                tree = tree.child(
-                    div()
-                        .h(px(26.))
-                        .pl(px(8. + depth as f32 * 12.))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .text_size(px(12.))
-                        .child(icon(ICON_FOLDER, 14., palette.fg_muted))
-                        .child((*folder).to_owned()),
-                );
+                .map(|entry| WorkspaceEntry {
+                    path: entry.path.clone(),
+                    kind: EntryKind::File,
+                    ignored: false,
+                })
+                .collect();
+            let Ok(mut tree) = WorkspaceTree::new(entries) else {
+                cache.take();
+                return div()
+                    .w(px(width))
+                    .flex_shrink_0()
+                    .child(
+                        div()
+                            .id("unsupported-recorded-tree")
+                            .role(Role::Button)
+                            .aria_label(self.state.locale.recorded_diff().open_diff)
+                            .text_size(px(12.))
+                            .p_2()
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.open_incumbent(Some("diff"), cx)),
+                            )
+                            .child(self.state.locale.recorded_diff().open_diff),
+                    )
+                    .into_any_element();
+            };
+            tree.order_by_paths(key.entries.iter().map(|entry| entry.path.clone()));
+            tree.expand_all();
+            let status = key
+                .entries
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.status))
+                .collect();
+            let mut indices = HashMap::new();
+            for entry in &key.entries {
+                indices.entry(entry.path.clone()).or_insert(entry.index);
             }
-            previous = folders.to_vec();
-            let index = *index;
-            tree = tree.child(
-                div()
-                    .id(("recorded-diff-tree-file", index))
-                    .role(Role::Button)
-                    .aria_label(path.clone())
-                    .h(px(26.))
-                    .pl(px(8. + folders.len() as f32 * 12.))
-                    .pr_2()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(12.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(rgb(palette.bg_row_hover)))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+            let parent = cx.entity().downgrade();
+            let on_select = Rc::new(move |path: &str, cx: &mut gpui::App| {
+                let Some(&index) = indices.get(path) else {
+                    return;
+                };
+                let _ = parent.update(cx, |this, cx| {
+                    if this.recorded_diff_target.as_ref() == Some(&target) {
                         this.recorded_diff_expanded.insert(index);
                         this.recorded_diff_scroll
                             .scroll_to_top_of_item(index + banner_offset);
                         cx.notify();
-                    }))
-                    .child(icon(ICON_FILE_DIFF, 14., palette.fg_muted))
-                    .child(div().min_w_0().truncate().child((*file).to_owned())),
-            );
+                    }
+                });
+            });
+            let messages = self.state.locale.recorded_diff();
+            let view = if let Some(prior) = cache
+                .as_ref()
+                .filter(|prior| prior.key.target == key.target)
+            {
+                let view = prior.view.clone();
+                view.update(cx, |this, cx| {
+                    this.update_diff(tree, palette, status, on_select, messages, cx)
+                });
+                view
+            } else {
+                cx.new(|_| WorkspaceTreeView::for_diff(tree, palette, status, on_select, messages))
+            };
+            *cache = Some(RecordedFileTreeCache { key, view });
         }
-        tree.into_any_element()
+        div()
+            .id("recorded-diff-file-tree")
+            .w(px(width))
+            .flex_shrink_0()
+            .min_h_0()
+            .border_l_1()
+            .border_color(rgb(palette.border_subtle).opacity(0.6))
+            .child(cache.as_ref().expect("tree cached").view.clone())
+            .into_any_element()
     }
 }
 
@@ -1720,4 +1787,49 @@ fn render_line(
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod file_tree_tests {
+    use super::*;
+    use crate::markdown::parse_unified_diff;
+
+    #[test]
+    fn recorded_patch_metadata_determines_tree_status_not_line_counts() {
+        let status = |old_path: Option<&str>, patch: &str| {
+            file_tree_status(&RecordedPatchFile {
+                path: "src/math.ts".into(),
+                old_path: old_path.map(str::to_owned),
+                lines: parse_unified_diff(patch),
+            })
+        };
+        assert_eq!(
+            status(
+                Some("src/math.ts"),
+                "--- a/src/math.ts\n+++ b/src/math.ts\n@@ -1 +1,2 @@\n line\n+new"
+            ),
+            DiffTreeStatus::Modified
+        );
+        assert_eq!(
+            status(
+                None,
+                "--- /dev/null\n+++ b/src/math.ts\n@@ -0,0 +1 @@\n+new"
+            ),
+            DiffTreeStatus::Added
+        );
+        assert_eq!(
+            status(
+                Some("src/math.ts"),
+                "--- a/src/math.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-old"
+            ),
+            DiffTreeStatus::Deleted
+        );
+        assert_eq!(
+            status(
+                Some("old.ts"),
+                "--- a/old.ts\n+++ b/src/math.ts\n@@ -1 +1 @@\n-old\n+new"
+            ),
+            DiffTreeStatus::Renamed
+        );
+    }
 }

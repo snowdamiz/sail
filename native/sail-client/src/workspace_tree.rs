@@ -193,6 +193,55 @@ impl WorkspaceTree {
         Ok(tree)
     }
 
+    pub(crate) fn order_by_paths(&mut self, paths: impl IntoIterator<Item = String>) {
+        let mut positions = vec![usize::MAX; self.nodes.len()];
+        for (position, path) in paths.into_iter().enumerate() {
+            let mut node = self.node(&path);
+            while let Some(id) = node {
+                positions[id] = positions[id].min(position);
+                node = self.nodes[id].parent;
+            }
+        }
+        for node in &mut self.nodes {
+            node.children.sort_by_key(|id| positions[*id]);
+        }
+    }
+
+    pub(crate) fn restore_diff_presentation(&mut self, prior: &Self) {
+        let collapsed = self
+            .nodes
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter_map(|(id, node)| {
+                if node.kind != EntryKind::Directory {
+                    return None;
+                }
+                let prior_id = prior.node(&node.path)?;
+                if prior.nodes[prior_id].kind != EntryKind::Directory {
+                    return None;
+                }
+                (!prior.expanded.contains(&prior.flatten_terminal(prior_id)))
+                    .then_some(self.flatten_terminal(id))
+            })
+            .collect::<Vec<_>>();
+        for id in collapsed {
+            self.expanded.remove(&id);
+        }
+        self.selected = prior
+            .selected
+            .and_then(|id| self.node(&prior.nodes[id].path));
+    }
+
+    pub(crate) fn all_directories_expanded(&self) -> bool {
+        self.nodes.iter().enumerate().skip(1).all(|(id, node)| {
+            node.kind != EntryKind::Directory
+                || node.children.is_empty()
+                || node.ignored
+                || self.expansion().contains(&self.flatten_terminal(id))
+        })
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -440,6 +489,61 @@ mod tests {
         ])
         .unwrap()
     }
+    #[test]
+    fn recorded_tree_follows_file_order_and_toggles_all_folders() {
+        let mut t = tree();
+        t.order_by_paths(
+            [
+                "item10.txt",
+                "src/math.ts",
+                "docs/guides/intro.md",
+                "item2.txt",
+            ]
+            .map(str::to_owned),
+        );
+        t.expand_all();
+        assert!(t.all_directories_expanded());
+        let paths = t
+            .visible_rows()
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &paths[..6],
+            [
+                "item10.txt",
+                "src/",
+                "src/math.ts",
+                "src/utils/",
+                "src/utils/format.ts",
+                "docs/guides/"
+            ]
+        );
+        t.collapse_all();
+        assert!(!t.all_directories_expanded());
+        assert!(!t.visible_rows().iter().any(|row| row.path == "src/math.ts"));
+    }
+    #[test]
+    fn updated_diff_tree_preserves_known_folder_and_selection_state() {
+        let mut prior = tree();
+        prior.expand_all();
+        prior.set_expanded("src/utils/", false);
+        prior.select("src/math.ts");
+        let mut updated = tree();
+        updated.expand_all();
+        updated.restore_diff_presentation(&prior);
+        let rows = updated.visible_rows();
+        assert!(
+            rows.iter()
+                .any(|row| row.path == "src/math.ts" && row.is_selected)
+        );
+        assert!(
+            rows.iter()
+                .any(|row| row.path == "src/utils/" && !row.is_expanded)
+        );
+        assert!(!rows.iter().any(|row| row.path == "src/utils/format.ts"));
+    }
+
     #[test]
     fn flattened_folders_natural_order_and_selection() {
         let mut t = tree();

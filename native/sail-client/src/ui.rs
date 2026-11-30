@@ -666,6 +666,8 @@ pub struct ChatApp {
     pub(crate) recorded_diff_wrap: bool,
     pub(crate) recorded_diff_ignore_whitespace: bool,
     pub(crate) recorded_diff_file_tree: bool,
+    pub(crate) recorded_diff_tree_cache:
+        std::cell::RefCell<Option<crate::ui_diff::RecordedFileTreeCache>>,
     pub(crate) recorded_diff_maximized: bool,
     pub(crate) recorded_diff_scope_menu: bool,
     pub(crate) recorded_diff_scroll: ScrollHandle,
@@ -955,6 +957,7 @@ impl ChatApp {
             recorded_diff_wrap: true,
             recorded_diff_ignore_whitespace: true,
             recorded_diff_file_tree: false,
+            recorded_diff_tree_cache: Default::default(),
             recorded_diff_maximized: false,
             recorded_diff_scope_menu: false,
             recorded_diff_scroll: ScrollHandle::new(),
@@ -7115,6 +7118,9 @@ impl Render for ChatApp {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if this.recorded_diff().is_some() {
                                                         this.recorded_diff_target = None;
+                                                        this.recorded_diff_tree_cache
+                                                            .get_mut()
+                                                            .take();
                                                         this.recorded_diff_selection.clear();
                                                         this.recorded_diff_copied_path = None;
                                                         this.recorded_diff_syntax.get_mut().clear();
