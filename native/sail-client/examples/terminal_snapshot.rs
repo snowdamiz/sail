@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
     use sail_client::terminal_native::{CellWidth, CursorStyle};
     use serde_json::json;
     let mut snapshots = Vec::new();
-    for frame in terminal_fixture::snapshots()? {
+    for (frame, receipt) in terminal_fixture::frames()? {
         let cursor = frame.cursor.map(|cursor| {
             json!({
                 "col": cursor.col,
@@ -39,11 +39,15 @@ fn main() -> anyhow::Result<()> {
                 })
             }).collect::<Vec<_>>(),
         })).collect();
-        snapshots.push(json!({
+        let mut encoded = json!({
             "cols": frame.grid.cols(), "rows": frame.grid.rows(),
             "foreground": frame.foreground, "background": frame.background,
             "cursor": cursor, "dirtyRows": frame.dirty_rows, "rowData": rows,
-        }));
+        });
+        if let Some(receipt) = receipt {
+            encoded["selection"] = receipt;
+        }
+        snapshots.push(encoded);
     }
     println!("{}", serde_json::to_string(&snapshots)?);
     Ok(())

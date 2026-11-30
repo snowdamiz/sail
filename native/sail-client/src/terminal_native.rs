@@ -5,6 +5,7 @@ use crate::terminal::{Grid, MAX_HISTORY_BYTES, OutputUpdate};
 
 const REVISION: &str = include_str!("../../libghostty-vt/VERSION");
 const OUT_OF_SPACE: i32 = -3;
+const NO_VALUE: i32 = -4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TerminalTheme {
@@ -265,6 +266,31 @@ impl<'a> TerminalKeyboardEvent<'a> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TerminalPoint {
+    pub x: u16,
+    pub y: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TerminalSelection {
+    pub start: TerminalPoint,
+    pub end: TerminalPoint,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TerminalPointSpace {
+    Viewport,
+    Screen,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct TerminalScrollbar {
+    pub total: u64,
+    pub offset: u64,
+    pub len: u64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalInputModes {
     pub bracketed_paste: bool,
@@ -357,6 +383,28 @@ unsafe extern "C" {
         capacity: usize,
         written: *mut usize,
     ) -> i32;
+    fn sail_ghostty_scroll(engine: *mut c_void, delta: i32);
+    fn sail_ghostty_scroll_to_bottom(engine: *mut c_void);
+    fn sail_ghostty_scrollbar(engine: *mut c_void, values: *mut u64) -> i32;
+    fn sail_ghostty_viewport_active(engine: *mut c_void, active: *mut bool) -> i32;
+    fn sail_ghostty_set_selection(
+        engine: *mut c_void,
+        tag: u32,
+        start_col: u16,
+        start_row: u32,
+        end_col: u16,
+        end_row: u32,
+    ) -> i32;
+    fn sail_ghostty_select_at(engine: *mut c_void, col: u16, row: u32, line: bool) -> i32;
+    fn sail_ghostty_select_all(engine: *mut c_void) -> i32;
+    fn sail_ghostty_clear_selection(engine: *mut c_void) -> i32;
+    fn sail_ghostty_selection_range(engine: *mut c_void, values: *mut u32) -> i32;
+    fn sail_ghostty_selection_text(
+        engine: *mut c_void,
+        output: *mut u8,
+        capacity: usize,
+        written: *mut usize,
+    ) -> i32;
     fn sail_ghostty_snapshot_begin(engine: *mut c_void, frame: *mut RawFrame) -> i32;
     fn sail_ghostty_row_next(engine: *mut c_void, flags: *mut u32) -> i32;
     fn sail_ghostty_cell_next(engine: *mut c_void) -> bool;
@@ -426,6 +474,130 @@ impl NativeTerminal {
                 cell_height_px,
             )
         })
+    }
+
+    pub fn scroll(&mut self, delta: i32) {
+        unsafe { sail_ghostty_scroll(self.engine.as_ptr(), delta) };
+    }
+
+    pub fn scroll_to_bottom(&mut self) {
+        unsafe { sail_ghostty_scroll_to_bottom(self.engine.as_ptr()) };
+    }
+
+    pub fn viewport_active(&self) -> Result<bool, TerminalError> {
+        let mut active = false;
+        checked("viewport active", unsafe {
+            sail_ghostty_viewport_active(self.engine.as_ptr(), &mut active)
+        })?;
+        Ok(active)
+    }
+
+    pub fn scrollbar(&self) -> Result<TerminalScrollbar, TerminalError> {
+        let mut values = [0_u64; 3];
+        checked("scrollbar", unsafe {
+            sail_ghostty_scrollbar(self.engine.as_ptr(), values.as_mut_ptr())
+        })?;
+        Ok(TerminalScrollbar {
+            total: values[0],
+            offset: values[1],
+            len: values[2],
+        })
+    }
+
+    pub fn set_selection(
+        &mut self,
+        space: TerminalPointSpace,
+        start: TerminalPoint,
+        end: TerminalPoint,
+    ) -> Result<(), TerminalError> {
+        let tag = match space {
+            TerminalPointSpace::Viewport => 1,
+            TerminalPointSpace::Screen => 2,
+        };
+        checked("set selection", unsafe {
+            sail_ghostty_set_selection(self.engine.as_ptr(), tag, start.x, start.y, end.x, end.y)
+        })
+    }
+
+    pub fn select_word(&mut self, at: TerminalPoint) -> Result<bool, TerminalError> {
+        self.select_at(at, false)
+    }
+
+    pub fn select_line(&mut self, at: TerminalPoint) -> Result<bool, TerminalError> {
+        self.select_at(at, true)
+    }
+
+    fn select_at(&mut self, at: TerminalPoint, line: bool) -> Result<bool, TerminalError> {
+        let result = unsafe { sail_ghostty_select_at(self.engine.as_ptr(), at.x, at.y, line) };
+        if result == NO_VALUE {
+            return Ok(false);
+        }
+        checked("select at", result)?;
+        Ok(true)
+    }
+
+    pub fn select_all(&mut self) -> Result<bool, TerminalError> {
+        let result = unsafe { sail_ghostty_select_all(self.engine.as_ptr()) };
+        if result == NO_VALUE {
+            return Ok(false);
+        }
+        checked("select all", result)?;
+        Ok(true)
+    }
+
+    pub fn clear_selection(&mut self) -> Result<(), TerminalError> {
+        checked("clear selection", unsafe {
+            sail_ghostty_clear_selection(self.engine.as_ptr())
+        })
+    }
+
+    pub fn selection_range(&self) -> Result<Option<TerminalSelection>, TerminalError> {
+        let mut values = [0_u32; 4];
+        let result =
+            unsafe { sail_ghostty_selection_range(self.engine.as_ptr(), values.as_mut_ptr()) };
+        if result == NO_VALUE {
+            return Ok(None);
+        }
+        checked("selection range", result)?;
+        let point = |col, row| -> Result<TerminalPoint, TerminalError> {
+            Ok(TerminalPoint {
+                x: u16::try_from(col).map_err(|_| invalid("selection column"))?,
+                y: row,
+            })
+        };
+        Ok(Some(TerminalSelection {
+            start: point(values[0], values[1])?,
+            end: point(values[2], values[3])?,
+        }))
+    }
+
+    pub fn selection_text(&self) -> Result<String, TerminalError> {
+        let mut capacity = 0;
+        let engine = self.engine.as_ptr();
+        let result =
+            unsafe { sail_ghostty_selection_text(engine, std::ptr::null_mut(), 0, &mut capacity) };
+        if result == NO_VALUE || (result == 0 && capacity == 0) {
+            return Ok(String::new());
+        }
+        if result != OUT_OF_SPACE {
+            checked("selection size", result)?;
+            return Err(invalid("selection size"));
+        }
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(capacity)
+            .map_err(|_| invalid("selection allocation"))?;
+        output.resize(capacity, 0);
+        let mut written = 0;
+        checked("selection text", unsafe {
+            sail_ghostty_selection_text(engine, output.as_mut_ptr(), output.len(), &mut written)
+        })?;
+        Ok(String::from_utf8_lossy(
+            output
+                .get(..written)
+                .ok_or_else(|| invalid("selection length"))?,
+        )
+        .into_owned())
     }
 
     pub fn input_modes(&self) -> TerminalInputModes {
@@ -856,6 +1028,98 @@ mod tests {
         assert!(!engine.input_modes().bracketed_paste);
         assert!(!engine.input_modes().focus_reporting);
         assert_eq!(engine.encode_focus(false).unwrap(), "");
+    }
+
+    #[test]
+    fn selection_copy_preserves_unicode_and_unwraps_soft_lines() {
+        let mut engine = engine(12, 4);
+        assert_eq!(engine.selection_range().unwrap(), None);
+        assert_eq!(engine.selection_text().unwrap(), "");
+        engine
+            .apply_output(OutputUpdate::Append(
+                "alpha beta\r\n界e\u{301} delta\r\n".into(),
+            ))
+            .unwrap();
+        assert!(engine.select_word(TerminalPoint { x: 7, y: 0 }).unwrap());
+        assert_eq!(engine.selection_text().unwrap(), "beta");
+        assert!(engine.select_line(TerminalPoint { x: 2, y: 1 }).unwrap());
+        assert_eq!(engine.selection_text().unwrap(), "界e\u{301} delta");
+        engine.clear_selection().unwrap();
+        engine
+            .apply_output(OutputUpdate::Append(
+                "soft-wrapped line with more text\r\nfinal line\r\n".into(),
+            ))
+            .unwrap();
+        assert_eq!(
+            engine.scrollbar().unwrap(),
+            TerminalScrollbar {
+                total: 7,
+                offset: 3,
+                len: 4
+            }
+        );
+        engine.scroll(-2);
+        assert!(!engine.viewport_active().unwrap());
+        assert!(engine.select_line(TerminalPoint { x: 3, y: 1 }).unwrap());
+        assert_eq!(
+            engine.selection_text().unwrap(),
+            "soft-wrapped line with more text"
+        );
+        let selection = engine.selection_range().unwrap();
+        engine.scroll_to_bottom();
+        assert!(engine.viewport_active().unwrap());
+        assert_eq!(engine.selection_range().unwrap(), selection);
+        assert_eq!(
+            engine.selection_text().unwrap(),
+            "soft-wrapped line with more text"
+        );
+        assert!(engine.select_all().unwrap());
+        assert_eq!(
+            engine.selection_text().unwrap(),
+            "alpha beta\n界e\u{301} delta\nsoft-wrapped line with more text\nfinal line"
+        );
+        engine.clear_selection().unwrap();
+        assert!(
+            engine
+                .refresh()
+                .unwrap()
+                .rows
+                .iter()
+                .all(|row| row.cells.iter().all(|cell| !cell.selected))
+        );
+    }
+
+    #[test]
+    fn reversed_screen_selection_and_invalid_points_leave_valid_selection_intact() {
+        let mut engine = engine(12, 4);
+        engine
+            .apply_output(OutputUpdate::Append("alpha beta\r\nsecond row".into()))
+            .unwrap();
+        let start = TerminalPoint { x: 7, y: 1 };
+        let end = TerminalPoint { x: 6, y: 0 };
+        engine
+            .set_selection(TerminalPointSpace::Screen, start, end)
+            .unwrap();
+        assert_eq!(
+            engine.selection_range().unwrap(),
+            Some(TerminalSelection { start, end })
+        );
+        assert_eq!(engine.selection_text().unwrap(), "beta\nsecond r");
+        assert!(
+            engine
+                .set_selection(
+                    TerminalPointSpace::Viewport,
+                    TerminalPoint { x: 0, y: 50 },
+                    end
+                )
+                .is_err()
+        );
+        assert_eq!(
+            engine.selection_range().unwrap(),
+            Some(TerminalSelection { start, end })
+        );
+        engine.clear_selection().unwrap();
+        assert_eq!(engine.selection_range().unwrap(), None);
     }
 
     #[test]

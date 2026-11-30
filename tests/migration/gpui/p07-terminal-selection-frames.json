@@ -1,0 +1,127 @@
+{
+  "cols": 12,
+  "rows": 4,
+  "cellWidth": 8,
+  "cellHeight": 16,
+  "foreground": 15658734,
+  "background": 526344,
+  "cursor": 11848703,
+  "palette": [
+    0, 13447473, 900217, 15066384, 2388680, 12337084, 1157325, 15066597, 6710886, 15813708, 2347403,
+    16119107, 3903210, 14053590, 2734299, 15066597
+  ],
+  "steps": [
+    {
+      "kind": "append",
+      "data": "alpha beta\r\n界é delta\r\n"
+    },
+    {
+      "kind": "select",
+      "start": {
+        "x": 1,
+        "y": 0
+      },
+      "end": {
+        "x": 6,
+        "y": 1
+      }
+    },
+    {
+      "kind": "snapshot"
+    },
+    {
+      "kind": "clearSelection"
+    },
+    {
+      "kind": "selectWord",
+      "at": {
+        "x": 7,
+        "y": 0
+      }
+    },
+    {
+      "kind": "selectLine",
+      "at": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "kind": "clearSelection"
+    },
+    {
+      "kind": "append",
+      "data": "soft-wrapped line with more text\r\nfinal line\r\n"
+    },
+    {
+      "kind": "scroll",
+      "delta": -2
+    },
+    {
+      "kind": "select",
+      "start": {
+        "x": 7,
+        "y": 2
+      },
+      "end": {
+        "x": 2,
+        "y": 0
+      }
+    },
+    {
+      "kind": "selectLine",
+      "at": {
+        "x": 3,
+        "y": 1
+      }
+    },
+    {
+      "kind": "scrollBottom"
+    },
+    {
+      "kind": "selectAll"
+    },
+    {
+      "kind": "clearSelection"
+    },
+    {
+      "kind": "scroll",
+      "delta": -100
+    },
+    {
+      "kind": "select",
+      "space": "screen",
+      "start": {
+        "x": 0,
+        "y": 0
+      },
+      "end": {
+        "x": 4,
+        "y": 1
+      }
+    },
+    {
+      "kind": "reset",
+      "data": "\u001b[48;2;85;135;197mcolor\u001b[0m\r\n界é text\r\n"
+    },
+    {
+      "kind": "select",
+      "start": {
+        "x": 0,
+        "y": 0
+      },
+      "end": {
+        "x": 2,
+        "y": 1
+      }
+    },
+    {
+      "kind": "resize",
+      "cols": 8,
+      "rows": 5
+    },
+    {
+      "kind": "clearSelection"
+    }
+  ]
+}

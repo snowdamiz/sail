@@ -64,6 +64,38 @@ impl CanvasBitmap {
     }
 
     pub fn rectangle(&mut self, bounds: Bounds<Pixels>, color: Hsla) {
+        let [r, g, b, alpha] = Self::color(color);
+        let edges = [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+            .map(|edge| edge.as_f32() * self.scale);
+        // Canvas composites a device-aligned solid fill onto the opaque backing
+        // store before rounding; premultiplying it to eight bits first drifts.
+        if alpha < 255
+            && edges
+                .iter()
+                .all(|edge| edge.is_finite() && edge.fract() == 0.)
+        {
+            let [left, top, right, bottom] = edges.map(|edge| edge as i64);
+            let width = self.pixmap.width() as i64;
+            let height = self.pixmap.height() as i64;
+            let left = left.clamp(0, width);
+            let right = right.clamp(0, width);
+            let top = top.clamp(0, height);
+            let bottom = bottom.clamp(0, height);
+            if alpha == 0 || right <= left || bottom <= top {
+                return;
+            }
+            let data = self.pixmap.data_mut();
+            for y in top..bottom {
+                let begin = ((y * width + left) * 4) as usize;
+                let end = ((y * width + right) * 4) as usize;
+                for pixel in data[begin..end].chunks_exact_mut(4) {
+                    for (channel, source) in pixel[..3].iter_mut().zip([r, g, b]) {
+                        *channel = blend(source, *channel, alpha);
+                    }
+                }
+            }
+            return;
+        }
         if let Some(rect) = Rect::from_xywh(
             bounds.left().as_f32(),
             bounds.top().as_f32(),
@@ -495,6 +527,31 @@ mod tests {
                 112, 93, 18, 255, 18, 18, 18, 255, 205, 168, 17, 255, 112, 93, 18, 255
             ],
         );
+    }
+
+    #[test]
+    fn aligned_translucent_fill_matches_canvas_source_over() {
+        let mut canvas = CanvasBitmap::new(size(px(2.), px(2.)), 2.).unwrap();
+        canvas.rectangle(
+            Bounds::new(point(px(0.), px(0.)), size(px(2.), px(2.))),
+            rgb(0x080808).into(),
+        );
+        canvas.rectangle(
+            Bounds::new(point(px(0.5), px(0.5)), size(px(1.), px(1.))),
+            gpui::rgba(0x487abf59).into(),
+        );
+        let image = canvas.into_image();
+        let pixels = image.as_bytes(0).unwrap();
+        for y in 0..4 {
+            for x in 0..4 {
+                let expected = if (1..3).contains(&x) && (1..3).contains(&y) {
+                    [72, 48, 30, 255]
+                } else {
+                    [8, 8, 8, 255]
+                };
+                assert_eq!(&pixels[(y * 4 + x) * 4..(y * 4 + x + 1) * 4], &expected);
+            }
+        }
     }
 
     #[test]

@@ -162,6 +162,91 @@ int32_t sail_ghostty_encode_focus(SailGhostty *engine, bool focused,
                                 (char *)output, capacity, written);
 }
 
+static GhosttyResult point_ref(SailGhostty *engine, uint32_t tag, uint16_t col, uint32_t row,
+                               GhosttyGridRef *ref) {
+    GhosttyPoint point = {.tag = (GhosttyPointTag)tag,
+                          .value.coordinate = {.x = col, .y = row}};
+    return ghostty_terminal_grid_ref(engine->terminal, point, ref);
+}
+
+void sail_ghostty_scroll(SailGhostty *engine, int32_t delta) {
+    ghostty_terminal_scroll_viewport(engine->terminal,
+        (GhosttyTerminalScrollViewport){.tag = GHOSTTY_SCROLL_VIEWPORT_DELTA, .value.delta = delta});
+}
+
+void sail_ghostty_scroll_to_bottom(SailGhostty *engine) {
+    ghostty_terminal_scroll_viewport(engine->terminal,
+        (GhosttyTerminalScrollViewport){.tag = GHOSTTY_SCROLL_VIEWPORT_BOTTOM});
+}
+
+int32_t sail_ghostty_scrollbar(SailGhostty *engine, uint64_t *values) {
+    GhosttyTerminalScrollbar bar = {0};
+    TRY(ghostty_terminal_get(engine->terminal, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &bar));
+    values[0] = bar.total;
+    values[1] = bar.offset;
+    values[2] = bar.len;
+    return GHOSTTY_SUCCESS;
+}
+
+int32_t sail_ghostty_viewport_active(SailGhostty *engine, bool *active) {
+    return ghostty_terminal_get(engine->terminal, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, active);
+}
+
+int32_t sail_ghostty_set_selection(SailGhostty *engine, uint32_t tag,
+                                  uint16_t start_col, uint32_t start_row,
+                                  uint16_t end_col, uint32_t end_row) {
+    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    TRY(point_ref(engine, tag, start_col, start_row, &selection.start));
+    TRY(point_ref(engine, tag, end_col, end_row, &selection.end));
+    return ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+}
+
+int32_t sail_ghostty_select_at(SailGhostty *engine, uint16_t col, uint32_t row, bool line) {
+    GhosttyGridRef ref = {0};
+    TRY(point_ref(engine, GHOSTTY_POINT_TAG_VIEWPORT, col, row, &ref));
+    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    if (line) {
+        GhosttyTerminalSelectLineOptions options = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectLineOptions);
+        options.ref = ref;
+        TRY(ghostty_terminal_select_line(engine->terminal, &options, &selection));
+    } else {
+        GhosttyTerminalSelectWordOptions options = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectWordOptions);
+        options.ref = ref;
+        TRY(ghostty_terminal_select_word(engine->terminal, &options, &selection));
+    }
+    return ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+}
+
+int32_t sail_ghostty_select_all(SailGhostty *engine) {
+    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    TRY(ghostty_terminal_select_all(engine->terminal, &selection));
+    return ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+}
+
+int32_t sail_ghostty_clear_selection(SailGhostty *engine) {
+    return ghostty_terminal_set(engine->terminal, GHOSTTY_TERMINAL_OPT_SELECTION, NULL);
+}
+
+int32_t sail_ghostty_selection_range(SailGhostty *engine, uint32_t *values) {
+    GhosttySelection selection = GHOSTTY_INIT_SIZED(GhosttySelection);
+    TRY(ghostty_terminal_get(engine->terminal, GHOSTTY_TERMINAL_DATA_SELECTION, &selection));
+    GhosttyPointCoordinate start = {0}, end = {0};
+    TRY(ghostty_terminal_point_from_grid_ref(engine->terminal, &selection.start, GHOSTTY_POINT_TAG_SCREEN, &start));
+    TRY(ghostty_terminal_point_from_grid_ref(engine->terminal, &selection.end, GHOSTTY_POINT_TAG_SCREEN, &end));
+    values[0] = start.x; values[1] = start.y;
+    values[2] = end.x; values[3] = end.y;
+    return GHOSTTY_SUCCESS;
+}
+
+int32_t sail_ghostty_selection_text(SailGhostty *engine, uint8_t *output,
+                                   size_t capacity, size_t *written) {
+    GhosttyTerminalSelectionFormatOptions options = GHOSTTY_INIT_SIZED(GhosttyTerminalSelectionFormatOptions);
+    options.emit = GHOSTTY_FORMATTER_FORMAT_PLAIN;
+    options.unwrap = true;
+    options.trim = true;
+    return ghostty_terminal_selection_format_buf(engine->terminal, options, output, capacity, written);
+}
+
 int32_t sail_ghostty_snapshot_begin(SailGhostty *engine, SailFrame *frame) {
     TRY(ghostty_render_state_update(engine->render, engine->terminal));
     GhosttyRenderStateColors colors = GHOSTTY_INIT_SIZED(GhosttyRenderStateColors);

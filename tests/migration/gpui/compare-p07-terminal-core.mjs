@@ -8,6 +8,7 @@ import * as NodeURL from "node:url";
 const { values: args } = NodeUtil.parseArgs({
   options: {
     cdp: { type: "string" },
+    selection: { type: "boolean" },
     thread: { type: "string" },
     native: { type: "string" },
     out: { type: "string" },
@@ -33,11 +34,21 @@ NodeAssert.ok(
   "Use the isolated Electron development fixture",
 );
 
+const fixtureEnv = { ...process.env };
+if (args.selection) fixtureEnv.SAIL_TERMINAL_SELECTION_FIXTURE = "1";
+else delete fixtureEnv.SAIL_TERMINAL_SELECTION_FIXTURE;
 const fixture = JSON.parse(
-  NodeFS.readFileSync(new URL("./p07-terminal-frames.json", import.meta.url), "utf8"),
+  NodeFS.readFileSync(
+    new URL(
+      args.selection ? "./p07-terminal-selection-frames.json" : "./p07-terminal-frames.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
 );
 const native = NodeChildProcess.spawnSync(NodePath.resolve(args.native), [], {
   encoding: "utf8",
+  env: fixtureEnv,
   maxBuffer: 16 * 1024 * 1024,
 });
 NodeAssert.equal(native.status, 0, native.stderr || "Native Ghostty fixture failed");
@@ -103,6 +114,13 @@ try {
         if (step.kind === 'append') core.write(step.data);
         else if (step.kind === 'reset') core.resetAndWrite(step.data);
         else if (step.kind === 'resize') core.resize(step.cols, step.rows, fixture.cellWidth, fixture.cellHeight);
+        else if (step.kind === 'scroll') core.scroll(step.delta);
+        else if (step.kind === 'scrollBottom') core.scrollToBottom();
+        else if (step.kind === 'select') { const tag = step.space === 'screen' ? 2 : 1; core.setSelection({...step.start,tag},{...step.end,tag}); }
+        else if (step.kind === 'selectWord') core.selectWord(step.at.x,step.at.y);
+        else if (step.kind === 'selectLine') core.selectLine(step.at.x,step.at.y);
+        else if (step.kind === 'selectAll') core.selectAll();
+        else if (step.kind === 'clearSelection') core.clearSelection();
         const frame = core.snapshot();
         if (capturePixels) {
           const tile = document.createElement('canvas');
@@ -115,6 +133,7 @@ try {
           context.drawImage(tile, (states.length % 4) * 256, Math.floor(states.length / 4) * 192);
         }
         states.push({
+          ...(${Boolean(args.selection)} ? {selection:{range:core.selectionRange(),text:core.selectionText(),scrollbar:core.scrollbarState(),viewportActive:core.isViewportActive()}} : {}),
           cols: frame.cols, rows: frame.rows, foreground: pack(frame.foreground), background: pack(frame.background),
           cursor: frame.cursorX < 0 ? null : {col: frame.cursorX, row: frame.cursorY,
             color: pack(frame.cursor), visible: frame.cursorVisible, blinking: frame.cursorBlinking, style: frame.cursorStyle},
@@ -273,6 +292,7 @@ if (args.viewport) {
     [NodePath.resolve(args.viewport)],
     {
       encoding: "utf8",
+      env: fixtureEnv,
       input:
         [
           { cmd: "resize", width: 544, height: gridHeight + 64 },
@@ -333,6 +353,7 @@ if (args.viewport) {
   if (args["window-id"]) {
     const raw = NodeChildProcess.spawnSync(NodePath.resolve(args.viewport), ["--raw-bgra"], {
       maxBuffer: 16 * 1024 * 1024,
+      env: fixtureEnv,
       timeout: 30_000,
     });
     NodeAssert.equal(

@@ -60,9 +60,9 @@ mod native {
     }
 
     pub fn run() -> anyhow::Result<()> {
-        let snapshots = super::terminal_fixture::snapshots()?
+        let snapshots = super::terminal_fixture::frames()?
             .into_iter()
-            .map(Rc::new)
+            .map(|(snapshot, _)| Rc::new(snapshot))
             .collect::<Vec<_>>();
         #[cfg(target_os = "macos")]
         if let Some(rounds) = std::env::args()
