@@ -15,6 +15,10 @@ ghostty-native = []
 cc = "1.12"
 
 [[example]]
+name = "terminal_input"
+required-features = ["ghostty-native"]
+
+[[example]]
 name = "terminal_snapshot"
 required-features = ["ghostty-native"]
 

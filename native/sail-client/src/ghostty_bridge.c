@@ -7,6 +7,8 @@ typedef struct {
     GhosttyRenderState render;
     GhosttyRenderStateRowIterator rows;
     GhosttyRenderStateRowCells cells;
+    GhosttyKeyEncoder key_encoder;
+    GhosttyKeyEvent key_event;
     GhosttyColorRgb foreground;
     GhosttyColorRgb background;
 } SailGhostty;
@@ -40,6 +42,8 @@ static GhosttyColorRgb faint(GhosttyColorRgb fg, GhosttyColorRgb bg) {
 
 void sail_ghostty_free(SailGhostty *engine) {
     if (!engine) return;
+    ghostty_key_event_free(engine->key_event);
+    ghostty_key_encoder_free(engine->key_encoder);
     ghostty_render_state_row_cells_free(engine->cells);
     ghostty_render_state_row_iterator_free(engine->rows);
     ghostty_render_state_free(engine->render);
@@ -66,6 +70,10 @@ int32_t sail_ghostty_new(uint16_t cols, uint16_t rows, const uint8_t *revision,
         result = ghostty_render_state_row_iterator_new(NULL, &engine->rows);
     if (result == GHOSTTY_SUCCESS)
         result = ghostty_render_state_row_cells_new(NULL, &engine->cells);
+    if (result == GHOSTTY_SUCCESS)
+        result = ghostty_key_encoder_new(NULL, &engine->key_encoder);
+    if (result == GHOSTTY_SUCCESS)
+        result = ghostty_key_event_new(NULL, &engine->key_event);
     if (result != GHOSTTY_SUCCESS) {
         sail_ghostty_free(engine);
         return result;
@@ -99,6 +107,59 @@ int32_t sail_ghostty_reset(SailGhostty *engine) {
 int32_t sail_ghostty_resize(SailGhostty *engine, uint16_t cols, uint16_t rows,
                             uint32_t width, uint32_t height) {
     return ghostty_terminal_resize(engine->terminal, cols, rows, width, height);
+}
+
+typedef struct {
+    uint32_t key, action, unshifted;
+    uint16_t mods, consumed_mods;
+    uint8_t composing;
+} SailKeyInput;
+
+static bool mode_enabled(SailGhostty *engine, GhosttyMode mode) {
+    bool enabled = false;
+    return ghostty_terminal_mode_get(engine->terminal, mode, &enabled) == GHOSTTY_SUCCESS && enabled;
+}
+
+uint32_t sail_ghostty_input_modes(SailGhostty *engine) {
+    uint8_t kitty_flags = 0;
+    (void)ghostty_terminal_get(engine->terminal, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &kitty_flags);
+    return (uint32_t)mode_enabled(engine, GHOSTTY_MODE_BRACKETED_PASTE)
+        | ((uint32_t)mode_enabled(engine, GHOSTTY_MODE_FOCUS_EVENT) << 1)
+        | ((uint32_t)mode_enabled(engine, ghostty_mode_new(66, false)) << 2)
+        | ((uint32_t)kitty_flags << 8);
+}
+
+int32_t sail_ghostty_encode_key(SailGhostty *engine, const SailKeyInput *input,
+                               const uint8_t *text, size_t text_len,
+                               uint8_t *output, size_t capacity, size_t *written) {
+    if (input->key > GHOSTTY_KEY_PASTE || input->action > GHOSTTY_KEY_ACTION_REPEAT)
+        return GHOSTTY_INVALID_VALUE;
+    ghostty_key_encoder_setopt_from_terminal(engine->key_encoder, engine->terminal);
+    ghostty_key_event_set_key(engine->key_event, (GhosttyKey)input->key);
+    ghostty_key_event_set_action(engine->key_event, (GhosttyKeyAction)input->action);
+    ghostty_key_event_set_mods(engine->key_event, input->mods);
+    ghostty_key_event_set_consumed_mods(engine->key_event, input->consumed_mods);
+    ghostty_key_event_set_composing(engine->key_event, input->composing != 0);
+    ghostty_key_event_set_unshifted_codepoint(engine->key_event, input->unshifted);
+    ghostty_key_event_set_utf8(engine->key_event, (const char *)text, text_len);
+    GhosttyResult result = ghostty_key_encoder_encode(engine->key_encoder, engine->key_event,
+        (char *)output, capacity, written);
+    ghostty_key_event_set_utf8(engine->key_event, NULL, 0);
+    return result;
+}
+
+int32_t sail_ghostty_encode_paste(SailGhostty *engine, uint8_t *text, size_t text_len,
+                                 uint8_t *output, size_t capacity, size_t *written) {
+    return ghostty_paste_encode((char *)text, text_len,
+        mode_enabled(engine, GHOSTTY_MODE_BRACKETED_PASTE), (char *)output, capacity, written);
+}
+
+int32_t sail_ghostty_encode_focus(SailGhostty *engine, bool focused,
+                                 uint8_t *output, size_t capacity, size_t *written) {
+    *written = 0;
+    if (!mode_enabled(engine, GHOSTTY_MODE_FOCUS_EVENT)) return GHOSTTY_SUCCESS;
+    return ghostty_focus_encode(focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST,
+                                (char *)output, capacity, written);
 }
 
 int32_t sail_ghostty_snapshot_begin(SailGhostty *engine, SailFrame *frame) {

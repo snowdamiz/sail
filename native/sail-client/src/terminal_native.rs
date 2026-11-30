@@ -117,6 +117,172 @@ fn invalid(operation: &'static str) -> TerminalError {
     }
 }
 
+include!(concat!(env!("OUT_DIR"), "/terminal_keys.rs"));
+
+impl TerminalKey {
+    pub fn from_w3c_event(code: &str, key: &str) -> Self {
+        if code.starts_with("Numpad") {
+            let navigation = match key {
+                "ArrowDown" => Some(Self::NumpadDown),
+                "ArrowLeft" => Some(Self::NumpadLeft),
+                "ArrowRight" => Some(Self::NumpadRight),
+                "ArrowUp" => Some(Self::NumpadUp),
+                "Clear" => Some(Self::NumpadBegin),
+                "Delete" => Some(Self::NumpadDelete),
+                "End" => Some(Self::NumpadEnd),
+                "Home" => Some(Self::NumpadHome),
+                "Insert" => Some(Self::NumpadInsert),
+                "PageDown" => Some(Self::NumpadPageDown),
+                "PageUp" => Some(Self::NumpadPageUp),
+                _ => None,
+            };
+            if let Some(navigation) = navigation {
+                return navigation;
+            }
+        }
+        Self::from_w3c_code(code)
+            .filter(|key| *key != Self::Unidentified)
+            .or_else(|| Self::from_w3c_code(key))
+            .unwrap_or(Self::Unidentified)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u32)]
+pub enum TerminalKeyAction {
+    Release = 0,
+    Press = 1,
+    Repeat = 2,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TerminalKeyModifiers(u16);
+
+impl TerminalKeyModifiers {
+    pub const SHIFT: Self = Self(1);
+    pub const CONTROL: Self = Self(1 << 1);
+    pub const ALT: Self = Self(1 << 2);
+    pub const SUPER: Self = Self(1 << 3);
+    pub const CAPS_LOCK: Self = Self(1 << 4);
+    pub const NUM_LOCK: Self = Self(1 << 5);
+
+    pub const fn from_bits(bits: u16) -> Option<Self> {
+        if bits & !0x3ff == 0 {
+            Some(Self(bits))
+        } else {
+            None
+        }
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalKeyInput<'a> {
+    pub key: TerminalKey,
+    pub action: TerminalKeyAction,
+    pub modifiers: TerminalKeyModifiers,
+    pub consumed_modifiers: TerminalKeyModifiers,
+    pub composing: bool,
+    pub unshifted: Option<char>,
+    pub text: &'a str,
+}
+
+/// Platform-neutral keyboard event before Ghostty normalization. The platform
+/// can supply an unshifted layout character without guessing international keys.
+#[derive(Clone, Copy, Debug)]
+pub struct TerminalKeyboardEvent<'a> {
+    pub code: &'a str,
+    pub key: &'a str,
+    pub action: TerminalKeyAction,
+    pub modifiers: TerminalKeyModifiers,
+    pub composing: bool,
+    pub layout_character: Option<char>,
+    pub macos: bool,
+}
+
+fn single_char(text: &str) -> Option<char> {
+    let mut chars = text.chars();
+    chars.next().filter(|_| chars.next().is_none())
+}
+
+fn unshifted_key(character: char) -> Option<char> {
+    if character.is_ascii_uppercase() {
+        return Some(character.to_ascii_lowercase());
+    }
+    let shifted = "~!@#$%^&*()_+{}|:\"<>?";
+    let unshifted = "`1234567890-=[]\\;',./";
+    if let Some(index) = shifted.chars().position(|ch| ch == character) {
+        return unshifted.chars().nth(index);
+    }
+    let mut lowercase = character.to_lowercase();
+    let first = lowercase.next()?;
+    (first != character && lowercase.next().is_none()).then_some(first)
+}
+
+impl<'a> TerminalKeyboardEvent<'a> {
+    pub fn normalized(self) -> TerminalKeyInput<'a> {
+        let character = single_char(self.key);
+        let ctrl = self.modifiers.contains(TerminalKeyModifiers::CONTROL);
+        let meta = self.modifiers.contains(TerminalKeyModifiers::SUPER);
+        let alt = self.modifiers.contains(TerminalKeyModifiers::ALT);
+        let shift = self.modifiers.contains(TerminalKeyModifiers::SHIFT);
+        let consumed = if ctrl || meta || character.is_none() || (alt && !self.macos) {
+            TerminalKeyModifiers::default()
+        } else {
+            TerminalKeyModifiers::from_bits(u16::from(shift) | (u16::from(alt) << 2)).unwrap()
+        };
+        let unshifted = character.and_then(|ch| {
+            self.layout_character.or_else(|| {
+                if ch.is_ascii_uppercase() {
+                    Some(ch.to_ascii_lowercase())
+                } else if shift {
+                    unshifted_key(ch)
+                } else {
+                    Some(ch)
+                }
+            })
+        });
+        TerminalKeyInput {
+            key: TerminalKey::from_w3c_event(self.code, self.key),
+            action: self.action,
+            modifiers: self.modifiers,
+            consumed_modifiers: consumed,
+            composing: self.composing,
+            unshifted,
+            text: if self.key.encode_utf16().count() == 1 {
+                self.key
+            } else {
+                ""
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TerminalInputModes {
+    pub bracketed_paste: bool,
+    pub focus_reporting: bool,
+    pub application_keypad: bool,
+    pub kitty_keyboard_flags: u8,
+}
+
+#[repr(C)]
+struct RawKeyInput {
+    key: u32,
+    action: u32,
+    unshifted: u32,
+    mods: u16,
+    consumed_mods: u16,
+    composing: u8,
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct RawFrame {
@@ -165,6 +331,31 @@ unsafe extern "C" {
         rows: u16,
         width: u32,
         height: u32,
+    ) -> i32;
+    fn sail_ghostty_input_modes(engine: *mut c_void) -> u32;
+    fn sail_ghostty_encode_key(
+        engine: *mut c_void,
+        input: *const RawKeyInput,
+        text: *const u8,
+        text_len: usize,
+        output: *mut u8,
+        capacity: usize,
+        written: *mut usize,
+    ) -> i32;
+    fn sail_ghostty_encode_paste(
+        engine: *mut c_void,
+        text: *mut u8,
+        text_len: usize,
+        output: *mut u8,
+        capacity: usize,
+        written: *mut usize,
+    ) -> i32;
+    fn sail_ghostty_encode_focus(
+        engine: *mut c_void,
+        focused: bool,
+        output: *mut u8,
+        capacity: usize,
+        written: *mut usize,
     ) -> i32;
     fn sail_ghostty_snapshot_begin(engine: *mut c_void, frame: *mut RawFrame) -> i32;
     fn sail_ghostty_row_next(engine: *mut c_void, flags: *mut u32) -> i32;
@@ -235,6 +426,148 @@ impl NativeTerminal {
                 cell_height_px,
             )
         })
+    }
+
+    pub fn input_modes(&self) -> TerminalInputModes {
+        let modes = unsafe { sail_ghostty_input_modes(self.engine.as_ptr()) };
+        TerminalInputModes {
+            bracketed_paste: modes & 1 != 0,
+            focus_reporting: modes & 2 != 0,
+            application_keypad: modes & 4 != 0,
+            kitty_keyboard_flags: (modes >> 8) as u8,
+        }
+    }
+
+    /// Encode one local key event using the current terminal modes. The result is
+    /// data only; the caller owns any eventual terminal input transport.
+    pub fn encode_key(&mut self, input: TerminalKeyInput<'_>) -> Result<String, TerminalError> {
+        if input
+            .text
+            .chars()
+            .any(|ch| matches!(ch, '\u{0}'..='\u{1f}' | '\u{7f}' | '\u{f700}'..='\u{f8ff}'))
+        {
+            return Err(invalid("key text"));
+        }
+        let raw = RawKeyInput {
+            key: input.key as u32,
+            action: input.action as u32,
+            unshifted: input.unshifted.map_or(0, u32::from),
+            mods: input.modifiers.0,
+            consumed_mods: input.consumed_modifiers.0,
+            composing: u8::from(input.composing),
+        };
+        let text = input.text.as_bytes();
+        let pointer = if text.is_empty() {
+            std::ptr::null()
+        } else {
+            text.as_ptr()
+        };
+        let engine = self.engine.as_ptr();
+        let mut capacity = 0;
+        let result = unsafe {
+            sail_ghostty_encode_key(
+                engine,
+                &raw,
+                pointer,
+                text.len(),
+                std::ptr::null_mut(),
+                0,
+                &mut capacity,
+            )
+        };
+        if result == 0 && capacity == 0 {
+            return Ok(String::new());
+        }
+        if result != OUT_OF_SPACE {
+            checked("key size", result)?;
+            return Err(invalid("key size"));
+        }
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(capacity)
+            .map_err(|_| invalid("key allocation"))?;
+        output.resize(capacity, 0);
+        let mut written = 0;
+        checked("key encode", unsafe {
+            sail_ghostty_encode_key(
+                engine,
+                &raw,
+                pointer,
+                text.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                &mut written,
+            )
+        })?;
+        let output =
+            String::from_utf8_lossy(output.get(..written).ok_or_else(|| invalid("key length"))?)
+                .into_owned();
+        let modes = self.input_modes();
+        if modes.application_keypad
+            && modes.kitty_keyboard_flags == 0
+            && let Some(modifier) = output
+                .strip_prefix("\x1b[13;")
+                .and_then(|s| s.strip_suffix('~'))
+            && !modifier.is_empty()
+            && modifier.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return Ok(format!("\x1b[1;{modifier}R"));
+        }
+        Ok(output)
+    }
+
+    /// Prepare a local paste with Ghostty's own sanitization and bracketed-paste handling.
+    pub fn encode_paste(&mut self, text: &str) -> Result<String, TerminalError> {
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        let mut input = text.as_bytes().to_vec();
+        let capacity = input
+            .len()
+            .checked_add(12)
+            .ok_or_else(|| invalid("paste length"))?;
+        let mut output = Vec::new();
+        output
+            .try_reserve_exact(capacity)
+            .map_err(|_| invalid("paste allocation"))?;
+        output.resize(capacity, 0);
+        let mut written = 0;
+        checked("paste encode", unsafe {
+            sail_ghostty_encode_paste(
+                self.engine.as_ptr(),
+                input.as_mut_ptr(),
+                input.len(),
+                output.as_mut_ptr(),
+                output.len(),
+                &mut written,
+            )
+        })?;
+        Ok(String::from_utf8_lossy(
+            output
+                .get(..written)
+                .ok_or_else(|| invalid("paste length"))?,
+        )
+        .into_owned())
+    }
+
+    pub fn encode_focus(&mut self, focused: bool) -> Result<String, TerminalError> {
+        let mut output = [0_u8; 16];
+        let mut written = 0;
+        checked("focus encode", unsafe {
+            sail_ghostty_encode_focus(
+                self.engine.as_ptr(),
+                focused,
+                output.as_mut_ptr(),
+                output.len(),
+                &mut written,
+            )
+        })?;
+        Ok(String::from_utf8_lossy(
+            output
+                .get(..written)
+                .ok_or_else(|| invalid("focus length"))?,
+        )
+        .into_owned())
     }
 
     pub fn apply_output(&mut self, update: OutputUpdate) -> Result<(), TerminalError> {
@@ -417,6 +750,112 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn keyboard_normalization_preserves_layout_and_keypad_navigation() {
+        let mut event = TerminalKeyboardEvent {
+            code: "Digit1",
+            key: "!",
+            action: TerminalKeyAction::Press,
+            modifiers: TerminalKeyModifiers::SHIFT,
+            composing: false,
+            layout_character: None,
+            macos: true,
+        };
+        let shifted = event.normalized();
+        assert_eq!(shifted.key, TerminalKey::Digit1);
+        assert_eq!(shifted.unshifted, Some('1'));
+        assert_eq!(shifted.consumed_modifiers, TerminalKeyModifiers::SHIFT);
+        event.code = "KeyE";
+        event.key = "É";
+        event.layout_character = Some('é');
+        assert_eq!(event.normalized().unshifted, Some('é'));
+        event.modifiers = TerminalKeyModifiers::ALT;
+        assert_eq!(
+            event.normalized().consumed_modifiers,
+            TerminalKeyModifiers::ALT
+        );
+        event.macos = false;
+        assert_eq!(
+            event.normalized().consumed_modifiers,
+            TerminalKeyModifiers::default()
+        );
+        assert_eq!(
+            TerminalKey::from_w3c_event("Numpad8", "ArrowUp"),
+            TerminalKey::NumpadUp
+        );
+        assert_eq!(
+            TerminalKey::from_w3c_event("", "Backspace"),
+            TerminalKey::Backspace
+        );
+        assert_eq!(
+            TerminalKey::from_raw(TerminalKey::F3 as u32),
+            Some(TerminalKey::F3)
+        );
+        assert_eq!(TerminalKey::from_raw(u32::MAX), None);
+    }
+
+    #[test]
+    fn keyboard_output_tracks_mode_changes_without_reusing_old_text() {
+        let mut engine = engine(16, 4);
+        let mut event = TerminalKeyboardEvent {
+            code: "KeyA",
+            key: "a",
+            action: TerminalKeyAction::Press,
+            modifiers: TerminalKeyModifiers::default(),
+            composing: false,
+            layout_character: None,
+            macos: true,
+        };
+        assert_eq!(engine.encode_key(event.normalized()).unwrap(), "a");
+        event.code = "ArrowUp";
+        event.key = "ArrowUp";
+        assert_eq!(engine.encode_key(event.normalized()).unwrap(), "\x1b[A");
+        engine
+            .apply_output(OutputUpdate::Append("\x1b[?1h".into()))
+            .unwrap();
+        assert_eq!(engine.encode_key(event.normalized()).unwrap(), "\x1bOA");
+        event.code = "F3";
+        event.key = "F3";
+        event.modifiers = TerminalKeyModifiers::SHIFT;
+        engine
+            .apply_output(OutputUpdate::Append("\x1b[?66h".into()))
+            .unwrap();
+        assert_eq!(engine.encode_key(event.normalized()).unwrap(), "\x1b[1;2R");
+        engine
+            .apply_output(OutputUpdate::Reset(String::new()))
+            .unwrap();
+        assert!(!engine.input_modes().application_keypad);
+        assert_eq!(engine.encode_key(event.normalized()).unwrap(), "\x1b[13;2~");
+    }
+
+    #[test]
+    fn paste_and_focus_follow_terminal_modes_and_reset() {
+        let mut engine = engine(16, 4);
+        assert_eq!(
+            engine.encode_paste("fixture data\nsecond line").unwrap(),
+            "fixture data\rsecond line"
+        );
+        assert_eq!(engine.encode_paste("").unwrap(), "");
+        assert_eq!(engine.encode_focus(true).unwrap(), "");
+        engine
+            .apply_output(OutputUpdate::Append("\x1b[?2004h\x1b[?1004h".into()))
+            .unwrap();
+        assert!(engine.input_modes().bracketed_paste);
+        assert!(engine.input_modes().focus_reporting);
+        assert_eq!(
+            engine.encode_paste("fixture data\nsecond line").unwrap(),
+            "\x1b[200~fixture data\nsecond line\x1b[201~"
+        );
+        assert_eq!(engine.encode_focus(true).unwrap(), "\x1b[I");
+        assert_eq!(engine.encode_focus(false).unwrap(), "\x1b[O");
+        engine
+            .apply_output(OutputUpdate::Reset(String::new()))
+            .unwrap();
+        assert!(!engine.input_modes().bracketed_paste);
+        assert!(!engine.input_modes().focus_reporting);
+        assert_eq!(engine.encode_focus(false).unwrap(), "");
     }
 
     #[test]
