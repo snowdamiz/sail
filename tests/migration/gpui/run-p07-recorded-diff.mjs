@@ -19,6 +19,7 @@ const { values: args } = NodeUtil.parseArgs({
     reference: { type: "string" },
     spec: { type: "string" },
     "exercise-selection": { type: "boolean", default: false },
+    "exercise-copy-path": { type: "boolean", default: false },
     python: { type: "string", default: "python3" },
   },
 });
@@ -179,6 +180,18 @@ try {
   await click(`Expand ${args.file}`, true);
   await waitForButton(`Collapse ${args.file}`);
   await capture("expanded");
+  if (args["exercise-copy-path"]) {
+    await command({ cmd: "move_mouse", x: 740, y: 108 });
+    await command({ cmd: "capture", path: NodePath.join(output, "copy-header-hover.png") });
+    await command({
+      cmd: "click_ax",
+      name: "Copy file path",
+      exact: true,
+      expectClipboard: args.file,
+    });
+    await waitForButton(`Collapse ${args.file}`);
+    await capture("copy-cleared");
+  }
   if (args["exercise-selection"]) {
     await command({ cmd: "drag_pointer", x: 629, y: 154, toX: 629, toY: 214 });
     await capture("selected");
@@ -285,6 +298,15 @@ for (const { state, reference, candidate } of [
     reference: NodePath.join(output, "gpui-tool-call-collapsed.png"),
     candidate: NodePath.join(output, "gpui-tool-call-recollapsed.png"),
   },
+  ...(args["exercise-copy-path"]
+    ? [
+        {
+          state: "copy-repeatability",
+          reference: NodePath.join(output, "gpui-tool-call-expanded.png"),
+          candidate: NodePath.join(output, "gpui-tool-call-copy-cleared.png"),
+        },
+      ]
+    : []),
   ...(args["exercise-selection"]
     ? [
         {

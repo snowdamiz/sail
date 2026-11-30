@@ -10,6 +10,20 @@ use crate::wire::TurnItem;
 
 const TRANSPORT_TRUNCATION: &str = "\n… output truncated for transport";
 
+pub(crate) fn recorded_path_for_clipboard(path: &str, workspace_root: Option<&str>) -> String {
+    let host_path = workspace_root.unwrap_or(path);
+    let bytes = host_path.as_bytes();
+    let windows = host_path.starts_with("\\\\")
+        || (bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && (bytes.len() == 2 || matches!(bytes.get(2), Some(b'/' | b'\\'))));
+    if windows {
+        path.replace('/', "\\")
+    } else {
+        path.to_owned()
+    }
+}
+
 pub fn workspace_relative_label(path: &str, root: Option<&str>) -> String {
     let Some(root) = root.filter(|root| !root.is_empty()) else {
         return path.to_owned();
@@ -659,6 +673,26 @@ impl DiffPanelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copied_path_uses_the_owning_workspace_path_style() {
+        assert_eq!(
+            recorded_path_for_clipboard("src/math.ts", Some("/repo")),
+            "src/math.ts"
+        );
+        assert_eq!(
+            recorded_path_for_clipboard("src/math.ts", Some("C:\\repo")),
+            "src\\math.ts"
+        );
+        assert_eq!(
+            recorded_path_for_clipboard("src/math.ts", Some("C:relative")),
+            "src/math.ts"
+        );
+        assert_eq!(
+            recorded_path_for_clipboard("C:/repo/src/math.ts", None),
+            "C:\\repo\\src\\math.ts"
+        );
+    }
 
     #[test]
     fn recorded_syntax_preserves_each_side_and_resets_at_partial_hunks() {

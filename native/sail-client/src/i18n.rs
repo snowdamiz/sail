@@ -1469,6 +1469,7 @@ mod tests {
 }
 
 pub struct RecordedDiffStrings {
+    pub copy_file_path: &'static str,
     pub open_diff: &'static str,
     pub diff: &'static str,
     pub tool_call: &'static str,
@@ -1499,6 +1500,7 @@ pub struct RecordedDiffStrings {
 }
 
 const RECORDED_DIFF_EN: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Copy file path",
     open_diff: "Open diff",
     diff: "Diff",
     tool_call: "Tool call",
@@ -1529,6 +1531,7 @@ const RECORDED_DIFF_EN: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_ES: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Copiar ruta del archivo",
     open_diff: "Abrir diff",
     diff: "Diff",
     tool_call: "Llamada a herramienta",
@@ -1559,6 +1562,7 @@ const RECORDED_DIFF_ES: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_FR: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Copier le chemin du fichier",
     open_diff: "Ouvrir le diff",
     diff: "Diff",
     tool_call: "Appel d’outil",
@@ -1589,6 +1593,7 @@ const RECORDED_DIFF_FR: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_DE: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Dateipfad kopieren",
     open_diff: "Diff öffnen",
     diff: "Diff",
     tool_call: "Tool-Aufruf",
@@ -1619,6 +1624,7 @@ const RECORDED_DIFF_DE: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_PT_BR: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Copiar caminho do arquivo",
     open_diff: "Abrir diff",
     diff: "Diff",
     tool_call: "Chamada de ferramenta",
@@ -1649,6 +1655,7 @@ const RECORDED_DIFF_PT_BR: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_SV: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Kopiera filsökväg",
     open_diff: "Öppna diff",
     diff: "Diff",
     tool_call: "Verktygsanrop",
@@ -1679,6 +1686,7 @@ const RECORDED_DIFF_SV: RecordedDiffStrings = RecordedDiffStrings {
 };
 
 const RECORDED_DIFF_RU: RecordedDiffStrings = RecordedDiffStrings {
+    copy_file_path: "Копировать путь к файлу",
     open_diff: "Открыть дифф",
     diff: "Дифф",
     tool_call: "Вызов инструмента",

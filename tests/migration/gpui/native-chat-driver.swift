@@ -13,6 +13,41 @@ struct DriverError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+func checkClipboardWrite(_ expected: String?, action: () throws -> Void) throws {
+    guard let expected else { try action(); return }
+    let board = NSPasteboard.general
+    let originalChange = board.changeCount
+    let saved: [NSPasteboardItem] = try (board.pasteboardItems ?? []).map { item in
+        let copy = NSPasteboardItem()
+        for type in item.types {
+            guard let data = item.data(forType: type), copy.setData(data, forType: type) else {
+                throw DriverError("Could not preserve clipboard before fixture copy")
+            }
+        }
+        return copy
+    }
+    guard board.changeCount == originalChange else {
+        throw DriverError("Clipboard changed before the fixture copy")
+    }
+    try action()
+    let observed: Int
+    do {
+        observed = try waitFor("expected fixture clipboard write", timeoutSec: 3) {
+            let change = board.changeCount
+            return change != originalChange && board.string(forType: .string) == expected ? change : nil
+        }
+    } catch {
+        throw DriverError("Expected fixture clipboard write not observed (clipboard changed: \(board.changeCount != originalChange))")
+    }
+    // Restore the user's prior content only if the clipboard is still our fixture write.
+    if board.changeCount == observed && board.string(forType: .string) == expected {
+        board.clearContents()
+        if !saved.isEmpty && !board.writeObjects(saved) {
+            throw DriverError("Could not restore clipboard after fixture copy")
+        }
+    }
+}
+
 func emit(_ obj: [String: Any]) {
     if let data = try? JSONSerialization.data(withJSONObject: obj),
        let text = String(data: data, encoding: .utf8) {
@@ -291,29 +326,31 @@ func run() throws {
                 }
                 try activateAndWait(running)
                 var clickedPoint: CGPoint?
-                if let frame = axFrame(button), let windowFrame = axFrame(window) {
-                        let center = CGPoint(x: frame.midX, y: frame.midY)
-                        guard windowFrame.contains(center) else {
-                            throw DriverError("AX element '\(targetName)' is outside the owned window")
+                try checkClipboardWrite(req["expectClipboard"] as? String) {
+                    if let frame = axFrame(button), let windowFrame = axFrame(window) {
+                            let center = CGPoint(x: frame.midX, y: frame.midY)
+                            guard windowFrame.contains(center) else {
+                                throw DriverError("AX element '\(targetName)' is outside the owned window")
+                            }
+                            clickedPoint = center
+                            if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: .left) {
+                                move.post(tap: .cghidEventTap)
+                                Thread.sleep(forTimeInterval: 0.02)
+                            }
+                            if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
+                               let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
+                                down.setIntegerValueField(.mouseEventClickState, value: 1)
+                                up.setIntegerValueField(.mouseEventClickState, value: 1)
+                                down.post(tap: .cghidEventTap)
+                                Thread.sleep(forTimeInterval: 0.03)
+                                up.post(tap: .cghidEventTap)
+                            }
+                    }
+                    if clickedPoint == nil {
+                        let status = AXUIElementPerformAction(button, kAXPressAction as CFString)
+                        guard status == .success else {
+                            throw DriverError("AXPress failed for '\(targetName)' (AX error \(status.rawValue))")
                         }
-                        clickedPoint = center
-                        if let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: center, mouseButton: .left) {
-                            move.post(tap: .cghidEventTap)
-                            Thread.sleep(forTimeInterval: 0.02)
-                        }
-                        if let down = CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: center, mouseButton: .left),
-                           let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: center, mouseButton: .left) {
-                            down.setIntegerValueField(.mouseEventClickState, value: 1)
-                            up.setIntegerValueField(.mouseEventClickState, value: 1)
-                            down.post(tap: .cghidEventTap)
-                            Thread.sleep(forTimeInterval: 0.03)
-                            up.post(tap: .cghidEventTap)
-                        }
-                }
-                if clickedPoint == nil {
-                    let status = AXUIElementPerformAction(button, kAXPressAction as CFString)
-                    guard status == .success else {
-                        throw DriverError("AXPress failed for '\(targetName)' (AX error \(status.rawValue))")
                     }
                 }
                 emit([

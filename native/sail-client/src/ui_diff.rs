@@ -12,15 +12,15 @@ use crate::code_line::{
 use crate::diff_panel::{
     RecordedDiff, RecordedDiffBlock, RecordedDiffBody, RecordedDiffLayout, RecordedDiffSyntax,
     RecordedDiffTarget, RecordedPatchFile, ThreadScope, diff_line_text, recorded_diff_blocks,
-    recorded_diff_stats, workspace_relative_label,
+    recorded_diff_stats, recorded_path_for_clipboard, workspace_relative_label,
 };
 use crate::diff_selection::{Column, RecordedDiffSelection, SelectionPoint};
 use crate::highlights::{HighlightSpan, SyntaxTheme};
 use crate::icons::{
-    ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN,
-    ICON_COLUMNS_2, ICON_DIFF_MODIFIED, ICON_FILE_DIFF, ICON_FOLDER, ICON_FOLDER_TREE,
-    ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT, ICON_PILCROW,
-    ICON_ROWS_3, ICON_WRAP_TEXT, icon,
+    ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP,
+    ICON_CHEVRONS_UP_DOWN, ICON_COLUMNS_2, ICON_COPY, ICON_DIFF_MODIFIED, ICON_FILE_DIFF,
+    ICON_FOLDER, ICON_FOLDER_TREE, ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM,
+    ICON_PANEL_RIGHT, ICON_PILCROW, ICON_ROWS_3, ICON_WRAP_TEXT, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
 use crate::theme::{ThemePalette, added_diff_colors, source_gutter_color};
@@ -84,6 +84,7 @@ impl ChatApp {
         let item_id = target.item_id.clone();
         self.recorded_diff_target = Some(target);
         self.recorded_diff_selection.clear();
+        self.recorded_diff_copied_path = None;
         self.recorded_diff_expanded.clear();
         self.recorded_diff_syntax.get_mut().clear();
         self.recorded_diff_error = None;
@@ -438,6 +439,7 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.recorded_diff_target = None;
                                             this.recorded_diff_selection.clear();
+                                            this.recorded_diff_copied_path = None;
                                             this.recorded_diff_syntax.get_mut().clear();
                                             this.recorded_diff_maximized = false;
                                             this.recorded_diff_scope_menu = false;
@@ -731,6 +733,28 @@ impl ChatApp {
         )
     }
 
+    fn copy_recorded_file_path(&mut self, path: String, cx: &mut Context<Self>) {
+        crate::ui_cards::write_clipboard_text(path.clone(), cx);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::copy_text_to_browser_clipboard(&path);
+        let copy = (path, web_time::Instant::now());
+        self.recorded_diff_copied_path = Some(copy.clone());
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(1));
+        cx.spawn(async move |this, cx| {
+            timer.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.recorded_diff_copied_path.as_ref() == Some(&copy) {
+                    this.recorded_diff_copied_path = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn render_recorded_patch_file(
         &self,
         index: usize,
@@ -742,95 +766,161 @@ impl ChatApp {
     ) -> AnyElement {
         let collapsed = !self.recorded_diff_expanded.contains(&index);
         let label = workspace_relative_label(&file.path, self.state.active_thread_cwd());
+        let copy_path = recorded_path_for_clipboard(&label, self.state.active_thread_cwd());
+        let path_copied = self
+            .recorded_diff_copied_path
+            .as_ref()
+            .is_some_and(|(path, _)| path == &copy_path);
         let messages = self.state.locale.recorded_diff();
         let (additions, deletions) = recorded_diff_stats(blocks);
-        let mut element = div().flex().flex_col().min_w_0().child(
-            div()
-                .id(("recorded-diff-file", index))
-                .role(Role::Button)
-                .aria_label(
-                    if collapsed {
-                        messages.expand_file
-                    } else {
-                        messages.collapse_file
-                    }
-                    .replace("{path}", &label),
-                )
-                .h(px(32.))
-                .pl_2()
-                .pr_3()
-                .flex()
-                .items_center()
-                .gap_2()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.recorded_diff_expanded.insert(index) {
-                        this.recorded_diff_expanded.remove(&index);
-                    }
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .w(px(18.))
-                        .h(px(20.))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .rounded_sm()
-                        .hover(|style| style.bg(rgb(palette.bg_row_hover)))
-                        .child(
-                            icon(
-                                if collapsed {
-                                    ICON_CHEVRON_RIGHT
-                                } else {
-                                    ICON_CHEVRON_DOWN
-                                },
-                                16.,
-                                palette.fg_muted,
+        let mut element = div()
+            .group("recorded-diff-file-header")
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .child(
+                div()
+                    .id(("recorded-diff-file", index))
+                    .role(Role::Button)
+                    .aria_label(
+                        if collapsed {
+                            messages.expand_file
+                        } else {
+                            messages.collapse_file
+                        }
+                        .replace("{path}", &label),
+                    )
+                    .h(px(32.))
+                    .relative()
+                    .group("recorded-diff-file-row")
+                    .pl_2()
+                    .pr_3()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.recorded_diff_expanded.insert(index) {
+                            this.recorded_diff_expanded.remove(&index);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .bg(rgb(palette.fg_primary).opacity(0.24))
+                            .opacity(0.)
+                            .group_hover("recorded-diff-file-row", |style| style.opacity(1.)),
+                    )
+                    .child(
+                        div()
+                            .w(px(18.))
+                            .h(px(20.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .rounded_sm()
+                            .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                            .child(
+                                icon(
+                                    if collapsed {
+                                        ICON_CHEVRON_RIGHT
+                                    } else {
+                                        ICON_CHEVRON_DOWN
+                                    },
+                                    16.,
+                                    palette.fg_muted,
+                                )
+                                .text_color(rgb(palette.fg_muted).opacity(0.8)),
+                            ),
+                    )
+                    .child(
+                        icon(ICON_DIFF_MODIFIED, 16., 0x51a2ff)
+                            .text_color(rgb(0x51a2ff).opacity(0.65)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_size(px(12.))
+                                    .child(label),
                             )
-                            .text_color(rgb(palette.fg_muted).opacity(0.8)),
-                        ),
-                )
-                .child(
-                    icon(ICON_DIFF_MODIFIED, 16., 0x51a2ff).text_color(rgb(0x51a2ff).opacity(0.65)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .font_weight(FontWeight::NORMAL)
-                        .text_size(px(12.))
-                        .child(label),
-                )
-                .when(additions > 0, |row| {
-                    row.child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(rgb(if palette.is_dark {
-                                0x07c480
-                            } else {
-                                palette.diff_add_fg
-                            }))
-                            .child(format!("+{additions}")),
+                            .child(
+                                div()
+                                    .id(("recorded-diff-copy-path", index))
+                                    .role(Role::Button)
+                                    .aria_label(messages.copy_file_path)
+                                    .size(px(20.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded_sm()
+                                    .opacity(0.)
+                                    .group_hover("recorded-diff-file-header", |style| {
+                                        style.opacity(1.)
+                                    })
+                                    .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.copy_recorded_file_path(copy_path.clone(), cx);
+                                    }))
+                                    .child(icon(
+                                        if path_copied { ICON_CHECK } else { ICON_COPY },
+                                        12.,
+                                        if path_copied {
+                                            palette.diff_add_fg
+                                        } else {
+                                            palette.fg_muted
+                                        },
+                                    )),
+                            ),
                     )
-                })
-                .when(deletions > 0, |row| {
-                    row.child(
-                        div()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.))
-                            .text_color(rgb(if palette.is_dark {
-                                0xff6467
-                            } else {
-                                palette.diff_del_fg
-                            }))
-                            .child(format!("-{deletions}")),
-                    )
-                }),
-        );
+                    .when(additions > 0, |row| {
+                        row.child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.))
+                                .text_color(rgb(if palette.is_dark {
+                                    0x07c480
+                                } else {
+                                    palette.diff_add_fg
+                                }))
+                                .child(format!("+{additions}")),
+                        )
+                    })
+                    .when(deletions > 0, |row| {
+                        row.child(
+                            div()
+                                .font_family(MONO_FONT)
+                                .text_size(px(11.))
+                                .text_color(rgb(if palette.is_dark {
+                                    0xff6467
+                                } else {
+                                    palette.diff_del_fg
+                                }))
+                                .child(format!("-{deletions}")),
+                        )
+                    }),
+            );
         if !collapsed {
             let syntax = self.recorded_diff_syntax.borrow_mut().get(
                 file,
