@@ -174,11 +174,11 @@ function sanitizeOnePasswordFieldId(raw: string, index: number, used: Set<string
       .slice(0, 64) || `field_${index + 1}`;
   let candidate = base;
   let suffix = 2;
-  while (used.has(candidate)) {
+  while (used.has(candidate.toLowerCase())) {
     candidate = `${base.slice(0, 56)}_${suffix}`;
     suffix += 1;
   }
-  used.add(candidate);
+  used.add(candidate.toLowerCase());
   return candidate;
 }
 
@@ -216,7 +216,13 @@ export const driver = defineSecretProviderDriver({
         `--template=${template}`,
         "--format=json",
       ]);
-      if (saved.code !== 0) return undefined;
+      if (saved.code !== 0) {
+        yield* Effect.logWarning("Could not save item to 1Password", {
+          stage: "saveItem",
+          exitCode: saved.code,
+        });
+        return undefined;
+      }
       const item = decodeCreatedItem(saved.stdout);
       if (Option.isNone(item)) return undefined;
       const reference = `op://${item.value.vault.id}/${item.value.id}/password`;
@@ -263,7 +269,14 @@ export const driver = defineSecretProviderDriver({
         `--template=${template}`,
         "--format=json",
       ]);
-      if (saved.code !== 0) return undefined;
+      if (saved.code !== 0) {
+        yield* Effect.logWarning("Could not save fields to 1Password", {
+          stage: "saveFields",
+          exitCode: saved.code,
+          fields: input.fields.length,
+        });
+        return undefined;
+      }
       const item = decodeCreatedItem(saved.stdout);
       if (Option.isNone(item)) return undefined;
       const references: Record<string, string> = {};

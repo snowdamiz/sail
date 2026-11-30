@@ -91,9 +91,10 @@ signed in. Desktop and mobile can also pair from **Settings → Sharing & access
 
 ## Connect a Boat machine
 
-On first visit, Sail walks you through setting up **Boats** directly from the
-welcome screen: install/sign in to Boat if needed, connect an existing Boat
-machine, or launch a new one from **Boats**.
+On first visit, sign in to Boat if needed, then select **Continue to projects**.
+You can [add your first project](getting-started.md#import-your-first-project)
+before creating a machine. Choose an existing Boat or create one when you start
+the project.
 
 You can also open **Boats** anytime from your browser or Sail Desktop while
 connected to your Fly server. If you have several servers, choose your Fly

@@ -134,7 +134,14 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
-import { openLogicalProjectsDialog, useLogicalProjectManager } from "./LogicalProjectsDialog";
+import {
+  openLogicalProjectList,
+  openLogicalProjectStart,
+  openLogicalProjectsDialog,
+  useLogicalProjectManager,
+  useLogicalProjects,
+  unpreparedLogicalProjects,
+} from "./LogicalProjectsDialog";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -1100,10 +1107,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const snoozingThreadKeysRef = useRef(new Set<string>());
   const removeFromSelection = useThreadSelectionStore((s) => s.removeFromSelection);
   const logicalProjectManager = useLogicalProjectManager();
+  const { data: catalogProjects } = useLogicalProjects(logicalProjectManager);
+  const pendingProjects = unpreparedLogicalProjects(catalogProjects ?? [], projects);
   const openAddProjectCommandPalette = () =>
     logicalProjectManager === null
       ? openCommandPalette({ open: "add-project" })
-      : openLogicalProjectsDialog();
+      : openLogicalProjectsDialog(logicalProjectManager);
   const routeThreadRef = resolveActiveThreadRouteRef(
     routeTarget,
     routeDraftThread,
@@ -3077,6 +3086,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : null;
 
   const handleNewThreadClick = (event?: ReactMouseEvent) => {
+    if (projects.length === 0 && logicalProjectManager !== null) {
+      if (isMobile) setOpenMobile(false);
+      if (pendingProjects.length === 1 && pendingProjects[0]) {
+        openLogicalProjectStart(logicalProjectManager, pendingProjects[0]);
+      } else if (pendingProjects.length > 0) {
+        openLogicalProjectList(logicalProjectManager);
+      } else {
+        openLogicalProjectsDialog(logicalProjectManager);
+      }
+      return;
+    }
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       // The folder sidebar's header button always opens the picker.
@@ -3350,7 +3370,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 </Combobox>
               }
               onNewThread={handleNewThreadClick}
-              newThreadDisabled={projects.length === 0}
+              newThreadDisabled={projects.length === 0 && logicalProjectManager === null}
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
               showNewThreadInProjectHint={
@@ -3376,6 +3396,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {!isSearchingThreads && logicalProjectManager !== null && pendingProjects.length > 0 ? (
+            <div className="flex flex-col gap-1 px-2 pb-2">
+              <p className="px-2 text-xs font-medium text-sidebar-muted-foreground">
+                <T>Saved projects</T>
+              </p>
+              {pendingProjects.map((project) => (
+                <Button
+                  key={project.id}
+                  variant="ghost"
+                  size="sm"
+                  className="justify-start"
+                  onClick={() => openLogicalProjectStart(logicalProjectManager, project)}
+                >
+                  <FolderIcon className="size-4 shrink-0" />
+                  <span className="truncate">{project.configuration.title}</span>
+                </Button>
+              ))}
+              {projects.length === 0 ? (
+                <Button variant="outline" size="sm" onClick={openAddProjectCommandPalette}>
+                  <PlusIcon className="size-3.5" />
+                  <T>Add project</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <TooltipProvider
@@ -3461,6 +3506,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ) : null}
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {!isSearchingThreads &&
+          !(projects.length === 0 && pendingProjects.length > 0) &&
           !hasProjectFolders &&
           visibleDraftSessionCount === 0 &&
           pinnedThreads.length +

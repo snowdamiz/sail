@@ -70,9 +70,10 @@ hours.
 ## Project credentials and Boats
 
 Connect 1Password once with a Service Account token on either Sail Desktop or Sail Web, then
-authorize credentials for a project in **Settings → Secrets** under **Project credentials** (either
-by linking an existing `op://vault/item/field` reference or by saving a new credential directly to
-1Password). Authorized credentials also match by git repository remote so the same project works
+authorize credentials for a project in **Settings → Secrets** under **Project credentials** (by
+linking an existing `op://vault/item/field` reference, saving a new credential directly to
+1Password, or bulk-importing a whole `.env` file or pasted `.env` block into a single 1Password
+item). Authorized credentials also match by git repository remote so the same project works
 seamlessly on both Desktop and Web.
 
 Each project credential can specify an optional environment variable name (such as
