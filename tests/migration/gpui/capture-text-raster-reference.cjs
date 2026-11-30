@@ -10,10 +10,19 @@ app.commandLine.appendSwitch("force-device-scale-factor", "2");
 
 async function capture() {
   const systemFont = process.argv.includes("--system");
+  const weight = Number(
+    process.argv.find((arg) => arg.startsWith("--weight="))?.split("=")[1] ?? 400,
+  );
+  if (![400, 500, 600].includes(weight) || (!systemFont && weight !== 400))
+    throw Error("Unsupported font weight");
   const characters = systemFont
-    ? ["s", "r", "c", "m", "W", "2", ".", "a"]
+    ? weight === 400
+      ? ["s", "r", "c", "m", "W", "2", ".", "a"]
+      : ["F", "i", "l", "e", "s", "M", "1", "W"]
     : ["e", "x", "1", "f", "M", "g", "(", "λ"];
-  const font = systemFont ? "12px/24px -apple-system,system-ui,sans-serif" : "13px/20px Menlo";
+  const font = systemFont
+    ? `${weight} 12px/24px -apple-system,system-ui,sans-serif`
+    : "13px/20px Menlo";
   const cells = [];
   for (const [background, colors] of [
     ["#000000", ["#ffffff", "#ff678d", "#9b9b9b"]],
@@ -86,7 +95,7 @@ async function capture() {
     context.fillStyle = "#000";
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.scale(2, 2);
-    context.font = ${JSON.stringify(systemFont ? "12px -apple-system,system-ui,sans-serif" : "13px Menlo")};
+    context.font = ${JSON.stringify(systemFont ? `${weight} 12px -apple-system,system-ui,sans-serif` : "13px Menlo")};
     context.fillStyle = "#fff";
     for (const cell of ${JSON.stringify(cells.slice(0, 32))}) {
       context.fillText(cell.character, cell.x + 8 + cell.subpixel / 8, cell.y + ${baseline});
@@ -137,6 +146,7 @@ print(ids[0])`,
         cells,
         fonts,
         font: systemFont ? "system" : "menlo",
+        weight,
         baseline,
         electron: process.versions.electron,
         chromium: process.versions.chrome,

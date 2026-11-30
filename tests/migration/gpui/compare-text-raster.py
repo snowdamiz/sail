@@ -12,7 +12,10 @@ def compare(reference, masks, out, canvas=False):
     metadata = json.loads((reference / "cells.json").read_text())
     if metadata.get("font") == "system":
         fonts = metadata["fonts"]
-        assert len(fonts) == 1 and fonts[0]["familyName"] == ".SF NS" and not fonts[0]["isCustomFont"] and fonts[0]["postScriptName"].startswith(".SFNS-Regular"), "Electron must resolve the regular macOS system font"
+        weight = metadata.get("weight", 400)
+        assert len(fonts) == 1 and fonts[0]["familyName"] == ".SF NS" and not fonts[0]["isCustomFont"] and fonts[0]["postScriptName"].startswith(".SFNS-Regular"), "Electron must resolve the macOS system variable font"
+        if weight != 400:
+            assert fonts[0]["postScriptName"].endswith(f"_wght{weight << 16:X}"), "Electron must resolve the requested system font weight"
     else:
         assert metadata["fonts"] == [
             {"familyName": "Menlo", "glyphCount": 1, "isCustomFont": False,
@@ -63,6 +66,7 @@ def compare(reference, masks, out, canvas=False):
         "electron": metadata["electron"],
         "chromium": metadata["chromium"],
         "selectedRasterMode": selected,
+        "weight": metadata.get("weight", 400),
         "surface": "canvas" if canvas else "dom",
         "differentPixels": different,
         "pass": different == 0,

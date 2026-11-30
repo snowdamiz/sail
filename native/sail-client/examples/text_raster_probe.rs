@@ -1,16 +1,28 @@
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
-    use gpui::{RenderGlyphParams, font, point, px};
+    use gpui::{FontWeight, RenderGlyphParams, font, point, px};
     use serde_json::json;
 
     let platform = gpui_platform::current_platform(true);
     let system = platform.text_system();
     let system_font = std::env::args().any(|arg| arg == "--system");
-    let font_id = system.font_id(&font(if system_font {
+    let weight = std::env::args()
+        .find_map(|arg| {
+            arg.strip_prefix("--weight=")
+                .and_then(|v| v.parse::<u32>().ok())
+        })
+        .unwrap_or(400);
+    anyhow::ensure!(
+        matches!(weight, 400 | 500 | 600) && (system_font || weight == 400),
+        "Unsupported font weight"
+    );
+    let mut face = font(if system_font {
         ".SystemUIFont"
     } else {
         "Menlo"
-    }))?;
+    });
+    face.weight = FontWeight(weight as f32);
+    let font_id = system.font_id(&face)?;
     let font_size = px(if system_font { 12. } else { 13. });
     let selected = if std::env::args().any(|argument| argument == "--canvas") {
         gpui_apple::with_canvas_text(|| system.glyph_dilation_for_color(gpui::rgb(0xffffff).into()))
@@ -21,7 +33,11 @@ fn main() -> anyhow::Result<()> {
     };
     let mut rasters = Vec::new();
     for character in if system_font {
-        ['s', 'r', 'c', 'm', 'W', '2', '.', 'a']
+        if weight == 400 {
+            ['s', 'r', 'c', 'm', 'W', '2', '.', 'a']
+        } else {
+            ['F', 'i', 'l', 'e', 's', 'M', '1', 'W']
+        }
     } else {
         ['e', 'x', '1', 'f', 'M', 'g', '(', 'λ']
     } {

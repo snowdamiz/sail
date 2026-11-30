@@ -4,6 +4,7 @@ use core_foundation::{
     array::{CFArray, CFArrayRef},
     attributed_string::CFMutableAttributedString,
     base::{CFRange, TCFType},
+    dictionary::CFDictionary,
     number::CFNumber,
     string::CFString,
 };
@@ -20,8 +21,8 @@ use core_text::{
     font::CTFont,
     font_collection::CTFontCollectionRef,
     font_descriptor::{
-        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontWeightTrait,
-        kCTFontWidthTrait,
+        CTFontDescriptor, kCTFontSlantTrait, kCTFontSymbolicTrait, kCTFontVariationAttribute,
+        kCTFontWeightTrait, kCTFontWidthTrait,
     },
     line::CTLine,
     string_attributes::kCTFontAttributeName,
@@ -293,7 +294,34 @@ impl PlatformTextSystem for AppleTextSystem {
                 },
             )?;
 
-            let font_id = candidates[ix];
+            let matched_id = candidates[ix];
+            let variable = if font.family.as_ref() == ".SystemUIFont"
+                && font.weight != FontWeight::NORMAL
+            {
+                let regular = font_kit::matching::find_best_match(
+                    &candidate_properties,
+                    &font_kit::properties::Properties {
+                        style: fontkit_style(font.style),
+                        weight: fontkit_weight(FontWeight::NORMAL),
+                        stretch: Default::default(),
+                    },
+                )
+                .ok();
+                regular.and_then(|index| system_font_weight(&lock.fonts[candidates[index].0], font))
+            } else {
+                None
+            };
+            let font_id = if let Some(variable) = variable {
+                let postscript_name = variable.native_font().postscript_name();
+                let id = FontId(lock.fonts.len());
+                lock.font_ids_by_postscript_name
+                    .insert(postscript_name.clone(), id);
+                lock.postscript_names_by_font_id.insert(id, postscript_name);
+                lock.fonts.push(variable);
+                id
+            } else {
+                matched_id
+            };
             lock.font_selections.insert(font.clone(), font_id);
             Ok(font_id)
         }
@@ -903,6 +931,40 @@ fn size_from_vector2f(vec: Vector2F) -> Size<f32> {
     size(vec.x(), vec.y())
 }
 
+// Chromium resolves system-ui weights on the SF variable font's design axis.
+fn system_font_weight(base: &FontKitFont, font: &Font) -> Option<FontKitFont> {
+    let weight = font.weight;
+    if !weight.0.is_finite() || !(100. ..=900.).contains(&weight.0) {
+        return None;
+    }
+    let native = base.native_font();
+    native.get_variation_axes()?;
+    let axis = CFNumber::from(u32::from_be_bytes(*b"wght") as i64);
+    let variations = CFDictionary::from_CFType_pairs(&[(axis, CFNumber::from(weight.0 as f64))]);
+    // SAFETY: CoreText exposes this process-lifetime attribute constant.
+    let key = unsafe { CFString::wrap_under_get_rule(kCTFontVariationAttribute) };
+    let attributes = CFDictionary::from_CFType_pairs(&[(key, variations)]);
+    let descriptor = native
+        .copy_descriptor()
+        .create_copy_with_attributes(attributes.to_untyped())
+        .ok()?;
+    let instance = core_text::font::new_from_descriptor(&descriptor, native.pt_size());
+    let suffix = format!("_wght{:X}", (weight.0 * 65536.).round() as u32);
+    let graphics_font = instance.copy_to_CGFont();
+    if !graphics_font
+        .postscript_name()
+        .to_string()
+        .ends_with(&suffix)
+    {
+        return None;
+    }
+    // The instantiated CGFont has a distinct PostScript key for each weight,
+    // unlike the CTFont descriptor whose name is shared with the base face.
+    let mut instance = FontKitFont::from_core_graphics_font(graphics_font);
+    apply_features_and_fallbacks(&mut instance, &font.features, font.fallbacks.as_ref()).ok()?;
+    Some(instance)
+}
+
 fn fontkit_weight(value: FontWeight) -> FontkitWeight {
     FontkitWeight(value.0)
 }
@@ -978,6 +1040,37 @@ mod tests {
             assert_eq!(mode(0x778899), CANVAS_SMOOTHED + 2);
         });
         assert_eq!(mode(0xffffff), BROWSER_GRAYSCALE);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_ui_variable_weights_keep_distinct_shaping_and_raster_faces() {
+        let fonts = AppleTextSystem::new();
+        let mut face = font(".SystemUIFont");
+        let regular = fonts.font_id(&face).unwrap();
+        let base = fonts.0.read().fonts[regular.0].native_font();
+        if base.get_variation_axes().is_none() {
+            return;
+        }
+        let mut prior = regular;
+        for weight in [gpui::FontWeight::MEDIUM, gpui::FontWeight::SEMIBOLD] {
+            face.weight = weight;
+            let id = fonts.font_id(&face).unwrap();
+            assert_ne!(id, prior);
+            let name = fonts.0.read().fonts[id.0].native_font().postscript_name();
+            assert!(name.ends_with(&format!("_wght{:X}", (weight.0 * 65536.).round() as u32)));
+            assert_eq!(fonts.font_id(&face).unwrap(), id);
+            let layout = fonts.layout_line(
+                "Files",
+                px(12.),
+                &[FontRun {
+                    font_id: id,
+                    len: 5,
+                }],
+            );
+            assert!(layout.runs.iter().all(|run| run.font_id == id));
+            prior = id;
+        }
     }
 
     #[test]
