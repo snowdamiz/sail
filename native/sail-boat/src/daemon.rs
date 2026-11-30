@@ -467,6 +467,18 @@ impl Daemon {
                     .map(|_| Reply::default())
                     .map_err(err)
             }
+            "prepare_project" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    id: String,
+                    project: crate::projects::ProjectDescriptor,
+                }
+                let args: Args = parse_args(name, &body)?;
+                let machine = self.app()?.machine(&args.id).map_err(err)?;
+                let prepared = tokio::spawn(async move { machine.prepare_project(&args.project).await })
+                    .await.map_err(|e| err(e.into()))?.map_err(err)?;
+                Reply::data(prepared)
+            }
             "wake_machine" => {
                 #[derive(Deserialize)]
                 struct Args {

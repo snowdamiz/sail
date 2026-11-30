@@ -165,6 +165,7 @@ export type MatchedProjectSecret =
 
 export interface BoatSyncProjectCredentials {
   readonly hasConfiguredBookmarks: boolean;
+  readonly complete: boolean;
   readonly credentials: ReadonlyArray<SyncedProjectCredentialEntry>;
 }
 
@@ -446,6 +447,7 @@ const make = Effect.gen(function* () {
     if (current === undefined) {
       return {
         hasConfiguredBookmarks: false,
+        complete: false,
         resolved: [] as ReadonlyArray<ResolvedProjectCredential>,
       };
     }
@@ -458,6 +460,7 @@ const make = Effect.gen(function* () {
     if (authorized.length === 0) {
       return {
         hasConfiguredBookmarks: Object.keys(bookmarks).length > 0,
+        complete: true,
         resolved: [] as ReadonlyArray<ResolvedProjectCredential>,
       };
     }
@@ -479,6 +482,7 @@ const make = Effect.gen(function* () {
     });
     return {
       hasConfiguredBookmarks: true,
+      complete: resolved.length === authorized.length,
       resolved,
     };
   });
@@ -528,7 +532,7 @@ const make = Effect.gen(function* () {
   const resolveForBoatSync: ProjectCredentials["Service"]["resolveForBoatSync"] = Effect.fn(
     "ProjectCredentials.resolveForBoatSync",
   )(function* (projectId) {
-    const { hasConfiguredBookmarks, resolved } = yield* resolveLocalAuthorized(projectId);
+    const { hasConfiguredBookmarks, complete, resolved } = yield* resolveLocalAuthorized(projectId);
     const credentials: ReadonlyArray<SyncedProjectCredentialEntry> = resolved.map((entry) => ({
       id: SecretProviderSlug.make(entry.id),
       label: entry.label,
@@ -536,7 +540,7 @@ const make = Effect.gen(function* () {
       ...(entry.envVar === undefined ? {} : { envVar: entry.envVar }),
       autoGrant: true,
     }));
-    return { hasConfiguredBookmarks, credentials };
+    return { hasConfiguredBookmarks, complete, credentials };
   });
 
   const matchSecretRequest: ProjectCredentials["Service"]["matchSecretRequest"] = Effect.fn(

@@ -3,7 +3,7 @@
 //! shows its progress in Sail, then the env files written in with `projects.writeFile`.
 
 use super::{MachineRuntime, Power};
-use crate::projects::{self, Project};
+use crate::projects::{self, Project, ProjectConfiguration, ProjectDescriptor};
 use crate::proxy::upstream;
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -24,6 +24,44 @@ pub struct MachineProject {
     pub repo_key: Option<String>,
     /// Set while Sail Boat adds it: how far that is, as Sail words clone progress.
     pub status: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreparedProject {
+    pub project_id: String,
+    pub environment_id: String,
+    pub cwd: String,
+}
+
+fn exact_project<'a>(
+    shell: &'a Value,
+    descriptor: &ProjectDescriptor,
+    origins: &std::collections::HashMap<String, String>,
+) -> Result<Option<&'a Value>> {
+    let matches: Vec<_> = shell["projects"].as_array().into_iter().flatten()
+        .filter(|p| p["deletedAt"].is_null() && descriptor.matches(p) && p["id"].as_str().is_some_and(|id| {
+            !id.is_empty() && (p["archivedAt"].is_null()
+                || (descriptor.configuration.is_some() && origins.get(id).is_some_and(|origin| descriptor.allows_origin(origin))))
+        }))
+        .collect();
+    let linked: Vec<_> = matches.iter().copied().filter(|p| {
+        origins.get(p["id"].as_str().unwrap()).is_some_and(|origin| descriptor.allows_origin(origin))
+    }).collect();
+    match (linked.as_slice(), matches.as_slice()) {
+        ([project], _) => Ok(Some(project)),
+        ([], []) => Ok(None),
+        ([], [project]) if !origins.contains_key(project["id"].as_str().unwrap()) => {
+            if let Some(configuration) = &descriptor.configuration {
+                let has_conflicting_settings = (!project["projectIcon"].is_null() && project["projectIcon"] != configuration.icon)
+                    || (!project["pinnedAt"].is_null() && !configuration.pinned)
+                    || project["scripts"].as_array().is_some_and(|scripts| !scripts.is_empty() && scripts != &configuration.scripts);
+                anyhow::ensure!(!has_conflicting_settings, "existing checkout has different project settings: {}", descriptor.title);
+            }
+            Ok(Some(project))
+        },
+        _ => bail!("ambiguous or already linked project: {}", descriptor.title),
+    }
 }
 
 impl MachineRuntime {
@@ -78,9 +116,22 @@ impl MachineRuntime {
     /// contents) into it. Resolves when the clone is done; the project shows in Sail, with
     /// the clone's progress, as soon as it starts.
     pub async fn add_project(&self, project: &Project, files: Vec<(String, String)>) -> Result<Vec<String>> {
+        let _guard = self.preparing_project.lock().await;
         if self.projects.lock().unwrap().iter().any(|p| p.repo_key.as_deref() == Some(&project.repo_key)) {
             bail!("{} is already on {}", project.title, self.record().name);
         }
+        let descriptor = ProjectDescriptor::from(project);
+        self.begin_adding(&descriptor)?;
+        let result = async {
+            self.ensure_awake().await?;
+            self.kept_awake(self.clone_project(&descriptor, files)).await
+        }
+        .await;
+        self.finish_adding(&descriptor).await;
+        result
+    }
+
+    fn begin_adding(&self, project: &ProjectDescriptor) -> Result<()> {
         {
             let mut adding = self.adding.lock().unwrap();
             if adding.iter().any(|a| a.repo_key.as_deref() == Some(&project.repo_key)) {
@@ -95,38 +146,110 @@ impl MachineRuntime {
             });
         }
         self.shared.changed();
-        let result = async {
-            self.ensure_awake().await?;
-            self.kept_awake(self.clone_project(project, files)).await
-        }
-        .await;
+        Ok(())
+    }
+
+    async fn finish_adding(&self, project: &ProjectDescriptor) {
         self.adding.lock().unwrap().retain(|a| a.repo_key.as_deref() != Some(&project.repo_key));
         self.refresh_projects().await;
         self.shared.changed();
-        result
     }
 
-    /// Returns the files that could not be copied; the log says why.
-    async fn clone_project(&self, project: &Project, files: Vec<(String, String)>) -> Result<Vec<String>> {
+    /// Resolves a logical project on this machine without reading the local Sail installation.
+    pub async fn prepare_project(&self, project: &ProjectDescriptor) -> Result<PreparedProject> {
+        project.validate()?;
+        let _guard = self.preparing_project.lock().await;
+        self.ensure_awake().await?;
+        self.kept_awake(async {
+            let shell = self.shell_snapshot().await?;
+            self.set_projects_from(&shell);
+            if let Some(existing) = exact_project(&shell, project, &self.record().project_origins)? {
+                anyhow::ensure!(existing["archivedAt"].is_null(), "existing checkout is archived");
+                return self.prepared(project, existing);
+            }
+            // A sibling project in the same repository must not be relocated or cloned over.
+            let separate_checkout = projects::live(&shell).any(|p| {
+                p["repositoryIdentity"]["canonicalKey"].as_str() == Some(project.repo_key.as_str())
+            });
+            self.begin_adding(project)?;
+            let result = self.prepare_clone(project, separate_checkout).await;
+            self.finish_adding(project).await;
+            result
+        }).await
+    }
+
+    fn prepared(&self, descriptor: &ProjectDescriptor, project: &Value) -> Result<PreparedProject> {
+        let project_id = project["id"].as_str().unwrap().to_owned();
+        if self.record().project_origins.get(&project_id).is_some_and(|origin| !descriptor.allows_origin(origin)) {
+            bail!("project is already linked to another logical project");
+        }
+        self.record_project_origin(project_id.clone(), descriptor.id.clone());
+        Ok(PreparedProject {
+            project_id,
+            environment_id: self.record().environment_id,
+            cwd: project["workspaceRoot"].as_str().unwrap().to_owned(),
+        })
+    }
+
+    async fn prepare_clone(&self, project: &ProjectDescriptor, separate_checkout: bool) -> Result<PreparedProject> {
+        let requested_id = uuid();
+        let (project_id, cwd) = self.tracked_clone(project, &requested_id, separate_checkout).await?;
+        if !project.subdirectory.is_empty() {
+            if project_id != requested_id {
+                bail!("the clone destination belongs to an existing project");
+            }
+            upstream::call(
+                &self.upstream_url(), &self.upstream_token(), "projects.mutate",
+                json!({
+                    "type": "project.update", "commandId": uuid(), "projectId": project_id,
+                    "workspaceRoot": format!("{}/{}", cwd.trim_end_matches('/'), project.subdirectory),
+                }),
+            ).await?;
+        }
+        // The tracker publishes done before refreshing repository identity. Wait until the live
+        // project is observable with its exact identity so the next prepare can reuse it.
+        let prepared = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let shell = self.shell_snapshot().await?;
+                if let Some(found) = projects::live(&shell).find(|p| p["id"] == project_id && project.matches(p)) {
+                    self.set_projects_from(&shell);
+                    return self.prepared(project, found);
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }).await.map_err(|_| anyhow::anyhow!("cloned project did not report the requested repository and directory"))??;
+        if project_id == requested_id {
+            if let Some(configuration) = &project.configuration {
+                self.apply_project_configuration(&prepared.project_id, configuration).await?;
+            }
+        }
+        Ok(prepared)
+    }
+
+    async fn tracked_clone(&self, project: &ProjectDescriptor, requested_id: &str, separate_checkout: bool) -> Result<(String, String)> {
         let (url, token) = (self.upstream_url(), self.upstream_token());
         let config = upstream::call(&url, &token, "server.getConfig", json!({})).await?;
+        let mut destination = projects::clone_destination(&config["settings"], project);
+        if separate_checkout {
+            destination.push_str(&format!("-{requested_id}"));
+        }
         let started = upstream::call(
             &url,
             &token,
             "projectClone.start",
             json!({
-                "projectId": uuid(),
+                "projectId": requested_id,
                 "title": project.title,
                 "createdAt": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 "remoteUrl": projects::https_clone_url(&project.remote_url),
-                "destinationPath": projects::clone_destination(&config["settings"], project),
+                "destinationPath": destination,
             }),
         )
         .await
         .map_err(|e| explain_clone_failure(e, &self.record().name))?;
         // The server clones for the existing project when one already owns the destination.
-        let project_id = started["projectId"].as_str().unwrap_or_default().to_owned();
-        let cwd = started["cwd"].as_str().unwrap_or_default().to_owned();
+        let project_id = started["projectId"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| anyhow::anyhow!("clone did not return a project id"))?.to_owned();
+        let cwd = started["cwd"].as_str().filter(|cwd| !cwd.is_empty()).ok_or_else(|| anyhow::anyhow!("clone did not return a checkout directory"))?.to_owned();
         self.set_adding_status(&project.repo_key, "Connecting");
 
         let (outcome, _) = upstream::subscribe_until(&url, &token, "subscribeProjectClones", json!({}), CLONE_TIMEOUT, |clones| {
@@ -147,7 +270,14 @@ impl MachineRuntime {
             Some(Err(e)) => return Err(explain_clone_failure(anyhow::anyhow!(e), &self.record().name)),
             None => bail!("Sail stopped reporting the clone"),
         }
+        Ok((project_id, cwd))
+    }
+
+    /// Returns the files that could not be copied; the log says why.
+    async fn clone_project(&self, project: &ProjectDescriptor, files: Vec<(String, String)>) -> Result<Vec<String>> {
+        let (project_id, cwd) = self.tracked_clone(project, &uuid(), false).await?;
         self.record_project_origin(project_id, project.id.clone());
+        let (url, token) = (self.upstream_url(), self.upstream_token());
 
         let mut failed = Vec::new();
         for (path, contents) in files {
@@ -171,6 +301,19 @@ impl MachineRuntime {
         self.update_record(|record| {
             record.project_origins.insert(destination_id, source_id);
         });
+    }
+
+    async fn apply_project_configuration(&self, project_id: &str, configuration: &ProjectConfiguration) -> Result<()> {
+        upstream::call(
+            &self.upstream_url(), &self.upstream_token(), "projects.mutate",
+            json!({
+                "type": "project.update", "commandId": uuid(), "projectId": project_id,
+                "title": configuration.title, "projectIcon": configuration.icon,
+                "pinned": configuration.pinned, "archived": configuration.archived,
+                "scripts": configuration.scripts,
+            }),
+        ).await?;
+        Ok(())
     }
 
     /// Pushes scoped, authorized credentials for one project to a running machine over its
@@ -328,6 +471,217 @@ mod tests {
             "createdAt": 0
         }))
         .unwrap()
+    }
+
+    fn descriptor(subdirectory: &str) -> ProjectDescriptor {
+        serde_json::from_value(json!({
+            "id": "logical", "title": "Project", "remoteUrl": "git@example.test:team/repo.git",
+            "repoKey": "example.test/team/repo", "subdirectory": subdirectory
+        })).unwrap()
+    }
+
+    fn checkout(id: &str, root: &str, cwd: &str) -> Value {
+        json!({"id": id, "title": "Project", "workspaceRoot": cwd,
+            "repositoryIdentity": {"canonicalKey": "example.test/team/repo", "rootPath": root}})
+    }
+
+    #[test]
+    fn prepare_project_matches_exact_live_directory_and_prefers_linked_project() {
+        let project = descriptor("pkg");
+        let mut archived = checkout("archived", "/repo", "/repo/pkg");
+        archived["archivedAt"] = json!("today");
+        let mut unknown = checkout("unknown", "/repo", "/repo/pkg");
+        unknown["repositoryIdentity"]["rootPath"] = Value::Null;
+        let mut wrong_repo = checkout("wrong", "/repo", "/repo/pkg");
+        wrong_repo["repositoryIdentity"]["canonicalKey"] = json!("example.test/other/repo");
+        wrong_repo["repositoryIdentity"]["origin"] = json!({"canonicalKey":"example.test/team/repo"});
+        let mut shell = json!({"projects": [
+            checkout("root", "/repo", "/repo"), checkout("sibling", "/repo", "/repo/pkg-other"),
+            checkout("exact", "/repo", "/repo/pkg"), archived, unknown, wrong_repo,
+        ]});
+        let mut origins = std::collections::HashMap::new();
+        assert_eq!(exact_project(&shell, &project, &origins).unwrap().unwrap()["id"], "exact");
+        shell["projects"].as_array_mut().unwrap().push(checkout("duplicate", "/other", "/other/pkg"));
+        assert!(exact_project(&shell, &project, &origins).is_err());
+        origins.insert("exact".into(), "logical".into());
+        assert_eq!(exact_project(&shell, &project, &origins).unwrap().unwrap()["id"], "exact");
+        let mut migrating = descriptor("pkg");
+        origins.insert("exact".into(), "legacy-source".into());
+        assert!(exact_project(&shell, &migrating, &origins).is_err());
+        migrating.legacy_origin_ids.push("legacy-source".into());
+        assert_eq!(exact_project(&shell, &migrating, &origins).unwrap().unwrap()["id"], "exact");
+        assert_eq!(exact_project(&shell, &descriptor(""), &origins).unwrap().unwrap()["id"], "root");
+    }
+
+    #[test]
+    fn prepare_does_not_overwrite_unassociated_checkout_settings() {
+        let mut project = descriptor("");
+        project.configuration = Some(serde_json::from_value(json!({
+            "title": "Project", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        let mut existing = checkout("existing", "/repo", "/repo");
+        existing["scripts"] = json!([{"id": "local-script"}]);
+        let shell = json!({"projects": [existing]});
+        assert!(exact_project(&shell, &project, &Default::default()).is_err());
+    }
+
+    #[test]
+    fn prepare_project_rejects_non_relative_descriptor_paths() {
+        for dir in ["../pkg", "/pkg", "pkg/../other", "pkg\\other", "pkg//other"] {
+            assert!(descriptor(dir).validate().is_err(), "{dir}");
+        }
+        for dir in ["", "pkg", "pkg/nested"] {
+            descriptor(dir).validate().unwrap();
+        }
+        let mut project = descriptor("");
+        project.repo_key = "../repo".into();
+        assert!(project.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn prepare_project_clones_once_without_copying_files_or_changing_sibling() {
+        use axum::{Json, Router, extract::ws::{Message, WebSocketUpgrade}, routing::{get, post}};
+
+        let sibling = checkout("sibling", "/existing", "/existing");
+        let shell = Arc::new(Mutex::new(json!({"projects": [sibling.clone()]})));
+        let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let clone_id = Arc::new(Mutex::new(String::new()));
+        let app = Router::new()
+            .route("/.well-known/t3/environment", get(|| async { Json(json!({"environmentId": "environment"})) }))
+            .route("/activity", post(|| async { axum::http::StatusCode::OK }))
+            .route("/api/orchestration/shell", get({
+                let shell = shell.clone();
+                move || { let shell = shell.clone(); async move { Json(shell.lock().unwrap().clone()) } }
+            }))
+            .route("/ws", get({
+                let (shell, requests, clone_id) = (shell.clone(), requests.clone(), clone_id.clone());
+                move |ws: WebSocketUpgrade| {
+                    let (shell, requests, clone_id) = (shell.clone(), requests.clone(), clone_id.clone());
+                    async move { ws.on_upgrade(move |mut socket| async move {
+                        let Some(Ok(Message::Text(text))) = socket.recv().await else { return };
+                        let request: Value = serde_json::from_str(&text).unwrap();
+                        requests.lock().unwrap().push(request.clone());
+                        let payload = &request["payload"];
+                        let value = match request["tag"].as_str().unwrap() {
+                            "server.getConfig" => json!({"settings": {"addProjectBaseDirectory": "/clones"}}),
+                            "projectClone.start" => {
+                                let id = payload["projectId"].as_str().unwrap();
+                                let cwd = payload["destinationPath"].as_str().unwrap();
+                                assert!(cwd.starts_with("/clones/repo-"));
+                                assert_eq!(payload["remoteUrl"], "https://example.test/team/repo.git");
+                                *clone_id.lock().unwrap() = id.to_owned();
+                                shell.lock().unwrap()["projects"].as_array_mut().unwrap().push(checkout(id, cwd, cwd));
+                                json!({"projectId": id, "cwd": cwd})
+                            }
+                            "subscribeProjectClones" => {
+                                let id = clone_id.lock().unwrap().clone();
+                                socket.send(Message::Text(json!({"_tag": "Chunk", "requestId": "1",
+                                    "values": [[{"projectId": id, "phase": "done"}]]}).to_string().into())).await.unwrap();
+                                let _ = socket.recv().await;
+                                return;
+                            }
+                            "projects.mutate" => {
+                                assert_eq!(payload["type"], "project.update");
+                                assert_eq!(payload["projectId"], *clone_id.lock().unwrap());
+                                let mut shell = shell.lock().unwrap();
+                                let project = &mut shell["projects"][1];
+                                if let Some(root) = payload.get("workspaceRoot") {
+                                    assert_eq!(payload.as_object().unwrap().len(), 4);
+                                    project["workspaceRoot"] = root.clone();
+                                } else {
+                                    assert_eq!(payload.as_object().unwrap().len(), 8);
+                                    for field in ["title", "projectIcon", "scripts"] {
+                                        project[field] = payload[field].clone();
+                                    }
+                                    for (field, timestamp) in [("pinned", "pinnedAt"), ("archived", "archivedAt")] {
+                                        project[timestamp] = if payload[field] == true { json!("now") } else { Value::Null };
+                                    }
+                                }
+                                project.clone()
+                            }
+                            tag => panic!("unexpected RPC: {tag}"),
+                        };
+                        socket.send(Message::Text(json!({"_tag": "Exit", "requestId": "1",
+                            "exit": {"_tag": "Success", "value": value}}).to_string().into())).await.unwrap();
+                    }) }
+                }
+            }));
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let (events, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            boat: Boat::at(dir.path().join("no-boat")), t3: T3Desktop::at(dir.path().join("no-sail")),
+            settings: RwLock::new(Settings::default()), events, http: reqwest::Client::new(),
+            saving: Mutex::new(Default::default()),
+        });
+        let mut record = old_machine_record();
+        record.upstream_url = url.clone();
+        record.watchdog_url = url;
+        record.upstream_token = "test-token".into();
+        let machine = MachineRuntime::new(shared, record, dir.path().join("machine"));
+        machine.set_power(Power::Running);
+        let mut project = descriptor("pkg");
+        project.configuration = Some(serde_json::from_value(json!({
+            "title": "Initial title", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        let mut invalid = project.clone();
+        invalid.configuration.as_mut().unwrap().title.clear();
+        assert!(machine.prepare_project(&invalid).await.is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let mut bare = project.clone();
+        bare.configuration = None;
+        let (first, second) = tokio::join!(machine.prepare_project(&project), machine.prepare_project(&bare));
+        let first = first.unwrap();
+        assert_eq!(first, second.unwrap());
+        assert_eq!(shell.lock().unwrap()["projects"][1]["title"], "Initial title");
+        project = bare;
+        assert_eq!(first, machine.prepare_project(&project).await.unwrap());
+        assert_eq!(first.environment_id, "environment");
+        assert!(first.cwd.ends_with("/pkg"));
+        assert_eq!(machine.record().project_origins.get(&first.project_id), Some(&project.id));
+        assert_eq!(serde_json::to_value(&first).unwrap(), json!({
+            "projectId": first.project_id, "environmentId": "environment", "cwd": first.cwd,
+        }));
+        let restored = MachineRuntime::new(machine.shared.clone(), machine.record(), dir.path().join("restored"));
+        restored.set_power(Power::Running);
+        assert_eq!(first, restored.prepare_project(&project).await.unwrap());
+        let mut root = descriptor("");
+        root.id = "root-logical".into();
+        assert_eq!(restored.prepare_project(&root).await.unwrap(), PreparedProject {
+            project_id: "sibling".into(), environment_id: "environment".into(), cwd: "/existing".into(),
+        });
+        assert_eq!(shell.lock().unwrap()["projects"][0], sibling);
+        assert_eq!(requests.lock().unwrap().iter().map(|r| r["tag"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["server.getConfig", "projectClone.start", "subscribeProjectClones", "projects.mutate", "projects.mutate"]);
+        // Editing a checkout after its first creation must not be undone when it is reused.
+        let local_scripts = json!([{"id": "local-check", "name": "Local check", "command": "not executed", "icon": "test", "runOnWorktreeCreate": false, "runOnSettle": false}]);
+        {
+            let mut shell = shell.lock().unwrap();
+            shell["projects"][1]["title"] = json!("Local rename");
+            shell["projects"][1]["pinnedAt"] = json!("now");
+            shell["projects"][1]["scripts"] = local_scripts.clone();
+        }
+        let mut configured = project.clone();
+        configured.configuration = Some(serde_json::from_value(json!({
+            "title": "Catalog title", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        {
+            let mut shell = shell.lock().unwrap();
+            assert_eq!(shell["projects"][0], sibling);
+            let updated = &mut shell["projects"][1];
+            assert_eq!(updated["title"], "Local rename");
+            assert_eq!(updated["workspaceRoot"], first.cwd);
+            assert_eq!(updated["scripts"], local_scripts);
+            assert_eq!(updated["pinnedAt"], "now");
+            updated["archivedAt"] = json!("now");
+        }
+        assert!(restored.prepare_project(&configured).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        server.abort();
     }
 
     #[test]

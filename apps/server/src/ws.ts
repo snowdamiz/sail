@@ -86,6 +86,8 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
+  ProjectId,
+  LogicalProjectError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
   ProviderAuthSyncError,
@@ -141,6 +143,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as BoatCredentialSync from "./boat/BoatCredentialSync.ts";
+import * as LogicalProjectCatalog from "./project/LogicalProjectCatalog.ts";
 import * as BoatProviderSync from "./boat/BoatProviderSync.ts";
 import * as ProviderAuthSync from "./provider/ProviderAuthSync.ts";
 import { boatRuntime } from "./cloud/boatLifecycle.ts";
@@ -1471,6 +1474,9 @@ export const layerWsRpc = (
       const projectCredentialsOption = yield* Effect.serviceOption(
         ProjectCredentials.ProjectCredentials,
       );
+      const logicalProjectCatalogOption = yield* Effect.serviceOption(
+        LogicalProjectCatalog.LogicalProjectCatalog,
+      );
       const boatCredentialSyncOption = yield* Effect.serviceOption(
         BoatCredentialSync.BoatCredentialSync,
       );
@@ -1964,6 +1970,7 @@ export const layerWsRpc = (
           secretRequestReferences: true,
           projectCredentialBookmarks: true,
           projectCredentialsSync: true,
+          logicalProjectCatalog: !isBoatServer && Option.isSome(logicalProjectCatalogOption),
           portableSecretProviderSync: !isBoatServer,
           portableProviderAuthSync: !isBoatServer,
           hasConfiguredBoats:
@@ -3715,6 +3722,171 @@ export const layerWsRpc = (
                   : Effect.void,
               ),
             ),
+        [WS_METHODS.logicalProjectsList]: () =>
+          isBoatServer
+            ? Effect.fail(new LogicalProjectError({ message: "Use the managing Sail server." }))
+            : Option.match(logicalProjectCatalogOption, {
+                onNone: () =>
+                  Effect.fail(
+                    new LogicalProjectError({ message: "The project catalog is unavailable." }),
+                  ),
+                onSome: (catalog) => catalog.list,
+              }),
+        [WS_METHODS.logicalProjectsRegister]: Effect.fn("LogicalProjects.register")(
+          function* (input) {
+            if (isBoatServer || Option.isNone(logicalProjectCatalogOption))
+              return yield* new LogicalProjectError({ message: "Use the managing Sail server." });
+            const catalog = logicalProjectCatalogOption.value;
+            if (input.sourceProjectId === undefined) return yield* catalog.register(input);
+            if (!localSessionsEnabled)
+              return yield* new LogicalProjectError({ message: localSessionsDisabledMessage });
+            const source = yield* projectService
+              .getById(input.sourceProjectId)
+              .pipe(
+                Effect.mapError(
+                  () => new LogicalProjectError({ message: "Could not read the source project." }),
+                ),
+              );
+            const repository = LogicalProjectCatalog.repositorySource(input);
+            if (Option.isNone(source) || repository === null)
+              return yield* new LogicalProjectError({ message: "Source project was not found." });
+            const identity = yield* repositoryIdentityResolver.resolve(source.value.workspaceRoot, {
+              refresh: true,
+            });
+            if (
+              !LogicalProjectCatalog.matchesLogicalRepository(
+                repository,
+                identity,
+                source.value.workspaceRoot,
+              )
+            )
+              return yield* new LogicalProjectError({
+                message: "The source checkout does not match the repository.",
+              });
+            return yield* catalog.register(
+              input,
+              {
+                title: source.value.title,
+                icon: source.value.projectIcon ?? null,
+                pinned: source.value.pinnedAt != null,
+                archived: source.value.archivedAt != null,
+                scripts: source.value.scripts,
+              },
+              {
+                environmentId: yield* serverEnvironment.getEnvironmentId,
+                projectId: source.value.id,
+              },
+            );
+          },
+        ),
+        [WS_METHODS.logicalProjectsUpdate]: (input) =>
+          isBoatServer
+            ? Effect.fail(new LogicalProjectError({ message: "Use the managing Sail server." }))
+            : Option.match(logicalProjectCatalogOption, {
+                onNone: () =>
+                  Effect.fail(
+                    new LogicalProjectError({ message: "The project catalog is unavailable." }),
+                  ),
+                onSome: (catalog) => catalog.update(input),
+              }),
+        [WS_METHODS.logicalProjectsPrepare]: Effect.fn("LogicalProjects.prepare")(
+          function* (input) {
+            if (
+              isBoatServer ||
+              Option.isNone(logicalProjectCatalogOption) ||
+              ("machineId" in input && boats.prepareProject === undefined)
+            ) {
+              return yield* new LogicalProjectError({
+                message: "The managing Sail server cannot prepare a Boat project.",
+              });
+            }
+            const catalog = logicalProjectCatalogOption.value;
+            const project = (yield* catalog.list).find((candidate) => candidate.id === input.id);
+            if (project === undefined || project.configuration.archived)
+              return yield* new LogicalProjectError({ message: "Project is not available." });
+            if ("localProjectId" in input) {
+              if (!localSessionsEnabled)
+                return yield* new LogicalProjectError({ message: localSessionsDisabledMessage });
+              const local = yield* projectService
+                .getById(input.localProjectId)
+                .pipe(
+                  Effect.mapError(
+                    () => new LogicalProjectError({ message: "Could not read the local project." }),
+                  ),
+                );
+              if (Option.isNone(local))
+                return yield* new LogicalProjectError({ message: "Local project was not found." });
+              const identity = yield* repositoryIdentityResolver.resolve(
+                local.value.workspaceRoot,
+                { refresh: true },
+              );
+              if (
+                !LogicalProjectCatalog.matchesLogicalRepository(
+                  project.repository,
+                  identity,
+                  local.value.workspaceRoot,
+                )
+              )
+                return yield* new LogicalProjectError({
+                  message: "The checkout does not match this logical project.",
+                });
+              const checkout = {
+                environmentId: yield* serverEnvironment.getEnvironmentId,
+                projectId: local.value.id,
+                cwd: local.value.workspaceRoot,
+              };
+              if (
+                checkout.projectId !== ProjectId.make(project.id) ||
+                !project.checkouts.some(
+                  (binding) =>
+                    binding.environmentId === checkout.environmentId &&
+                    binding.projectId === checkout.projectId,
+                )
+              ) {
+                return yield* new LogicalProjectError({
+                  message: "Import this local checkout before using it in the project catalog.",
+                });
+              }
+              if (local.value.archivedAt != null)
+                return yield* new LogicalProjectError({
+                  message: "Unarchive the local checkout before opening it.",
+                });
+              return checkout;
+            }
+            if (boats.prepareProject === undefined)
+              return yield* new LogicalProjectError({
+                message: "Boat checkout preparation is unavailable.",
+              });
+            const managerEnvironmentId = yield* serverEnvironment.getEnvironmentId;
+            const checkout = yield* boats
+              .prepareProject(
+                input.machineId,
+                project,
+                project.checkouts
+                  .filter((checkout) => checkout.environmentId === managerEnvironmentId)
+                  .map((checkout) => checkout.projectId),
+              )
+              .pipe(
+                Effect.mapError((error) => new LogicalProjectError({ message: error.message })),
+              );
+            yield* catalog.bind(project.id, checkout);
+            if (Option.isSome(projectCredentialsOption)) {
+              const sync = Option.isSome(boatCredentialSyncOption)
+                ? boatCredentialSyncOption.value.syncPreparedProject
+                : undefined;
+              if (
+                sync === undefined ||
+                !(yield* sync(ProjectId.make(project.id), input.machineId, checkout.projectId))
+              ) {
+                return yield* new LogicalProjectError({
+                  message:
+                    "Could not verify project credentials on the Boat. Check Secrets on the managing server and try again.",
+                });
+              }
+            }
+            return checkout;
+          },
+        ),
         [WS_METHODS.subscribeBoats]: (_input) => boats.events,
         [WS_METHODS.subscribeBoatNotices]: (_input) => boats.notices,
         [WS_METHODS.sessionTransferPreflight]: (input) =>

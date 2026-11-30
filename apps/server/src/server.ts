@@ -66,6 +66,7 @@ import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as SessionTransferRepository from "./persistence/SessionTransferRepository.ts";
+import * as LogicalProjectCatalog from "./project/LogicalProjectCatalog.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import { makeAdmission, ServerAdmission } from "./serverAdmission.ts";
 import {
@@ -455,9 +456,10 @@ const layerPlatformServices = DocumentText.layer.pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, layerSpawner)),
 );
 
-const layerPersistence = SessionTransferRepository.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerConfig),
-);
+const layerPersistence = Layer.merge(
+  SessionTransferRepository.layer,
+  LogicalProjectCatalog.layer,
+).pipe(Layer.provideMerge(SqlitePersistence.layerConfig));
 const layerAdmission = Layer.effect(
   ServerAdmission,
   Effect.gen(function* () {

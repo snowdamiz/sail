@@ -221,6 +221,7 @@ pub struct MachineRuntime {
     /// Its T3 projects as last read, and those Sail Boat is adding.
     projects: Mutex<Vec<projects::MachineProject>>,
     adding: Mutex<Vec<projects::MachineProject>>,
+    preparing_project: tokio::sync::Mutex<()>,
 }
 
 fn watchdog_is_current(recorded: &str, revision: &str) -> bool {
@@ -253,6 +254,7 @@ impl MachineRuntime {
             save_failure: Mutex::new(None),
             projects: Mutex::new(Vec::new()),
             adding: Mutex::new(Vec::new()),
+            preparing_project: tokio::sync::Mutex::new(()),
         };
         if let Some(shell) = shell {
             this.set_projects_from(&shell);

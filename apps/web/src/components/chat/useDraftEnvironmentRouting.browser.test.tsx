@@ -24,6 +24,7 @@ import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
+import { selectDraftCheckout } from "./draftCheckoutSelection";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
@@ -174,6 +175,40 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
     </>
   );
 }
+
+it("pins an explicitly selected Boat and keeps multi-model and workspace selections when retargeting", () => {
+  const { a, b, draftId, input, store } = setup();
+  const projectId = input.draftThread!.projectId;
+  const threadId = input.draftThread!.threadId;
+  const selections = ["model-a", "model-b"].map((model) =>
+    createModelSelection(ProviderInstanceId.make("codex"), model),
+  );
+  const sourceSelections = draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(a, threadId)));
+  const targetSelections = draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(b, threadId)));
+  appAtomRegistry.set(sourceSelections, selections);
+  appAtomRegistry.set(targetSelections, null);
+  store.setDraftThreadContext(draftId, {
+    branch: "main",
+    envMode: "worktree",
+    environmentSelection: "auto",
+    loadBalancedEnvironmentId: a,
+  });
+  const original = scopeProjectRef(a, projectId);
+  expect(selectDraftCheckout(draftId, original, original)).toBe(true);
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentSelection: "manual",
+    loadBalancedEnvironmentId: null,
+  });
+  expect(selectDraftCheckout(draftId, original, scopeProjectRef(b, projectId))).toBe(true);
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentId: b,
+    branch: "main",
+    envMode: "worktree",
+    environmentSelection: "manual",
+  });
+  expect(appAtomRegistry.get(targetSelections)).toEqual(selections);
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+});
 
 it("refreshes a stored automatic choice before sending an unsent draft", async () => {
   const { a, b, draftId, input, store } = setup();

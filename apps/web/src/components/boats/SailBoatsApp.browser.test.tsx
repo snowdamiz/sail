@@ -24,10 +24,13 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
+import type { EnvironmentPresentation } from "../../state/environments";
 import { BoatAccessContext } from "./access";
+import { BoatSessionPickerDialog } from "./BoatSessionPickerDialog";
 import { useMachineDetails } from "./api";
 import { AgentNames } from "./components/AgentLogos";
 import { useSecsLeft } from "./components/common";
+import { suggestName } from "./machine";
 import type { MachineView, UiState } from "./types";
 
 class MockBoatInvokeError extends Schema.TaggedError<
@@ -49,11 +52,24 @@ const state = vi.hoisted(() => ({
   retryNow: vi.fn(),
   openExternal: vi.fn(async (_url: string) => undefined),
   pairFromLink: vi.fn(async (_url: string) => "paired" as const),
+  connected: [] as EnvironmentPresentation[],
 }));
+
+vi.mock(import("../../state/environments"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useEnvironments: () => {
+      const result = actual.useEnvironments();
+      return { ...result, environments: [...result.environments, ...state.connected] };
+    },
+  };
+});
 
 vi.mock(import("../../state/boats"), async (original) => ({
   ...(await original()),
   boatsEnvironment: {
+    ...(await original()).boatsEnvironment,
     view: (({ environmentId }: { environmentId: EnvironmentId }) =>
       state.remoteViews.get(environmentId) ?? state.view) as never,
     invoke: {
@@ -246,6 +262,7 @@ function setup(input: {
   state.openExternal.mockClear();
   state.pairFromLink.mockClear();
   state.retryNow.mockClear();
+  state.connected = [];
 }
 
 function mount() {
@@ -868,6 +885,156 @@ it("validates machine names, selects a size, and creates a machine from NewMachi
     }),
   );
   await expect.element(screen.getByRole("button", { name: "Details for dory" })).toBeVisible();
+});
+
+it("lets a session choose its Boat size before creating a machine and shows creation progress", async () => {
+  const initial = uiState({
+    sizes: [
+      { id: "default", spec: "4 vCPU · 8 GB", hourly: 0.036 },
+      { id: "large", spec: "8 vCPU · 16 GB", hourly: 0.072 },
+    ],
+  });
+  setup({ state: initial });
+  const creation = Promise.withResolvers<{ data: null }>();
+  state.replies.create_machine = creation.promise;
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={LOCAL_ENVIRONMENT}
+        canCreateForProject
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    </RegistryContext.Provider>,
+    { router: "/boats" },
+  );
+  await expect.element(screen.getByRole("heading", { name: "Run on Boat" })).toBeVisible();
+  expect(state.invoked).toEqual([]);
+  await userEvent.click(screen.getByText("large", { exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "Create new Boat" }));
+  await expect.element(screen.getByText("Creating Boat…")).toBeVisible();
+  const launched = state.invoked.find((input) => input.command === "create_machine");
+  expect(launched).toEqual({
+    command: "create_machine",
+    args: { name: expect.any(String), size: "large", projects: [] },
+  });
+  const name = suggestName([]);
+  const creating = machine({ name, state: "creating", size: "large", detail: "Installing Sail" });
+  publish({ ...initial, machines: [creating] });
+  await expect.element(screen.getByText("Installing Sail")).toBeVisible();
+  publish({ ...initial, machines: [{ ...creating, state: "idle", detail: "Idle" }] });
+  creation.resolve({ data: null });
+  await expect.element(screen.getByRole("button", { name: "Connect Boat" })).toBeEnabled();
+});
+
+it("offers a matching sleeping Boat instead of requiring another machine", async () => {
+  const initial = uiState({
+    machines: [machine({ name: "skiff", state: "asleep", detail: "Asleep" })],
+  });
+  setup({ state: initial });
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={LOCAL_ENVIRONMENT}
+        canCreateForProject
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    </RegistryContext.Provider>,
+    { router: "/boats" },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Use skiff" }));
+  expect(state.invoked).toEqual([]);
+  await userEvent.click(screen.getByRole("button", { name: "Wake Boat" }));
+  await vi.waitFor(() =>
+    expect(state.invoked).toEqual([{ command: "wake_machine", args: { id: "m-1" } }]),
+  );
+  publish({ ...initial, machines: [machine({ name: "skiff", state: "idle" })] });
+  await expect.element(screen.getByRole("button", { name: "Connect Boat" })).toBeEnabled();
+});
+
+it("blocks paid creation without project setup permission and allows keyboard cancellation", async () => {
+  setup({
+    state: uiState({
+      sizes: [
+        { id: "default", spec: "4 vCPU · 8 GB", hourly: 0.036 },
+        { id: "large", spec: "8 vCPU · 16 GB", hourly: 0.072 },
+      ],
+    }),
+  });
+  const onClose = vi.fn();
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={LOCAL_ENVIRONMENT}
+        canCreateForProject={false}
+        onClose={onClose}
+        onSelect={vi.fn()}
+      />
+    </RegistryContext.Provider>,
+    { router: "/boats" },
+  );
+  const large = screen.getByRole("radio", { name: /large/ });
+  await userEvent.click(screen.getByText("default", { exact: true }));
+  await userEvent.keyboard("{ArrowRight}");
+  await expect.element(large).toBeChecked();
+  await expect.element(screen.getByRole("button", { name: "Create new Boat" })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(state.invoked).toEqual([]);
+});
+
+it("keeps a selected existing Boat available to retry after preparation fails", async () => {
+  const boat = EnvironmentId.make("connected-boat");
+  setup({
+    state: uiState({ machines: [machine({ name: "skiff", environmentId: boat, paired: true })] }),
+    machineEnvironment: boat,
+  });
+  state.connected = [
+    {
+      environmentId: boat,
+      label: "skiff",
+      displayUrl: null,
+      relayManaged: false,
+      entry: {
+        target: new BearerConnectionTarget({
+          environmentId: boat,
+          label: "skiff",
+          connectionId: "boat-connection",
+        }),
+        profile: Option.none(),
+        enabled: true,
+      },
+      connection: { phase: "connected", error: null, traceId: null },
+      refusedRouteIds: [],
+      serverConfig: null,
+    },
+  ];
+  const onSelect = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Project preparation failed"))
+    .mockResolvedValueOnce(undefined);
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={LOCAL_ENVIRONMENT}
+        canCreateForProject
+        onClose={vi.fn()}
+        onSelect={onSelect}
+      />
+    </RegistryContext.Provider>,
+    { router: "/boats" },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Use skiff" }));
+  await expect.element(screen.getByRole("alert")).toHaveTextContent("Project preparation failed");
+  const retry = screen.getByRole("button", { name: "Use this Boat" });
+  await expect.element(retry).toBeEnabled();
+  await userEvent.click(retry);
+  await vi.waitFor(() => expect(onSelect).toHaveBeenCalledTimes(2));
+  expect(onSelect).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: "m-1", environmentId: boat }),
+  );
+  expect(state.invoked).toEqual([]);
 });
 
 it("closes the Stay awake menu on first Escape before navigating back on second Escape", async () => {

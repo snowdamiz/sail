@@ -19,6 +19,7 @@ import { PeerLinkLinkPairingInput } from "./peerLink.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 import { ClientPreferencesWrite } from "./settings.ts";
+import { LogicalProjectRegisterInput } from "./projectCatalog.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -70,6 +71,9 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.sourceControlSignInWait]: AuthSettingsWriteScope,
   [WS_METHODS.sourceControlSignInCancel]: AuthSettingsWriteScope,
   [WS_METHODS.projectCloneStart]: AuthSourceControlWriteScope,
+  [WS_METHODS.logicalProjectsRegister]: AuthOrchestrationOperateScope,
+  [WS_METHODS.logicalProjectsUpdate]: AuthSettingsWriteScope,
+  [WS_METHODS.logicalProjectsPrepare]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectCloneCancel]: AuthSourceControlWriteScope,
   [WS_METHODS.projectCloneRetry]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsPull]: AuthSourceControlWriteScope,
@@ -130,6 +134,7 @@ const isClientPreferencesUpdate = Schema.is(
   Schema.Struct({ patch: Schema.Struct({ writeClientPreferences: ClientPreferencesWrite }) }),
 );
 const decodeBoatInvoke = Schema.decodeUnknownSync(BoatInvokeInput);
+const decodeLogicalProjectRegister = Schema.decodeUnknownSync(LogicalProjectRegisterInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -164,6 +169,24 @@ export function clientRpcRequiredScopes(
   }
   if (method === WS_METHODS.boatsInvoke && input !== undefined) {
     return [BOAT_COMMAND_SCOPES[decodeBoatInvoke(input).command]];
+  }
+  if (method === WS_METHODS.logicalProjectsUpdate) {
+    return [AuthSettingsWriteScope, AuthTerminalOperateScope];
+  }
+  if (
+    method === WS_METHODS.logicalProjectsRegister &&
+    input !== undefined &&
+    decodeLogicalProjectRegister(input).sourceProjectId !== undefined
+  ) {
+    return [
+      AuthOrchestrationOperateScope,
+      AuthSettingsWriteScope,
+      AuthProvidersManageScope,
+      AuthTerminalOperateScope,
+    ];
+  }
+  if (method === WS_METHODS.logicalProjectsPrepare) {
+    return [AuthOrchestrationOperateScope, AuthSourceControlWriteScope];
   }
   if (method === WS_METHODS.guestShareCreate) {
     return [AuthAccessWriteScope, AuthOrchestrationReadScope];

@@ -511,6 +511,14 @@ import {
 import { VcsError } from "./vcs.ts";
 import { BoatError, BoatEvent, BoatInvokeInput, BoatInvokeResult, BoatNotice } from "./boat.ts";
 import {
+  LogicalProject,
+  LogicalProjectError,
+  LogicalProjectRegisterInput,
+  LogicalProjectUpdateInput,
+  LogicalProjectPrepareInput,
+  PreparedLogicalProjectCheckout,
+} from "./projectCatalog.ts";
+import {
   SessionTransferAbortInput,
   SessionTransferAbortResult,
   SessionTransferCancelInput,
@@ -636,6 +644,10 @@ export const WS_METHODS = {
   deviceAction: "device.action",
 
   boatsInvoke: "boats.invoke",
+  logicalProjectsList: "logicalProjects.list",
+  logicalProjectsRegister: "logicalProjects.register",
+  logicalProjectsUpdate: "logicalProjects.update",
+  logicalProjectsPrepare: "logicalProjects.prepare",
 
   sessionTransferPreflight: "sessionTransfer.preflight",
   sessionTransferStart: "sessionTransfer.start",
@@ -2205,6 +2217,27 @@ const WsBoatsInvokeRpc = Rpc.make(WS_METHODS.boatsInvoke, {
   error: Schema.Union([BoatError, EnvironmentAuthorizationError]),
 });
 
+const WsLogicalProjectsListRpc = Rpc.make(WS_METHODS.logicalProjectsList, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(LogicalProject),
+  error: Schema.Union([LogicalProjectError, EnvironmentAuthorizationError]),
+});
+const WsLogicalProjectsRegisterRpc = Rpc.make(WS_METHODS.logicalProjectsRegister, {
+  payload: LogicalProjectRegisterInput,
+  success: LogicalProject,
+  error: Schema.Union([LogicalProjectError, EnvironmentAuthorizationError]),
+});
+const WsLogicalProjectsUpdateRpc = Rpc.make(WS_METHODS.logicalProjectsUpdate, {
+  payload: LogicalProjectUpdateInput,
+  success: LogicalProject,
+  error: Schema.Union([LogicalProjectError, EnvironmentAuthorizationError]),
+});
+const WsLogicalProjectsPrepareRpc = Rpc.make(WS_METHODS.logicalProjectsPrepare, {
+  payload: LogicalProjectPrepareInput,
+  success: PreparedLogicalProjectCheckout,
+  error: Schema.Union([LogicalProjectError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeBoatsRpc = Rpc.make(WS_METHODS.subscribeBoats, {
   payload: Schema.Struct({}),
   success: BoatEvent,
@@ -2927,6 +2960,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsDeviceActionRpc,
   WsSubscribeDeviceStateRpc,
   WsBoatsInvokeRpc,
+  WsLogicalProjectsListRpc,
+  WsLogicalProjectsRegisterRpc,
+  WsLogicalProjectsUpdateRpc,
+  WsLogicalProjectsPrepareRpc,
   WsSubscribeBoatsRpc,
   WsSubscribeBoatNoticesRpc,
   WsSessionTransferPreflightRpc,
