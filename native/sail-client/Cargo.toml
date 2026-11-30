@@ -19,6 +19,10 @@ name = "terminal_input"
 required-features = ["ghostty-native"]
 
 [[example]]
+name = "terminal_selection_view"
+required-features = ["ghostty-native"]
+
+[[example]]
 name = "terminal_snapshot"
 required-features = ["ghostty-native"]
 

@@ -192,6 +192,16 @@ int32_t sail_ghostty_viewport_active(SailGhostty *engine, bool *active) {
     return ghostty_terminal_get(engine->terminal, GHOSTTY_TERMINAL_DATA_VIEWPORT_ACTIVE, active);
 }
 
+int32_t sail_ghostty_viewport_to_screen(SailGhostty *engine, uint16_t col, uint32_t row,
+                                       uint32_t *values) {
+    GhosttyGridRef ref = {0};
+    TRY(point_ref(engine, GHOSTTY_POINT_TAG_VIEWPORT, col, row, &ref));
+    GhosttyPointCoordinate point = {0};
+    TRY(ghostty_terminal_point_from_grid_ref(engine->terminal, &ref, GHOSTTY_POINT_TAG_SCREEN, &point));
+    values[0] = point.x; values[1] = point.y;
+    return GHOSTTY_SUCCESS;
+}
+
 int32_t sail_ghostty_set_selection(SailGhostty *engine, uint32_t tag,
                                   uint16_t start_col, uint32_t start_row,
                                   uint16_t end_col, uint32_t end_row) {

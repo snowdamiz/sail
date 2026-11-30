@@ -387,6 +387,12 @@ unsafe extern "C" {
     fn sail_ghostty_scroll_to_bottom(engine: *mut c_void);
     fn sail_ghostty_scrollbar(engine: *mut c_void, values: *mut u64) -> i32;
     fn sail_ghostty_viewport_active(engine: *mut c_void, active: *mut bool) -> i32;
+    fn sail_ghostty_viewport_to_screen(
+        engine: *mut c_void,
+        col: u16,
+        row: u32,
+        values: *mut u32,
+    ) -> i32;
     fn sail_ghostty_set_selection(
         engine: *mut c_void,
         tag: u32,
@@ -501,6 +507,17 @@ impl NativeTerminal {
             total: values[0],
             offset: values[1],
             len: values[2],
+        })
+    }
+
+    pub fn viewport_to_screen(&self, at: TerminalPoint) -> Result<TerminalPoint, TerminalError> {
+        let mut values = [0_u32; 2];
+        checked("viewport point", unsafe {
+            sail_ghostty_viewport_to_screen(self.engine.as_ptr(), at.x, at.y, values.as_mut_ptr())
+        })?;
+        Ok(TerminalPoint {
+            x: u16::try_from(values[0]).map_err(|_| invalid("screen column"))?,
+            y: values[1],
         })
     }
 

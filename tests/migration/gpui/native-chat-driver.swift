@@ -266,6 +266,15 @@ func run() throws {
                 try typeText(text, to: running)
                 emit(["ok": true])
 
+            case "press_copy":
+                guard let expected = req["expectedClipboard"] as? String else {
+                    throw DriverError("press_copy requires expectedClipboard")
+                }
+                try checkClipboardWrite(expected) {
+                    try sendKey(kVK_ANSI_C, to: running, flags: .maskCommand)
+                }
+                emit(["ok": true])
+
             case "press_enter":
                 try sendKey(kVK_Return, to: running)
                 emit(["ok": true])
@@ -372,7 +381,7 @@ func run() throws {
                     throw DriverError("Could not create scroll event")
                 }
                 event.location = point
-                event.postToPid(pid)
+                event.post(tap: .cghidEventTap)
                 emit(["ok": true])
 
             case "drag_pointer":
@@ -388,12 +397,14 @@ func run() throws {
                 }
                 try activateAndWait(running)
                 let flags: CGEventFlags = req["shift"] as? Bool == true ? .maskShift : []
+                let clickCount = req["clickCount"] as? Int ?? 1
+                guard (1...3).contains(clickCount) else { throw DriverError("Invalid click count") }
                 func postPointer(_ type: CGEventType, _ at: CGPoint) throws {
                     guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else {
                         throw DriverError("Could not create pointer event")
                     }
                     event.flags = flags
-                    event.setIntegerValueField(.mouseEventClickState, value: 1)
+                    event.setIntegerValueField(.mouseEventClickState, value: Int64(clickCount))
                     event.post(tap: .cghidEventTap)
                 }
                 try postPointer(.mouseMoved, start)
@@ -423,6 +434,15 @@ func run() throws {
                     throw DriverError("Could not create mouse move event")
                 }
                 event.post(tap: .cghidEventTap)
+                emit(["ok": true])
+
+            case "assert_ax_label":
+                guard let expected = req["label"] as? String else {
+                    throw DriverError("assert_ax_label requires a label")
+                }
+                _ = try waitFor("fixture accessibility label", timeoutSec: 3) {
+                    descendants(window).first(where: { axName($0) == expected })
+                }
                 emit(["ok": true])
 
             case "ax_dump":
