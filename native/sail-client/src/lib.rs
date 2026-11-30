@@ -16,6 +16,7 @@ pub mod notifications;
 pub mod palette;
 pub mod persistence;
 mod sampled_svg;
+pub mod source_control;
 pub mod source_editor;
 pub mod state;
 pub mod terminal;

@@ -34,6 +34,8 @@ pub struct WorkspaceTreeView {
     rows: Rc<Vec<TreeRow>>,
     palette: ThemePalette,
     selected_file: Option<String>,
+    hovered: Option<String>,
+    tree_hovered: bool,
 }
 
 impl WorkspaceTreeView {
@@ -48,11 +50,21 @@ impl WorkspaceTreeView {
             rows,
             palette,
             selected_file,
+            hovered: None,
+            tree_hovered: false,
         }
     }
 
     pub fn visible_row_count(&self) -> usize {
         self.rows.len()
+    }
+
+    pub fn guides_visible(&self) -> bool {
+        self.tree_hovered
+    }
+
+    pub fn hovered_path(&self) -> Option<&str> {
+        self.hovered.as_deref()
     }
 
     pub fn selected_file(&self) -> Option<&str> {
@@ -83,8 +95,32 @@ impl WorkspaceTreeView {
         self.refresh(cx);
     }
 
+    fn set_tree_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if self.tree_hovered != hovered {
+            self.tree_hovered = hovered;
+            cx.notify();
+        }
+    }
+
+    fn set_hover(&mut self, path: &str, hovered: bool, cx: &mut Context<Self>) {
+        if hovered && self.hovered.as_deref() != Some(path) {
+            self.hovered = Some(path.to_owned());
+            cx.notify();
+        } else if !hovered && self.hovered.as_deref() == Some(path) {
+            self.hovered = None;
+            cx.notify();
+        }
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rows = Rc::new(self.tree.visible_rows());
+        if self
+            .hovered
+            .as_ref()
+            .is_some_and(|path| !self.rows.iter().any(|row| &row.path == path))
+        {
+            self.hovered = None;
+        }
         cx.notify();
     }
 }
@@ -202,14 +238,57 @@ fn shape_paint(
     width
 }
 
+fn paint_guides(
+    depth: usize,
+    bounds: Bounds<Pixels>,
+    palette: ThemePalette,
+    window: &mut Window,
+    cx: &gpui::App,
+) {
+    let scale = window.scale_factor();
+    let offset = sticky_layer_paint_offset(bounds.left(), scale);
+    let layer_left =
+        px(((bounds.left().as_f32() - ITEM_MARGIN + offset.as_f32()) * scale).round() / scale);
+    let base = contrast_text_color(palette, true).opacity(0.75);
+    #[cfg(target_os = "macos")]
+    let compositor = window
+        .display(cx)
+        .and_then(|d| gpui_apple::DisplaySampleCompositor::for_display(d.id()));
+    #[cfg(not(target_os = "macos"))]
+    let _ = cx;
+    for level in 0..depth {
+        let local = ITEM_MARGIN + ICON_LEFT + 7.5 + INDENT * level as f32;
+        let left = (layer_left.as_f32() + (local * scale).round() / scale - 0.25) * scale;
+        let right = left + scale;
+        for col in left.floor() as i32..right.ceil() as i32 {
+            let coverage = (right.min(col as f32 + 1.) - left.max(col as f32)).clamp(0., 1.);
+            let color = base.opacity(0.25 * coverage);
+            #[cfg(target_os = "macos")]
+            let color = compositor
+                .and_then(|compositor| compositor.resolve(base, [0.25 * coverage; 4], None))
+                .unwrap_or(color);
+            window.paint_quad(gpui::fill(
+                Bounds::new(
+                    point(px(col as f32 / scale), bounds.top()),
+                    size(px(1. / scale), bounds.size.height),
+                ),
+                color,
+            ));
+        }
+    }
+}
+
 fn row_surface(
     row: &TreeRow,
     palette: ThemePalette,
     view: Entity<WorkspaceTreeView>,
+    hovered: bool,
+    show_guides: bool,
 ) -> AnyElement {
     let ident: gpui::SharedString = format!("tree:{}", row.path).into();
     let label = row.segments.join(" / ");
     let selected = row.is_selected;
+    let depth = row.depth;
     let (icon_path, icon_color) = file_icon(row, palette);
     let icon_x = ICON_LEFT
         + INDENT * row.depth as f32
@@ -228,6 +307,15 @@ fn row_surface(
     let segments = row.segments.clone();
     let icon_hsla: Hsla = rgb(icon_color).into();
     let action_row = row.clone();
+    let hover_view = view.clone();
+    let hover_path = row.path.clone();
+    let highlight = if selected {
+        Some(contrast_text_color(palette, false).opacity(0.12))
+    } else if hovered {
+        Some(gpui::Hsla::from(rgb(0x009fff)).opacity(if palette.is_dark { 0.1 } else { 0.08 }))
+    } else {
+        None
+    };
     let mut item = div()
         .id(ident)
         .role(Role::TreeItem)
@@ -239,14 +327,10 @@ fn row_surface(
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| this.activate(&action_row, cx));
+        })
+        .on_hover(move |hovered, _, cx| {
+            hover_view.update(cx, |this, cx| this.set_hover(&hover_path, *hovered, cx));
         });
-    if !selected {
-        item = item.hover(|style| {
-            style
-                .bg(contrast_text_color(palette, false).opacity(0.07))
-                .rounded(px(6.))
-        });
-    }
     let paint_icon = row.kind == EntryKind::File || row.has_children;
     let icon_color = if row.ignored {
         icon_hsla.opacity(0.5)
@@ -257,13 +341,11 @@ fn row_surface(
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
-                if selected {
-                    crate::css_paint::rounded_fill(
-                        bounds,
-                        px(6.),
-                        contrast_text_color(palette, false).opacity(0.12),
-                        window,
-                    );
+                if let Some(highlight) = highlight {
+                    crate::css_paint::rounded_fill(bounds, px(6.), highlight, window);
+                }
+                if show_guides {
+                    paint_guides(depth, bounds, palette, window, cx);
                 }
                 if paint_icon {
                     let scale = window.scale_factor();
@@ -282,12 +364,8 @@ fn row_surface(
                         layer_left + px((local * scale).round() / scale + nudge),
                         bounds.top() + px(icon_y),
                     );
-                    let backdrop = selected.then(|| {
-                        (
-                            rgb(palette.bg_canvas).into(),
-                            contrast_text_color(palette, false).opacity(0.12),
-                        )
-                    });
+                    let backdrop =
+                        highlight.map(|highlight| (rgb(palette.bg_canvas).into(), highlight));
                     crate::sampled_svg::paint(
                         icon_path,
                         icon_origin,
@@ -355,12 +433,18 @@ impl Render for WorkspaceTreeView {
         let rows = self.rows.clone();
         let view = cx.entity();
         let palette = self.palette;
+        let hovered = self.hovered.clone();
+        let show_guides = self.tree_hovered;
+        let tree_hover_view = view.clone();
         let mut surface = div()
             .id("workspace-tree")
             .size_full()
             .bg(rgb(palette.bg_canvas))
             .role(Role::Tree)
-            .aria_label("Workspace files");
+            .aria_label("Workspace files")
+            .on_hover(move |hovered, _, cx| {
+                tree_hover_view.update(cx, |this, cx| this.set_tree_hover(*hovered, cx))
+            });
         if rows.is_empty() && !self.tree.query().is_empty() {
             surface = surface.child(
                 div()
@@ -374,7 +458,15 @@ impl Render for WorkspaceTreeView {
             surface = surface.child(
                 uniform_list("workspace-tree-rows", rows.len(), move |range, _, _| {
                     range
-                        .map(|index| row_surface(&rows[index], palette, view.clone()))
+                        .map(|index| {
+                            row_surface(
+                                &rows[index],
+                                palette,
+                                view.clone(),
+                                hovered.as_deref() == Some(rows[index].path.as_str()),
+                                show_guides,
+                            )
+                        })
                         .collect::<Vec<_>>()
                 })
                 .size_full(),

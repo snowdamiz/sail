@@ -23,6 +23,13 @@ fn main() -> anyhow::Result<()> {
             let selected = self.tree.read(cx).selected_file().unwrap_or("(none)");
             let label = format!("Selected file: {selected}");
             let row_count = format!("Visible rows: {}", self.tree.read(cx).visible_row_count());
+            let hover = self.tree.read(cx).hovered_path().unwrap_or("(none)");
+            let guides = if self.tree.read(cx).guides_visible() {
+                "shown"
+            } else {
+                "hidden"
+            };
+            let tree_receipt = format!("{row_count}; Hovered row: {hover}; Guides: {guides}");
             div()
                 .size_full()
                 .bg(rgb(0))
@@ -49,7 +56,7 @@ fn main() -> anyhow::Result<()> {
                     div()
                         .id("row-count-receipt")
                         .role(Role::Label)
-                        .aria_label(row_count.clone())
+                        .aria_label(tree_receipt)
                         .text_color(rgb(0xf5f5f5))
                         .child(row_count),
                 )

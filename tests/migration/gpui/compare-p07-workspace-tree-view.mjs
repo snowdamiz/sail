@@ -46,10 +46,22 @@ const normalize = (captures, windowSize, crop, dest) =>
     dest,
     ...captures,
   ]);
-const states = ["collapsed", "expanded", "selected", "folder-collapsed", "folder-reopened"];
+const states = [
+  "collapsed",
+  "folder-hover",
+  "expanded",
+  "file-hover",
+  "file-hover-repeat",
+  "selected",
+  "folder-collapsed",
+  "folder-reopened",
+];
 const rowCounts = {
   collapsed: 7,
+  "folder-hover": 7,
   expanded: 10,
+  "file-hover": 10,
+  "file-hover-repeat": 10,
   selected: 10,
   "folder-collapsed": 7,
   "folder-reopened": 10,
@@ -125,6 +137,12 @@ try {
     for(const [key,value] of Object.entries(pierreTreeStyle('dark'))) host.style.setProperty(key==='colorScheme'?'color-scheme':key,value);
     return true;
   })()`);
+  const settleGuides = async () => {
+    await command("Page.captureScreenshot", { format: "png", fromSurface: true });
+    await evaluate(
+      `(async()=>{const root=${overlayReference}.wrapper.firstElementChild.shadowRoot;const guides=[...root.querySelectorAll('[data-item-section="spacing-item"]')];await Promise.all(guides.flatMap(g=>g.getAnimations().map(animation=>animation.finished)));return true;})()`,
+    );
+  };
   for (const state of states) {
     if (state === "expanded")
       await evaluate(
@@ -138,19 +156,39 @@ try {
       );
     if (state === "folder-reopened")
       await evaluate(`${overlayReference}.model.getItem('src/').expand()`);
-    await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 500, y: 700 });
+    if (state === "file-hover-repeat") {
+      await command("Input.dispatchMouseEvent", { type: "mouseMoved", x: 500, y: 700 });
+      await settleGuides();
+    }
+    const hoverIndex = state === "folder-hover" ? 2 : state.startsWith("file-hover") ? 5 : null;
+    await command(
+      "Input.dispatchMouseEvent",
+      hoverIndex === null
+        ? { type: "mouseMoved", x: 500, y: 700 }
+        : { type: "mouseMoved", x: 300, y: 100 + hoverIndex * 24 + 12 },
+    );
+    await settleGuides();
     const frame = await command("Page.captureScreenshot", { format: "png", fromSurface: true });
     NodeFS.writeFileSync(
       NodePath.join(out, `${state}-electron-cdp.png`),
       Buffer.from(frame.data, "base64"),
     );
     const geometry = await evaluate(
-      `(()=>{const root=${overlayReference}.wrapper.firstElementChild;const rows=[...root.shadowRoot.querySelectorAll('button[data-type=item]')];return {rootFont:getComputedStyle(document.documentElement).fontSize,host:{rect:root.getBoundingClientRect().toJSON(),style:root.getAttribute('style')},rows:rows.map(row=>({label:row.getAttribute('aria-label'),rect:row.getBoundingClientRect().toJSON(),font:getComputedStyle(row).font,fontSize:getComputedStyle(row).fontSize,lineHeight:getComputedStyle(row).lineHeight,padding:getComputedStyle(row).padding,background:getComputedStyle(row).backgroundColor}))}})()`,
+      `(()=>{const root=${overlayReference}.wrapper.firstElementChild;const rows=[...root.shadowRoot.querySelectorAll('button[data-type=item]')];return {rootFont:getComputedStyle(document.documentElement).fontSize,guides:[...root.shadowRoot.querySelectorAll('[data-item-section=\"spacing-item\"]')].map(g=>({rect:g.getBoundingClientRect().toJSON(),opacity:Number(getComputedStyle(g).opacity)})),host:{rect:root.getBoundingClientRect().toJSON(),style:root.getAttribute('style')},rows:rows.map(row=>({label:row.getAttribute('aria-label'),rect:row.getBoundingClientRect().toJSON(),font:getComputedStyle(row).font,fontSize:getComputedStyle(row).fontSize,lineHeight:getComputedStyle(row).lineHeight,padding:getComputedStyle(row).padding,background:getComputedStyle(row).backgroundColor,hovered:row.matches(":hover"),iconColor:getComputedStyle(row.querySelector("svg")??row).color}))}})()`,
     );
     NodeAssert.equal(
       geometry.rows.length,
       rowCounts[state],
       `Unexpected Electron tree rows in ${state}`,
+    );
+    NodeAssert.deepEqual(
+      geometry.rows.flatMap((row, index) => (row.hovered ? [index] : [])),
+      hoverIndex === null ? [] : [hoverIndex],
+      `Unexpected Electron hover state in ${state}`,
+    );
+    NodeAssert.ok(
+      geometry.guides.every((guide) => guide.opacity === (hoverIndex === null ? 0 : 0.75)),
+      "Indent-guide animation must settle",
     );
     NodeAssert.ok(
       geometry.rows.every((row) => row.rect.height === 24),
@@ -199,10 +237,19 @@ async function candidate(initiallyExpanded, action) {
     NodeAssert.ok(response.ok, response.error || `Driver rejected ${req.cmd}`);
     return response;
   }
-  async function capture(state, selected) {
+  async function capture(state, selected, hovered = null) {
     await send({ cmd: "assert_ax_label", label: `Selected file: ${selected ?? "(none)"}` });
-    await send({ cmd: "assert_ax_label", label: `Visible rows: ${rowCounts[state]}` });
-    await send({ cmd: "move_mouse", x: 150, y: 410 });
+    await send(
+      hovered === null
+        ? { cmd: "move_mouse", x: 150, y: 410 }
+        : { cmd: "move_mouse", x: 95, y: 48 + hovered * 24 + 12 },
+    );
+    const hoverPath =
+      state === "folder-hover" ? "src/" : state.startsWith("file-hover") ? "src/math.ts" : "(none)";
+    await send({
+      cmd: "assert_ax_label",
+      label: `Visible rows: ${rowCounts[state]}; Hovered row: ${hoverPath}; Guides: ${hovered === null ? "hidden" : "shown"}`,
+    });
     const captures = [0, 1, 2].map((i) => NodePath.join(out, `${state}-native-${i}.png`));
     for (const capture of captures) await send({ cmd: "capture", path: capture });
     const actual = NodePath.join(out, `${state}-native.png`);
@@ -255,9 +302,19 @@ async function candidate(initiallyExpanded, action) {
 }
 let error = null;
 try {
-  await candidate(false, async (_, capture) => capture("collapsed"));
+  await candidate(false, async (_, capture) => {
+    await capture("collapsed");
+    await capture("folder-hover", null, 2);
+  });
   await candidate(true, async (send, capture) => {
     await capture("expanded");
+    await capture("file-hover", null, 5);
+    await send({ cmd: "move_mouse", x: 150, y: 410 });
+    await send({
+      cmd: "assert_ax_label",
+      label: "Visible rows: 10; Hovered row: (none); Guides: hidden",
+    });
+    await capture("file-hover-repeat", null, 5);
     await send({ cmd: "drag_pointer", x: 95, y: 48 + 5 * 24 + 12, toX: 95, toY: 48 + 5 * 24 + 12 });
     await capture("selected", "src/math.ts");
     const folder = {
@@ -276,9 +333,43 @@ try {
   error = failure instanceof Error ? failure.message : String(failure);
   console.error(error);
 }
-const pass = error === null && results.length === states.length && results.every((r) => r.pass);
+const repeatability = [];
+if (error === null) {
+  for (const renderer of ["electron", "native"]) {
+    const audit = NodePath.join(out, `${renderer}-hover-repeatability`);
+    const comparison = NodeChildProcess.spawnSync(
+      args.python,
+      [
+        local("./region-parity.py"),
+        NodePath.join(out, `file-hover-${renderer}.png`),
+        NodePath.join(out, `file-hover-repeat-${renderer}.png`),
+        "--spec",
+        NodePath.join(out, "file-hover-spec.json"),
+        "--out",
+        audit,
+      ],
+      { encoding: "utf8", timeout: 30000 },
+    );
+    NodeAssert.ok(
+      [0, 1].includes(comparison.status),
+      comparison.stderr || "Repeatability check failed",
+    );
+    const report = JSON.parse(NodeFS.readFileSync(NodePath.join(audit, "report.json"), "utf8"));
+    repeatability.push({
+      renderer,
+      pass: comparison.status === 0 && report.pass,
+      differentPixels: report.frame.differentPixels,
+    });
+  }
+}
+const pass =
+  error === null &&
+  results.length === states.length &&
+  results.every((r) => r.pass) &&
+  repeatability.length === 2 &&
+  repeatability.every((r) => r.pass);
 NodeFS.writeFileSync(
   NodePath.join(out, "report.json"),
-  JSON.stringify({ pass, results, error }, null, 2) + "\n",
+  JSON.stringify({ pass, results, repeatability, error }, null, 2) + "\n",
 );
 if (!pass) process.exitCode = 1;
