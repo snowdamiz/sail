@@ -755,6 +755,7 @@ export const ServerConfig = Schema.Struct({
   secretRequestReferences: Schema.optionalKey(Schema.Boolean),
   projectCredentialBookmarks: Schema.optionalKey(Schema.Boolean),
   projectCredentialsSync: Schema.optionalKey(Schema.Boolean),
+  logicalProjectCatalog: Schema.optionalKey(Schema.Boolean),
   portableSecretProviderSync: Schema.optionalKey(Schema.Boolean),
   portableProviderAuthSync: Schema.optionalKey(Schema.Boolean),
   /** Whether at least one Boat machine is configured locally (computed passively without spawning sail-boatd). */

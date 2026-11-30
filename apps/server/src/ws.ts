@@ -86,6 +86,7 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
+  LogicalProjectError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
   ProviderAuthSyncError,
@@ -141,6 +142,7 @@ import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as BoatCredentialSync from "./boat/BoatCredentialSync.ts";
+import * as LogicalProjectCatalog from "./project/LogicalProjectCatalog.ts";
 import * as BoatProviderSync from "./boat/BoatProviderSync.ts";
 import * as ProviderAuthSync from "./provider/ProviderAuthSync.ts";
 import { boatRuntime } from "./cloud/boatLifecycle.ts";
@@ -1471,6 +1473,9 @@ export const layerWsRpc = (
       const projectCredentialsOption = yield* Effect.serviceOption(
         ProjectCredentials.ProjectCredentials,
       );
+      const logicalProjectCatalogOption = yield* Effect.serviceOption(
+        LogicalProjectCatalog.LogicalProjectCatalog,
+      );
       const boatCredentialSyncOption = yield* Effect.serviceOption(
         BoatCredentialSync.BoatCredentialSync,
       );
@@ -1964,6 +1969,7 @@ export const layerWsRpc = (
           secretRequestReferences: true,
           projectCredentialBookmarks: true,
           projectCredentialsSync: true,
+          logicalProjectCatalog: !isBoatServer && Option.isSome(logicalProjectCatalogOption),
           portableSecretProviderSync: !isBoatServer,
           portableProviderAuthSync: !isBoatServer,
           hasConfiguredBoats:
@@ -3715,6 +3721,62 @@ export const layerWsRpc = (
                   : Effect.void,
               ),
             ),
+        [WS_METHODS.logicalProjectsList]: () =>
+          isBoatServer
+            ? Effect.fail(new LogicalProjectError({ message: "Use the managing Sail server." }))
+            : Option.match(logicalProjectCatalogOption, {
+                onNone: () =>
+                  Effect.fail(
+                    new LogicalProjectError({ message: "The project catalog is unavailable." }),
+                  ),
+                onSome: (catalog) => catalog.list,
+              }),
+        [WS_METHODS.logicalProjectsRegister]: (input) =>
+          isBoatServer
+            ? Effect.fail(new LogicalProjectError({ message: "Use the managing Sail server." }))
+            : Option.match(logicalProjectCatalogOption, {
+                onNone: () =>
+                  Effect.fail(
+                    new LogicalProjectError({ message: "The project catalog is unavailable." }),
+                  ),
+                onSome: (catalog) => catalog.register(input),
+              }),
+        [WS_METHODS.logicalProjectsUpdate]: (input) =>
+          isBoatServer
+            ? Effect.fail(new LogicalProjectError({ message: "Use the managing Sail server." }))
+            : Option.match(logicalProjectCatalogOption, {
+                onNone: () =>
+                  Effect.fail(
+                    new LogicalProjectError({ message: "The project catalog is unavailable." }),
+                  ),
+                onSome: (catalog) => catalog.update(input),
+              }),
+        [WS_METHODS.logicalProjectsPrepare]: Effect.fn("LogicalProjects.prepare")(
+          function* (input) {
+            if (
+              isBoatServer ||
+              Option.isNone(logicalProjectCatalogOption) ||
+              boats.prepareProject === undefined
+            ) {
+              return yield* new LogicalProjectError({
+                message: "The managing Sail server cannot prepare a Boat project.",
+              });
+            }
+            const catalog = logicalProjectCatalogOption.value;
+            const project = (yield* catalog.list).find((candidate) => candidate.id === input.id);
+            if (project === undefined || project.configuration.archived)
+              return yield* new LogicalProjectError({ message: "Project is not available." });
+            const checkout = yield* boats
+              .prepareProject(input.machineId, project)
+              .pipe(
+                Effect.mapError((error) => new LogicalProjectError({ message: error.message })),
+              );
+            yield* catalog.bind(project.id, checkout);
+            if (Option.isSome(boatCredentialSyncOption))
+              yield* boatCredentialSyncOption.value.syncProject(ProjectId.make(project.id));
+            return checkout;
+          },
+        ),
         [WS_METHODS.subscribeBoats]: (_input) => boats.events,
         [WS_METHODS.subscribeBoatNotices]: (_input) => boats.notices,
         [WS_METHODS.sessionTransferPreflight]: (input) =>

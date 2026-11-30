@@ -2,7 +2,7 @@
 //! dialog (`AddProjectToMachineDialog.tsx`, `addProjectToMachine.ts`), so a project added from
 //! Sail Boat ends up exactly as one added in Sail.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A project in a T3 shell snapshot that can be cloned elsewhere: it has a git remote.
@@ -25,6 +25,57 @@ pub struct Project {
     pinned: bool,
     #[serde(skip)]
     updated_at: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectDescriptor {
+    pub id: String,
+    pub title: String,
+    pub remote_url: String,
+    pub repo_key: String,
+    pub subdirectory: String,
+}
+
+impl ProjectDescriptor {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        fn relative(path: &str) -> bool {
+            !path.contains(['\\', '\0'])
+                && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+        }
+        anyhow::ensure!(
+            [&self.id, &self.title, &self.remote_url].iter().all(|s| !s.trim().is_empty())
+                && relative(&self.repo_key)
+                && relative(&clone_directory_name(&self.remote_url))
+                && (self.subdirectory.is_empty() || relative(&self.subdirectory)),
+            "invalid project descriptor"
+        );
+        Ok(())
+    }
+
+    pub fn matches(&self, project: &Value) -> bool {
+        let Some(cwd) = project["workspaceRoot"].as_str() else { return false };
+        let Some(root) = project["repositoryIdentity"]["rootPath"].as_str() else { return false };
+        let expected = if self.subdirectory.is_empty() {
+            root.trim_end_matches('/').to_owned()
+        } else {
+            format!("{}/{}", root.trim_end_matches('/'), self.subdirectory)
+        };
+        project["repositoryIdentity"]["canonicalKey"].as_str() == Some(self.repo_key.as_str())
+            && cwd.trim_end_matches('/') == expected
+    }
+}
+
+impl From<&Project> for ProjectDescriptor {
+    fn from(project: &Project) -> Self {
+        Self {
+            id: project.id.clone(),
+            title: project.title.clone(),
+            remote_url: project.remote_url.clone(),
+            repo_key: project.repo_key.clone(),
+            subdirectory: project.subdirectory.clone(),
+        }
+    }
 }
 
 /// T3's `repositoryGroupingKeyOf`: what its sidebar groups checkouts by.
@@ -76,7 +127,7 @@ fn subdirectory(repository_root: Option<&str>, workspace_root: &str) -> String {
 /// Where the dialog clones to by default: `getCloneDestinationPath` of the target's
 /// `addProjectBaseDirectory` and the repository's folder (`<host>/<owner>/<repo>` with its ghq
 /// layout on, which is the repository key).
-pub fn clone_destination(target_settings: &Value, project: &Project) -> String {
+pub fn clone_destination(target_settings: &Value, project: &ProjectDescriptor) -> String {
     let base = target_settings["addProjectBaseDirectory"].as_str().unwrap_or_default().trim();
     let base = if base.is_empty() {
         "~/".to_owned()
@@ -169,7 +220,7 @@ mod tests {
 
     #[test]
     fn clones_where_t3_would() {
-        let p = project("git@github.com:you/kickstart.git");
+        let p = ProjectDescriptor::from(&project("git@github.com:you/kickstart.git"));
         assert_eq!(clone_destination(&json!({}), &p), "~/kickstart");
         assert_eq!(clone_destination(&json!({"addProjectBaseDirectory": "Dev"}), &p), "~/Dev/kickstart");
         assert_eq!(clone_destination(&json!({"addProjectBaseDirectory": "/srv/code/"}), &p), "/srv/code/kickstart");

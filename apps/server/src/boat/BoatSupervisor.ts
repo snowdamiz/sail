@@ -10,6 +10,8 @@ import {
   BoatNotice,
   BoatSignIn,
   EnvironmentId,
+  type LogicalProject,
+  PreparedLogicalProjectCheckout,
   type SyncedProjectCredentialEntry,
   type ProviderAuthSyncBundle,
 } from "@t3tools/contracts";
@@ -86,6 +88,21 @@ const CommandReply = Schema.Union([
   Schema.Struct({ ok: Schema.Literal(false), error: Schema.String }),
 ]);
 const decodeCommandReply = Schema.decodeUnknownEffect(CommandReply);
+const decodePreparedLogicalCheckout = Schema.decodeUnknownEffect(PreparedLogicalProjectCheckout);
+
+type PrepareProjectCommand = {
+  readonly command: "prepare_project";
+  readonly args: {
+    readonly id: string;
+    readonly project: {
+      readonly id: string;
+      readonly title: string;
+      readonly remoteUrl: string;
+      readonly repoKey: string;
+      readonly subdirectory: string;
+    };
+  };
+};
 
 export const BoatMachineProxyAccess = Schema.Struct({
   machineId: Schema.NonEmptyString,
@@ -267,6 +284,10 @@ export class BoatSupervisor extends Context.Service<
       input: BoatInvokeInput,
       client?: BoatClient,
     ) => Effect.Effect<BoatInvokeResult, BoatError>;
+    readonly prepareProject?: (
+      machineId: string,
+      project: LogicalProject,
+    ) => Effect.Effect<PreparedLogicalProjectCheckout, BoatError>;
     readonly syncProjectCredentials?: (input: {
       readonly machineId: string;
       readonly projectId: string;
@@ -639,7 +660,7 @@ const make = Effect.gen(function* () {
 
   const send = Effect.fn("BoatSupervisor.send")(function* (
     daemon: Daemon,
-    input: BoatInvokeInput,
+    input: BoatInvokeInput | PrepareProjectCommand,
     client: BoatClient | undefined,
   ) {
     const response = yield* httpClient
@@ -715,6 +736,44 @@ const make = Effect.gen(function* () {
         ...(reply.signIn ? { signIn: reply.signIn } : {}),
         ...(reply.openUrl ? { openUrl: reply.openUrl } : {}),
       } satisfies BoatInvokeResult;
+    },
+    withAdmission("root"),
+    Effect.catchTags({
+      ServerMaintenanceBusy: (cause) => new BoatError({ message: cause.message }),
+    }),
+  );
+
+  const prepareProject = Effect.fn("BoatSupervisor.prepareProject")(
+    function* (machineId: string, project: LogicalProject) {
+      const daemon = yield* Effect.flatten(ensureStarted);
+      const reply = yield* outlivingCaller(
+        send(
+          daemon,
+          {
+            command: "prepare_project",
+            args: {
+              id: machineId,
+              project: {
+                id: project.id,
+                title: project.configuration.title,
+                remoteUrl: project.repository.remoteUrl,
+                repoKey: project.repository.canonicalKey,
+                subdirectory: project.repository.relativePath,
+              },
+            },
+          },
+          undefined,
+        ),
+      );
+      if (!reply.ok)
+        return yield* new BoatError({
+          message: "Could not prepare the project on the selected Boat.",
+        });
+      return yield* decodePreparedLogicalCheckout(reply.data).pipe(
+        Effect.mapError(
+          () => new BoatError({ message: "Boat did not return a prepared checkout." }),
+        ),
+      );
     },
     withAdmission("root"),
     Effect.catchTags({
@@ -898,6 +957,7 @@ const make = Effect.gen(function* () {
 
   return BoatSupervisor.of({
     invoke,
+    prepareProject,
     syncProjectCredentials,
     syncProviderAuth,
     getMachineProxyAccess,

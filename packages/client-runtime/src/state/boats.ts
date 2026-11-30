@@ -5,6 +5,7 @@ import type { Atom } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
 
@@ -45,6 +46,22 @@ export function createBoatsEnvironmentAtoms<R, E>(
     invoke: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:boats:invoke",
       tag: WS_METHODS.boatsInvoke,
+    }),
+    logicalProjects: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:logical-projects:list",
+      tag: WS_METHODS.logicalProjectsList,
+    }),
+    registerLogicalProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:logical-projects:register",
+      tag: WS_METHODS.logicalProjectsRegister,
+    }),
+    updateLogicalProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:logical-projects:update",
+      tag: WS_METHODS.logicalProjectsUpdate,
+    }),
+    prepareLogicalProject: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:logical-projects:prepare",
+      tag: WS_METHODS.logicalProjectsPrepare,
     }),
   };
 }
