@@ -138,7 +138,8 @@ impl CodeLine {
 }
 
 use gpui::{
-    AvailableSpace, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    AvailableSpace, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
+    InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     SharedString, Size, Style, size,
 };
 use std::{
@@ -168,11 +169,242 @@ impl CodeRowStyle {
 }
 
 #[derive(Clone)]
+pub(crate) struct RowSelection {
+    pub(crate) state: crate::diff_selection::RecordedDiffSelection,
+    pub(crate) point: crate::diff_selection::SelectionPoint,
+    pub(crate) paint: Rc<SelectionPaint>,
+    pub(crate) comment: Option<CommentAction>,
+}
+
+pub(crate) type CommentAction = Rc<dyn Fn(&mut App)>;
+
+pub(crate) struct SelectionPaint {
+    gutter: gpui::Hsla,
+    code: gpui::Hsla,
+    number: gpui::Hsla,
+    accent: gpui::Hsla,
+    background: u32,
+}
+
+impl SelectionPaint {
+    pub(crate) fn new(palette: crate::theme::ThemePalette) -> Self {
+        let (gutter, code, number, accent) = crate::theme::selected_diff_colors(palette);
+        Self {
+            gutter,
+            code,
+            number,
+            accent,
+            background: palette.bg_canvas,
+        }
+    }
+}
+
+impl RowSelection {
+    pub(crate) fn style(&self, mut style: CodeRowStyle) -> CodeRowStyle {
+        if self.state.contains(self.point) {
+            style.gutter_bg = self.paint.gutter;
+            style.code_bg = self.paint.code;
+            style.number_fg = self.paint.number;
+            style.accent = Some(self.paint.accent);
+        }
+        style
+    }
+
+    pub(crate) fn hitbox(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<Hitbox> {
+        let visible = bounds.intersect(&window.content_mask().bounds);
+        (visible.size.width > px(0.) && visible.size.height > px(0.))
+            .then(|| window.insert_hitbox(bounds, HitboxBehavior::Normal))
+    }
+
+    fn utility_bounds(bounds: Bounds<Pixels>, gutter_width: Pixels, scale: f32) -> Bounds<Pixels> {
+        Bounds::new(
+            point(
+                bounds.left() + gutter_width - px(2.) - css_inline_width(px(CODE_ADVANCE), scale),
+                bounds.top(),
+            ),
+            size(px(CODE_LINE_HEIGHT), px(CODE_LINE_HEIGHT)),
+        )
+    }
+
+    pub(crate) fn paint_utility(
+        &self,
+        bounds: Bounds<Pixels>,
+        gutter_width: Pixels,
+        window: &mut Window,
+    ) {
+        if !self.state.utility_at(self.point) {
+            return;
+        }
+        let button = Self::utility_bounds(bounds, gutter_width, window.scale_factor());
+        let scale = window.scale_factor();
+        let snap = |v: Pixels| px((v.as_f32() * scale).round() / scale);
+        let button = Bounds::new(
+            point(snap(button.left()), snap(button.top())),
+            size(snap(button.size.width), snap(button.size.height)),
+        );
+        window.paint_quad(gpui::quad(
+            button,
+            px(4.),
+            gpui::rgb(0x009fff),
+            px(0.),
+            gpui::transparent_black(),
+            gpui::BorderStyle::default(),
+        ));
+        paint_sampled_plus(button.center(), scale, self.paint.background, window);
+    }
+
+    pub(crate) fn register(&self, hitbox: &Hitbox, gutter_width: Pixels, window: &mut Window) {
+        let selection = self.clone();
+        let down_hitbox = hitbox.clone();
+        let utility = Self::utility_bounds(hitbox.bounds, gutter_width, window.scale_factor());
+
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+            if phase == DispatchPhase::Bubble
+                && event.button == MouseButton::Left
+                && down_hitbox.is_hovered(window)
+            {
+                if selection.state.utility_at(selection.point) && utility.contains(&event.position)
+                {
+                    selection.state.press_utility(selection.point);
+                    cx.stop_propagation();
+                    return;
+                }
+                if event.position.x >= down_hitbox.bounds.left() + gutter_width {
+                    return;
+                }
+                selection
+                    .state
+                    .press(selection.point, event.modifiers.shift);
+                window.refresh();
+                cx.stop_propagation();
+            }
+        });
+        let selection = self.clone();
+        let move_hitbox = hitbox.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+            if phase == DispatchPhase::Bubble
+                && event.dragging()
+                && move_hitbox.is_hovered(window)
+                && selection.state.drag(selection.point)
+            {
+                window.refresh();
+            }
+        });
+        let state = self.state.clone();
+        let comment = self.comment.clone();
+        let point = self.point;
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                if state.release() {
+                    window.refresh();
+                }
+                if state.release_utility(point) && utility.contains(&event.position) {
+                    if let Some(comment) = &comment {
+                        comment(cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }
+        });
+    }
+}
+
+// Pierre's plus is a filled SVG: rasterize the two round-ended bars with
+// device-space conic subdivision and the standard four-sample MSAA pattern.
+fn paint_sampled_plus(center: Point<Pixels>, scale: f32, color: u32, window: &mut Window) {
+    let radius = 0.75 * scale;
+    let half_segment = 4.25 * scale;
+    let w = std::f32::consts::FRAC_1_SQRT_2;
+    let diagonal = radius * std::f32::consts::SQRT_2;
+    let steps = (((w * diagonal * 4. + (2. * diagonal - 1.).max(0.) * (2. - 2. * w)) / (4. * w))
+        .sqrt()
+        .ceil()
+        .max(1.) as usize)
+        .next_power_of_two()
+        .min(64);
+    let mut capsule = Vec::with_capacity(steps * 4 + 2);
+    for (y, direction) in [(-half_segment, -1.), (half_segment, 1.)] {
+        for quarter in 0..2 {
+            let (a, b, c) = if quarter == 0 {
+                ([-radius, 0.], [-radius, radius], [0., radius])
+            } else {
+                ([0., radius], [radius, radius], [radius, 0.])
+            };
+            for index in 0..=steps {
+                if quarter > 0 && index == 0 {
+                    continue;
+                }
+                let t = index as f32 / steps as f32;
+                let weights = [(1. - t) * (1. - t), 2. * w * t * (1. - t), t * t];
+                let sum = weights.iter().sum::<f32>();
+                let sample = |axis| {
+                    (weights[0] * a[axis] + weights[1] * b[axis] + weights[2] * c[axis]) / sum
+                };
+                let x = sample(0);
+                let dy = sample(1);
+                capsule.push(if direction < 0. {
+                    (x, y - dy)
+                } else {
+                    (-x, y + dy)
+                });
+            }
+        }
+    }
+    let inside = |x: f32, y: f32| {
+        capsule
+            .iter()
+            .zip(capsule.iter().cycle().skip(1))
+            .all(|(&(ax, ay), &(bx, by))| (bx - ax) * (y - ay) - (by - ay) * (x - ax) >= -1e-6)
+    };
+    let cx = center.x.as_f32() * scale;
+    let cy = center.y.as_f32() * scale;
+    let half = 5. * scale;
+    let (left, right) = ((cx - half).floor() as i32, (cx + half).ceil() as i32);
+    let (top, bottom) = ((cy - half).floor() as i32, (cy + half).ceil() as i32);
+    for y in top..bottom {
+        let coverage = |x: i32| {
+            [
+                (0.375, 0.125),
+                (0.875, 0.375),
+                (0.125, 0.625),
+                (0.625, 0.875),
+            ]
+            .into_iter()
+            .filter(|(sx, sy)| {
+                let x = x as f32 + sx - cx;
+                let y = y as f32 + sy - cy;
+                inside(x, y) || inside(-y, x)
+            })
+            .count()
+        };
+        let mut x = left;
+        while x < right {
+            let count = coverage(x);
+            let start = x;
+            x += 1;
+            while x < right && coverage(x) == count {
+                x += 1;
+            }
+            if count > 0 {
+                window.paint_quad(gpui::fill(
+                    Bounds::new(
+                        point(px(start as f32 / scale), px(y as f32 / scale)),
+                        size(px((x - start) as f32 / scale), px(1. / scale)),
+                    ),
+                    gpui::rgb(color).opacity(count as f32 / 4.),
+                ));
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct CodeText {
     text: SharedString,
     runs: Vec<TextRun>,
     wrap: bool,
     style: CodeRowStyle,
+    selection: Option<RowSelection>,
 }
 
 impl CodeText {
@@ -187,7 +419,13 @@ impl CodeText {
             runs,
             wrap,
             style,
+            selection: None,
         }
+    }
+
+    pub(crate) fn with_selection(mut self, selection: Option<RowSelection>) -> Self {
+        self.selection = selection;
+        self
     }
 }
 
@@ -291,7 +529,10 @@ impl CodeText {
         if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
             return;
         }
-        let style = self.style;
+        let style = self
+            .selection
+            .as_ref()
+            .map_or(self.style, |selection| selection.style(self.style));
         window.paint_quad(gpui::fill(bounds, style.code_bg));
         let gutter = Bounds::new(bounds.origin, size(style.gutter_width, bounds.size.height));
         window.paint_quad(gpui::fill(gutter, style.gutter_bg));
@@ -366,12 +607,15 @@ impl CodeText {
                 },
             );
         }
+        if let Some(selection) = &self.selection {
+            selection.paint_utility(bounds, style.gutter_width, window);
+        }
     }
 }
 
 impl Element for CodeText {
     type RequestLayoutState = Rc<RefCell<Option<CodeLayout>>>;
-    type PrepaintState = ();
+    type PrepaintState = Option<Hitbox>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -431,7 +675,7 @@ impl Element for CodeText {
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
         _: &mut App,
-    ) {
+    ) -> Self::PrepaintState {
         let limit = self
             .wrap
             .then_some((bounds.size.width - self.style.insets()).max(px(0.)));
@@ -442,6 +686,9 @@ impl Element for CodeText {
         {
             *state.borrow_mut() = Some(code_layout(&self.text, &self.runs, limit, window));
         }
+        self.selection
+            .as_ref()
+            .and_then(|selection| selection.hitbox(bounds, window))
     }
 
     fn paint(
@@ -450,10 +697,13 @@ impl Element for CodeText {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
-        _: &mut (),
+        hitbox: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let (Some(selection), Some(hitbox)) = (&self.selection, hitbox.as_ref()) {
+            selection.register(hitbox, self.style.gutter_width, window);
+        }
         if let Some(layout) = state.borrow().as_ref() {
             self.paint_layout(bounds, layout, window, cx);
         }
@@ -469,8 +719,8 @@ pub(crate) struct BlankCodeRow {
 
 #[derive(Clone)]
 pub(crate) enum SplitCodeSide {
-    Line(CodeText),
-    Blank(BlankCodeRow),
+    Line(Box<CodeText>),
+    Blank(Box<BlankCodeRow>),
 }
 
 pub(crate) struct SplitCodeRow {
@@ -492,6 +742,22 @@ fn split_widths(width: Pixels) -> (Pixels, Pixels) {
 }
 
 impl SplitCodeSide {
+    fn hitbox(&self, bounds: Bounds<Pixels>, window: &mut Window) -> Option<Hitbox> {
+        match self {
+            Self::Line(line) => line
+                .selection
+                .as_ref()
+                .and_then(|selection| selection.hitbox(bounds, window)),
+            Self::Blank(_) => None,
+        }
+    }
+    fn register(&self, hitbox: Option<&Hitbox>, window: &mut Window) {
+        if let (Self::Line(line), Some(hitbox)) = (self, hitbox)
+            && let Some(selection) = &line.selection
+        {
+            selection.register(hitbox, line.style.gutter_width, window);
+        }
+    }
     fn layout(&self, width: Option<Pixels>, window: &Window) -> Option<CodeLayout> {
         match self {
             Self::Line(line) => Some(line.layout_for_width(width, window)),
@@ -550,7 +816,7 @@ impl SplitCodeRow {
 
 impl Element for SplitCodeRow {
     type RequestLayoutState = Rc<RefCell<Option<SplitLayout>>>;
-    type PrepaintState = ();
+    type PrepaintState = (Option<Hitbox>, Option<Hitbox>);
     fn id(&self) -> Option<ElementId> {
         None
     }
@@ -594,7 +860,7 @@ impl Element for SplitCodeRow {
         state: &mut Self::RequestLayoutState,
         window: &mut Window,
         _: &mut App,
-    ) {
+    ) -> Self::PrepaintState {
         if state
             .borrow()
             .as_ref()
@@ -602,6 +868,16 @@ impl Element for SplitCodeRow {
         {
             *state.borrow_mut() = Some(self.layout(Some(bounds.size.width), window));
         }
+        let (left_width, right_width) = split_widths(bounds.size.width);
+        let left = Bounds::new(bounds.origin, size(left_width, bounds.size.height));
+        let right = Bounds::new(
+            point(left.right() + px(2.), bounds.top()),
+            size(right_width, bounds.size.height),
+        );
+        (
+            self.left.hitbox(left, window),
+            self.right.hitbox(right, window),
+        )
     }
     fn paint(
         &mut self,
@@ -609,10 +885,12 @@ impl Element for SplitCodeRow {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         state: &mut Self::RequestLayoutState,
-        _: &mut (),
+        hitboxes: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.left.register(hitboxes.0.as_ref(), window);
+        self.right.register(hitboxes.1.as_ref(), window);
         if let Some(layout) = state.borrow().as_ref() {
             let (left_width, right_width) = split_widths(bounds.size.width);
             let left = Bounds::new(bounds.origin, size(left_width, bounds.size.height));

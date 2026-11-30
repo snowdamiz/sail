@@ -6,14 +6,15 @@ use gpui::{
 use std::{cell::Cell, rc::Rc};
 
 use crate::code_line::{
-    BlankCodeRow, CodeRowStyle, CodeText, SplitCodeRow, SplitCodeSide, code_gutter_width,
-    code_padding,
+    BlankCodeRow, CodeRowStyle, CodeText, CommentAction, RowSelection, SelectionPaint,
+    SplitCodeRow, SplitCodeSide, code_gutter_width, code_padding,
 };
 use crate::diff_panel::{
     RecordedDiff, RecordedDiffBlock, RecordedDiffBody, RecordedDiffLayout, RecordedDiffSyntax,
     RecordedDiffTarget, RecordedPatchFile, ThreadScope, diff_line_text, recorded_diff_blocks,
     recorded_diff_stats, workspace_relative_label,
 };
+use crate::diff_selection::{Column, RecordedDiffSelection, SelectionPoint};
 use crate::highlights::{HighlightSpan, SyntaxTheme};
 use crate::icons::{
     ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN,
@@ -82,6 +83,7 @@ impl ChatApp {
         }
         let item_id = target.item_id.clone();
         self.recorded_diff_target = Some(target);
+        self.recorded_diff_selection.clear();
         self.recorded_diff_expanded.clear();
         self.recorded_diff_syntax.get_mut().clear();
         self.recorded_diff_error = None;
@@ -435,6 +437,7 @@ impl ChatApp {
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.recorded_diff_target = None;
+                                            this.recorded_diff_selection.clear();
                                             this.recorded_diff_syntax.get_mut().clear();
                                             this.recorded_diff_maximized = false;
                                             this.recorded_diff_scope_menu = false;
@@ -572,6 +575,7 @@ impl ChatApp {
                                             palette,
                                             cx,
                                             |this, cx| {
+                                                this.recorded_diff_selection.clear();
                                                 this.recorded_diff_layout =
                                                     RecordedDiffLayout::Stacked;
                                                 cx.notify();
@@ -590,6 +594,7 @@ impl ChatApp {
                                             palette,
                                             cx,
                                             |this, cx| {
+                                                this.recorded_diff_selection.clear();
                                                 this.recorded_diff_layout =
                                                     RecordedDiffLayout::Split;
                                                 cx.notify();
@@ -632,6 +637,7 @@ impl ChatApp {
                                     palette,
                                     cx,
                                     |this, cx| {
+                                        this.recorded_diff_selection.clear();
                                         this.recorded_diff_ignore_whitespace =
                                             !this.recorded_diff_ignore_whitespace;
                                         cx.notify();
@@ -843,6 +849,16 @@ impl ChatApp {
                 &syntax,
                 RecordedRowsLayout { split, wrap, scale },
                 palette,
+                RecordedRowsSelection {
+                    state: &self.recorded_diff_selection,
+                    comment: Some({
+                        let entity = cx.entity().downgrade();
+                        Rc::new(move |cx| {
+                            let _ =
+                                entity.update(cx, |this, cx| this.open_incumbent(Some("diff"), cx));
+                        })
+                    }),
+                },
             ));
         }
         element.into_any_element()
@@ -977,6 +993,7 @@ pub fn recorded_diff_row_surface(
     wrap: bool,
     palette: ThemePalette,
     scale: f32,
+    selection: &RecordedDiffSelection,
 ) -> AnyElement {
     let blocks = recorded_diff_blocks(&file.lines, true);
     let syntax = RecordedDiffSyntax::from_patch(
@@ -994,7 +1011,16 @@ pub fn recorded_diff_row_surface(
         &syntax,
         RecordedRowsLayout { split, wrap, scale },
         palette,
+        RecordedRowsSelection {
+            state: selection,
+            comment: None,
+        },
     )
+}
+
+struct RecordedRowsSelection<'a> {
+    state: &'a RecordedDiffSelection,
+    comment: Option<CommentAction>,
 }
 
 struct RecordedRowsLayout {
@@ -1010,7 +1036,32 @@ fn render_recorded_rows(
     syntax: &RecordedDiffSyntax,
     RecordedRowsLayout { split, wrap, scale }: RecordedRowsLayout,
     palette: ThemePalette,
+    selection: RecordedRowsSelection<'_>,
 ) -> AnyElement {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    file.path.hash(&mut hasher);
+    split.hash(&mut hasher);
+    for line in &file.lines {
+        (line.kind as u8).hash(&mut hasher);
+        line.text.hash(&mut hasher);
+        line.old_line.hash(&mut hasher);
+        line.new_line.hash(&mut hasher);
+    }
+    let revision = hasher.finish();
+    let selection_paint = Rc::new(SelectionPaint::new(palette));
+    let row_selection = |row, column| RowSelection {
+        state: selection.state.clone(),
+        point: SelectionPoint {
+            file: index,
+            revision,
+            row,
+            column,
+        },
+        paint: selection_paint.clone(),
+        comment: selection.comment.clone(),
+    };
+    let mut row_index = 0;
     let digits = file
         .lines
         .iter()
@@ -1071,7 +1122,15 @@ fn render_recorded_rows(
                         continue;
                     }
                 }
-                rows = rows.child(render_line(line, line.kind, None, &[], layout, palette));
+                rows = rows.child(render_line(
+                    line,
+                    line.kind,
+                    None,
+                    &[],
+                    layout,
+                    palette,
+                    None,
+                ));
             }
             RecordedDiffBlock::Context { old, new } => {
                 if split {
@@ -1082,6 +1141,10 @@ fn render_recorded_rows(
                         layout,
                         palette,
                         None,
+                        (
+                            row_selection(row_index, Column::Old),
+                            row_selection(row_index, Column::New),
+                        ),
                     ));
                 } else {
                     rows = rows.child(render_line(
@@ -1091,8 +1154,10 @@ fn render_recorded_rows(
                         syntax.line(new, false),
                         layout,
                         palette,
+                        Some(row_selection(row_index, Column::Unified)),
                     ));
                 }
+                row_index += 1;
             }
             RecordedDiffBlock::Change { old, new } => {
                 if split {
@@ -1107,7 +1172,12 @@ fn render_recorded_rows(
                             layout,
                             palette,
                             Some(&phases),
+                            (
+                                row_selection(row_index, Column::Old),
+                                row_selection(row_index, Column::New),
+                            ),
                         ));
+                        row_index += 1;
                     }
                 } else {
                     for line in old {
@@ -1118,7 +1188,9 @@ fn render_recorded_rows(
                             syntax.line(line, true),
                             layout,
                             palette,
+                            Some(row_selection(row_index, Column::Unified)),
                         ));
+                        row_index += 1;
                     }
                     for line in new {
                         rows = rows.child(render_line(
@@ -1128,7 +1200,9 @@ fn render_recorded_rows(
                             syntax.line(line, false),
                             layout,
                             palette,
+                            Some(row_selection(row_index, Column::Unified)),
                         ));
+                        row_index += 1;
                     }
                 }
             }
@@ -1146,6 +1220,7 @@ fn split_diff_row(
     layout: DiffRowLayout,
     palette: ThemePalette,
     phases: Option<&BlankPhases>,
+    selections: (RowSelection, RowSelection),
 ) -> AnyElement {
     let side = |value: Option<(&DiffLine, DiffLineKind, Option<u64>)>,
                 old: bool,
@@ -1158,12 +1233,18 @@ fn split_diff_row(
                 diff_row_style(kind, number, layout, palette),
                 palette,
             )
-            .map(SplitCodeSide::Line),
-            None => Some(SplitCodeSide::Blank(BlankCodeRow {
+            .map(|text| {
+                SplitCodeSide::Line(Box::new(text.with_selection(Some(if old {
+                    selections.0.clone()
+                } else {
+                    selections.1.clone()
+                }))))
+            }),
+            None => Some(SplitCodeSide::Blank(Box::new(BlankCodeRow {
                 gutter_width: px(layout.gutter_width),
                 palette,
                 phase: phase.cloned().unwrap_or_else(|| Rc::new(Cell::new(None))),
-            })),
+            }))),
         }
     };
     if let (Some(left), Some(right)) = (
@@ -1177,7 +1258,19 @@ fn split_diff_row(
                 phase: Option<&Rc<Cell<Option<f32>>>>| {
         value
             .map(|(line, kind, number)| {
-                render_line(line, kind, number, syntax.line(line, old), layout, palette)
+                render_line(
+                    line,
+                    kind,
+                    number,
+                    syntax.line(line, old),
+                    layout,
+                    palette,
+                    Some(if old {
+                        selections.0.clone()
+                    } else {
+                        selections.1.clone()
+                    }),
+                )
             })
             .unwrap_or_else(|| {
                 hatched_blank(
@@ -1394,6 +1487,7 @@ fn render_line(
     spans: &[HighlightSpan],
     layout: DiffRowLayout,
     palette: ThemePalette,
+    selection: Option<RowSelection>,
 ) -> AnyElement {
     let DiffRowLayout {
         gutter_width,
@@ -1401,13 +1495,16 @@ fn render_line(
         wrap,
     } = layout;
     let style = diff_row_style(display_kind, number, layout, palette);
+    let selected_style = selection
+        .as_ref()
+        .map_or(style, |selection| selection.style(style));
     let CodeRowStyle {
         gutter_bg,
         code_bg,
         number_fg: gutter_fg,
         accent,
         ..
-    } = style;
+    } = selected_style;
     let code = diff_line_text(line);
     let highlights = spans
         .iter()
@@ -1424,12 +1521,13 @@ fn render_line(
         })
         .collect::<Vec<_>>();
     if let Some(code_text) = make_code_text(line, spans, wrap, style, palette) {
-        return code_text.into_any_element();
+        return code_text.with_selection(selection).into_any_element();
     }
     let code_element = StyledText::new(SharedString::from(code.to_owned()))
         .with_highlights(highlights)
         .into_any_element();
     div()
+        .relative()
         .min_w_0()
         .min_h(px(20.))
         .flex()
@@ -1515,5 +1613,21 @@ fn render_line(
                 }))
                 .child(code_element),
         )
+        .when_some(selection, |row, selection| {
+            let hit = selection.clone();
+            row.child(
+                canvas(
+                    move |bounds, window, _| hit.hitbox(bounds, window),
+                    move |bounds, hitbox, window, _| {
+                        if let Some(hitbox) = hitbox {
+                            selection.register(&hitbox, px(gutter_width), window);
+                        }
+                        selection.paint_utility(bounds, px(gutter_width), window);
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+        })
         .into_any_element()
 }

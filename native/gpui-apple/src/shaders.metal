@@ -140,9 +140,9 @@ float4 to_display_color(float4 color, constant DisplayColorTransform &transform)
   if (transform.inverse1.w == 0.0 || all(color.rgb == float3(0.0)) || color.a == 0.0) {
     return color;
   }
-  float3 rgb = saturate(color.rgb);
+  float3 rgb = abs(color.rgb);
   float3 linear = select(skcms_pow((1.0f / 1.055f) * rgb + (0.055f / 1.055f), 2.4f),
-                         (1.0f / 12.92f) * rgb, rgb <= 0.04045f);
+                         (1.0f / 12.92f) * rgb, rgb <= 0.04045f) * sign(color.rgb);
   float3 mapped = float3(
       linear.x * transform.red.x + linear.y * transform.red.y + linear.z * transform.red.z,
       linear.x * transform.green.x + linear.y * transform.green.y + linear.z * transform.green.z,

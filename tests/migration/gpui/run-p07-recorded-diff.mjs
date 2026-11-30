@@ -18,6 +18,7 @@ const { values: args } = NodeUtil.parseArgs({
     out: { type: "string" },
     reference: { type: "string" },
     spec: { type: "string" },
+    "exercise-selection": { type: "boolean", default: false },
     python: { type: "string", default: "python3" },
   },
 });
@@ -135,7 +136,14 @@ async function capture(name) {
     NodeAssert.equal(picture.width, 2200);
     NodeAssert.equal(picture.height, 1560);
     const current = NodeFS.readFileSync(path);
-    if (previous?.equals(current)) return;
+    if (previous?.equals(current)) {
+      if (name === "selected")
+        NodeFS.writeFileSync(
+          NodePath.join(output, "gpui-tool-call-selected-previous.png"),
+          previous,
+        );
+      return;
+    }
     previous = current;
   }
   throw new Error(`${name}: native pixels did not settle across consecutive captures`);
@@ -171,6 +179,19 @@ try {
   await click(`Expand ${args.file}`, true);
   await waitForButton(`Collapse ${args.file}`);
   await capture("expanded");
+  if (args["exercise-selection"]) {
+    await command({ cmd: "drag_pointer", x: 629, y: 154, toX: 629, toY: 214 });
+    await capture("selected");
+    NodeAssert.ok(
+      !NodeFS.readFileSync(NodePath.join(output, "gpui-tool-call-selected.png")).equals(
+        NodeFS.readFileSync(NodePath.join(output, "gpui-tool-call-expanded.png")),
+      ),
+      "Selection did not change the rendered diff",
+    );
+    for (let index = 0; index < 2; index++)
+      await command({ cmd: "drag_pointer", x: 629, y: 154, toX: 629, toY: 154 });
+    await capture("selection-cleared");
+  }
   await click("Split diff view", true);
   await capture("split");
   await click("Stacked diff view", true);
@@ -264,6 +285,15 @@ for (const { state, reference, candidate } of [
     reference: NodePath.join(output, "gpui-tool-call-collapsed.png"),
     candidate: NodePath.join(output, "gpui-tool-call-recollapsed.png"),
   },
+  ...(args["exercise-selection"]
+    ? [
+        {
+          state: "selection-repeatability",
+          reference: NodePath.join(output, "gpui-tool-call-expanded.png"),
+          candidate: NodePath.join(output, "gpui-tool-call-selection-cleared.png"),
+        },
+      ]
+    : []),
   {
     state: "expanded-repeatability",
     reference: NodePath.join(output, "gpui-tool-call-expanded.png"),

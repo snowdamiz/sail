@@ -338,6 +338,44 @@ func run() throws {
                 event.postToPid(pid)
                 emit(["ok": true])
 
+            case "drag_pointer":
+                guard let frame = axFrame(window), let x = req["x"] as? Double,
+                      let y = req["y"] as? Double, let toX = req["toX"] as? Double,
+                      let toY = req["toY"] as? Double else {
+                    throw DriverError("drag_pointer requires window-relative start and end points")
+                }
+                let start = CGPoint(x: frame.minX + x, y: frame.minY + y)
+                let end = CGPoint(x: frame.minX + toX, y: frame.minY + toY)
+                guard frame.contains(start), frame.contains(end) else {
+                    throw DriverError("pointer points outside owned window")
+                }
+                try activateAndWait(running)
+                let flags: CGEventFlags = req["shift"] as? Bool == true ? .maskShift : []
+                func postPointer(_ type: CGEventType, _ at: CGPoint) throws {
+                    guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left) else {
+                        throw DriverError("Could not create pointer event")
+                    }
+                    event.flags = flags
+                    event.setIntegerValueField(.mouseEventClickState, value: 1)
+                    event.post(tap: .cghidEventTap)
+                }
+                try postPointer(.mouseMoved, start)
+                Thread.sleep(forTimeInterval: 0.04)
+                try postPointer(.leftMouseDown, start)
+                Thread.sleep(forTimeInterval: 0.08)
+                if start != end {
+                    for step in 1...8 {
+                        let fraction = Double(step) / 8
+                        let point = CGPoint(x: start.x + (end.x - start.x) * fraction,
+                                            y: start.y + (end.y - start.y) * fraction)
+                        try postPointer(.leftMouseDragged, point)
+                        Thread.sleep(forTimeInterval: 0.035)
+                    }
+                }
+                try postPointer(.leftMouseUp, end)
+                Thread.sleep(forTimeInterval: 0.05)
+                emit(["ok": true])
+
             case "move_mouse":
                 guard let frame = axFrame(window), let x = req["x"] as? Double,
                       let y = req["y"] as? Double else { throw DriverError("move_mouse requires window-relative x and y") }

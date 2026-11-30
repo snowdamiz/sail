@@ -6,6 +6,7 @@ mod native {
     };
     use sail_client::{
         diff_panel::RecordedPatchFile,
+        diff_selection::RecordedDiffSelection,
         markdown::{DiffLine, DiffLineKind},
         recorded_diff_row_surface,
         theme::DARK_PALETTE,
@@ -15,6 +16,7 @@ mod native {
         file: RecordedPatchFile,
         split: bool,
         wrap: bool,
+        selection: RecordedDiffSelection,
     }
 
     impl Render for Fixture {
@@ -30,6 +32,7 @@ mod native {
                     self.wrap,
                     DARK_PALETTE,
                     window.scale_factor(),
+                    &self.selection,
                 )))
         }
     }
@@ -84,7 +87,14 @@ mod native {
                         window_bounds: Some(WindowBounds::Windowed(bounds)),
                         ..Default::default()
                     },
-                    |_, cx| cx.new(|_| Fixture { file, split, wrap }),
+                    |_, cx| {
+                        cx.new(|_| Fixture {
+                            file,
+                            split,
+                            wrap,
+                            selection: Default::default(),
+                        })
+                    },
                 )
                 .expect("open diff fixture");
                 cx.activate(true);

@@ -15,6 +15,7 @@ const { values: args } = NodeUtil.parseArgs({
     driver: { type: "string" },
     out: { type: "string" },
     python: { type: "string", default: "python3" },
+    selected: { type: "boolean", default: false },
   },
 });
 for (const key of ["cdp", "thread", "window-id", "native", "driver", "out"])
@@ -83,7 +84,7 @@ async function waitRect(mode, height) {
   const deadline = Date.now() + 10000;
   do {
     const rect = await evaluate(
-      `(()=>{const container=document.querySelector('diffs-container');const shadow=container?.shadowRoot;const pre=shadow?.querySelector('pre[data-diff]');if(!pre||pre.getAttribute('data-diff-type')!==${JSON.stringify(mode === "split" ? "split" : "single")})return null;const lines=[...shadow.querySelectorAll('[data-line]')];const numbers=[...shadow.querySelectorAll('[data-column-number]')];if(lines.length!==${mode === "split" ? 10 : 7}||numbers.length<7)return null;const start=numbers[0].getBoundingClientRect(),last=lines.at(-1).getBoundingClientRect(),p=pre.getBoundingClientRect();const rect=[start.x,start.y,p.right,last.bottom];for(const x of [rect[0]+4,(rect[0]+rect[2])/2,rect[2]-4])for(const y of [rect[1]+4,(rect[1]+rect[3])/2,rect[3]-4])if(document.elementFromPoint(x,y)!==container)return null;return rect})()`,
+      `(()=>{if(document.querySelector('[aria-label="Diff scope: Tool call"]')?.getAttribute('aria-expanded')==='true')return null;const container=document.querySelector('diffs-container');const shadow=container?.shadowRoot;const pre=shadow?.querySelector('pre[data-diff]');if(!pre||pre.getAttribute('data-diff-type')!==${JSON.stringify(mode === "split" ? "split" : "single")})return null;const lines=[...shadow.querySelectorAll('[data-line]')];const numbers=[...shadow.querySelectorAll('[data-column-number]')];if(lines.length!==${mode === "split" ? 10 : 7}||numbers.length<7)return null;const start=numbers[0].getBoundingClientRect(),last=lines.at(-1).getBoundingClientRect(),p=pre.getBoundingClientRect();const rect=[start.x,start.y,p.right,last.bottom];for(const x of [rect[0]+4,(rect[0]+rect[2])/2,rect[2]-4])for(const y of [rect[1]+4,(rect[1]+rect[3])/2,rect[3]-4])if(document.elementFromPoint(x,y)!==container)return null;return rect})()`,
     );
     if (rect && rect[2] - rect[0] === 483 && rect[3] - rect[1] === height) return rect;
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -176,12 +177,13 @@ async function captureReference(directory, rect) {
   );
   return baseline;
 }
-function captureCandidate(directory, mode, height) {
+function captureCandidate(directory, mode, height, drag) {
   const captures = Array.from({ length: 5 }, (_, i) =>
     NodePath.join(directory, `gpui-window-${i}.png`),
   );
   const commands = [
     { cmd: "resize", width: 515, height: 420 },
+    ...(drag ? [drag, { cmd: "move_mouse", x: 500, y: 400 }] : []),
     ...captures.map((path) => ({ cmd: "capture", path })),
     { cmd: "quit" },
   ];
@@ -204,6 +206,95 @@ function captureCandidate(directory, mode, height) {
   normalize(captures, [1030, 840], [32, 96, 998, 96 + height * 2], candidate);
   return candidate;
 }
+async function clearReferenceSelection() {
+  const selected = await evaluate(
+    `(()=>[...document.querySelector('diffs-container').shadowRoot.querySelectorAll('[data-column-number][data-selected-line]')].map(e=>{const r=e.getBoundingClientRect();return{x:r.x+12,y:r.y+10,mark:e.getAttribute('data-selected-line')}}))()`,
+  );
+  if (selected.length === 0) return;
+  const start =
+    selected.find((row) => row.mark === "first" || row.mark === "single") ?? selected[0];
+  const count = selected.every((row) => row.mark === "single") ? 1 : 2;
+  for (let index = 0; index < count; index++) {
+    const { x, y } = start;
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await call("Input.dispatchMouseEvent", {
+      type: "mousePressed",
+      x,
+      y,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+    });
+    await call("Input.dispatchMouseEvent", {
+      type: "mouseReleased",
+      x,
+      y,
+      button: "left",
+      buttons: 0,
+      clickCount: 1,
+    });
+  }
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1050, y: 700 });
+  const deadline = Date.now() + 10000;
+  do {
+    if (
+      await evaluate(
+        `document.querySelector('diffs-container').shadowRoot.querySelectorAll('[data-column-number][data-selected-line]').length===0`,
+      )
+    )
+      return;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  throw Error("Incumbent line selection did not clear");
+}
+
+async function selectReference(mode, rect) {
+  const points = await evaluate(
+    `(()=>{const shadow=document.querySelector('diffs-container')?.shadowRoot;const gutters=[...shadow.querySelectorAll('[data-column-number]')];const useRight=${mode === "split"};const x=${rect[0]}+(useRight?242:0);const get=n=>{const e=gutters.find(e=>e.getAttribute('data-column-number')===String(n)&&Math.abs(e.getBoundingClientRect().x-x)<1);if(!e)return null;const r=e.getBoundingClientRect();return{x:r.x+12,y:r.y+10}};return [get(2),get(5)]})()`,
+  );
+  NodeAssert.ok(points[0] && points[1], "Missing selected gutter coordinates");
+  const [start, end] = points;
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...start });
+  await call("Input.dispatchMouseEvent", {
+    type: "mousePressed",
+    ...start,
+    button: "left",
+    buttons: 1,
+    clickCount: 1,
+  });
+  await call("Input.dispatchMouseEvent", {
+    type: "mouseMoved",
+    ...end,
+    button: "left",
+    buttons: 1,
+  });
+  await call("Input.dispatchMouseEvent", {
+    type: "mouseReleased",
+    ...end,
+    button: "left",
+    buttons: 0,
+    clickCount: 1,
+  });
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1050, y: 700 });
+  const deadline = Date.now() + 10000;
+  let actual;
+  const expected = mode === "split" ? [2, 3, 2, 3, 4, 5] : [2, 3, 4, 5];
+  do {
+    actual = await evaluate(
+      `(()=>[...document.querySelector('diffs-container').shadowRoot.querySelectorAll('[data-column-number][data-selected-line]')].map(e=>Number(e.getAttribute('data-column-number'))))()`,
+    );
+    if (JSON.stringify(actual) === JSON.stringify(expected)) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } while (Date.now() < deadline);
+  NodeAssert.deepEqual(actual, expected, "Expected selected source lines");
+  return {
+    cmd: "drag_pointer",
+    x: 16 + start.x - rect[0],
+    y: 48 + start.y - rect[1],
+    toX: 16 + end.x - rect[0],
+    toY: 48 + end.y - rect[1],
+  };
+}
 const modes = [
   ["wrap", 160],
   ["split", 260],
@@ -224,8 +315,10 @@ try {
     const directory = NodePath.join(out, mode);
     NodeFS.mkdirSync(directory);
     const rect = await waitRect(mode, height);
+    await clearReferenceSelection();
+    const drag = args.selected ? await selectReference(mode, rect) : undefined;
     const baseline = await captureReference(directory, rect);
-    const candidate = captureCandidate(directory, mode, height);
+    const candidate = captureCandidate(directory, mode, height, drag);
     const spec = NodePath.join(directory, "spec.json");
     const regions =
       mode === "split"
@@ -242,7 +335,7 @@ try {
       spec,
       JSON.stringify(
         {
-          surface: `p07-recorded-diff-${mode}`,
+          surface: `p07-recorded-diff-${mode}${args.selected ? "-selected" : ""}`,
           viewport: { width: 483, height },
           components: regions.map(([id, x, width]) => ({
             id: `diff.${id}`,
@@ -267,6 +360,7 @@ try {
       { stdio: "inherit" },
     );
     if (result.status !== 0) process.exitCode = 1;
+    if (args.selected) await clearReferenceSelection();
   }
 } finally {
   if (mode === "split") await click("Stacked diff view");

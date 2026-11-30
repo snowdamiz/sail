@@ -3,6 +3,7 @@ pub mod composer;
 pub mod connection;
 pub mod deeplink;
 pub mod diff_panel;
+pub mod diff_selection;
 pub mod dpop;
 pub mod file_editor;
 pub mod highlights;

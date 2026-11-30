@@ -65,7 +65,7 @@ fn lab_mix(foreground: [f64; 3], background: [f64; 3], foreground_weight: f64) -
                 v * v * v
             })
     });
-    let [r, g, b] = matrix(XYZ_TO_SRGB, xyz).map(|v| encode(v).clamp(0., 1.) as f32);
+    let [r, g, b] = matrix(XYZ_TO_SRGB, xyz).map(|v| encode(v) as f32);
     gpui::Rgba { r, g, b, a: 1. }.into()
 }
 
@@ -119,6 +119,29 @@ pub(crate) fn added_diff_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsl
         lab_mix(mix(gutter_weight), bg, gutter_lab),
         lab_mix(mix(code_weight), bg, code_lab),
         accent,
+    )
+}
+
+pub(crate) fn selected_diff_colors(
+    palette: ThemePalette,
+) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    let blue = srgb_components(0x009fff);
+    let bg = srgb_components(palette.bg_canvas);
+    let (gutter_weight, code_weight, gutter_lab, code_lab, text_weight) = if palette.is_dark {
+        (0.4, 0.3, 0.15, 0.2, 0.75)
+    } else {
+        (0.65, 0.5, 0.09, 0.12, 0.65)
+    };
+    let mix = |weight| std::array::from_fn(|i| bg[i] * (1. - weight) + blue[i] * weight);
+    (
+        lab_mix(mix(gutter_weight), bg, gutter_lab),
+        lab_mix(mix(code_weight), bg, code_lab),
+        lab_mix(
+            blue,
+            if palette.is_dark { [1.; 3] } else { [0.; 3] },
+            text_weight,
+        ),
+        gpui::rgb(0x009fff).into(),
     )
 }
 

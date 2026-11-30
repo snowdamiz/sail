@@ -658,6 +658,7 @@ pub struct ChatApp {
     pub(crate) scheduled_tasks_subscribed: bool,
     pub(crate) recorded_diff_target: Option<crate::diff_panel::RecordedDiffTarget>,
     pub(crate) recorded_diff_expanded: std::collections::HashSet<usize>,
+    pub(crate) recorded_diff_selection: crate::diff_selection::RecordedDiffSelection,
     pub(crate) recorded_diff_syntax: std::cell::RefCell<crate::diff_panel::RecordedDiffSyntaxCache>,
     pub(crate) recorded_diff_error: Option<String>,
     pub(crate) recorded_diff_layout: crate::diff_panel::RecordedDiffLayout,
@@ -945,6 +946,7 @@ impl ChatApp {
             scheduled_tasks_subscribed: false,
             recorded_diff_target: None,
             recorded_diff_expanded: Default::default(),
+            recorded_diff_selection: Default::default(),
             recorded_diff_syntax: Default::default(),
             recorded_diff_error: None,
             recorded_diff_layout: Default::default(),
@@ -7111,6 +7113,7 @@ impl Render for ChatApp {
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     if this.recorded_diff().is_some() {
                                                         this.recorded_diff_target = None;
+                                                        this.recorded_diff_selection.clear();
                                                         this.recorded_diff_syntax.get_mut().clear();
                                                         cx.notify();
                                                     } else {
