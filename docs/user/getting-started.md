@@ -72,26 +72,11 @@ Replace `DATABASE_URL` with the actual variable name. Never print the value or d
 
 ## Make setup repeatable
 
-Use the project's existing instructions to install dependencies and run its development and test commands on the selected machine. Sail does not copy your local installed dependencies or uncommitted code as part of a Git clone.
+You can start your first thread and ask the agent to inspect the project and follow its existing setup instructions. Sail does not copy installed dependencies or uncommitted code as part of a Git clone.
 
-To reuse commands in Sail, add project actions under **Settings → Projects → Actions**, or declare shared scripts in `t3.json` at the repository root and import them into the project. For example, a Node project that already uses npm could declare:
+If you want to reuse a command, open **Settings → Projects → Actions → Add action**. Give it a name, such as **Install dependencies**, and enter the command your project uses, such as `npm ci`. Enable **Run automatically on worktree creation** if you want it to run in new worktrees. Enable **Wait for it to finish before the agent starts** if the agent needs the dependencies first. You can also save actions for running tests or starting a development server.
 
-```json
-{
-  "scripts": [
-    {
-      "name": "Install dependencies",
-      "command": "npm ci",
-      "runOnWorktreeCreate": true,
-      "async": false
-    },
-    { "name": "Start dev server", "command": "npm run dev" },
-    { "name": "Run tests", "command": "npm test" }
-  ]
-}
-```
-
-Adapt these commands to your repository. A setup action marked `runOnWorktreeCreate` runs for new worktree threads after you import or configure it. Set `async` to `false` if the agent must wait for setup to finish. Do not store secret values in `t3.json` or scripts.
+No configuration file is required. If your repository already contains project actions in `t3.json`, use **Import from t3.json** to add them. Keeping shared actions in the repository is optional; ask your agent to maintain that file if your team wants it. Keep secret values in project credentials rather than in actions or configuration files.
 
 ## Start your first thread
 
