@@ -13,6 +13,8 @@ import { defineSecretProviderDriver } from "@t3tools/secret-provider-core/server
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import { defineSecretProvider } from "@t3tools/secret-provider-core/shared/definition";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -31,7 +33,7 @@ const vaultId = SecretProviderId.make("vault");
 const originProject = ProjectId.make("local-proj-1");
 const destProject = "boat-proj-1";
 
-function makeSyncHarness() {
+function makeSyncHarness(beforeFirstPush: Effect.Effect<void> = Effect.void) {
   const pushed: Array<{
     readonly machineId: string;
     readonly projectId: string;
@@ -65,10 +67,14 @@ function makeSyncHarness() {
       BoatSupervisor.of({
         invoke: () => Effect.succeed({ data: null }),
         syncProjectCredentials: (input) =>
-          Effect.sync(() => {
-            pushed.push(input);
-            return { synced: true };
-          }),
+          (pushed.length === 0 ? beforeFirstPush : Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                pushed.push(input);
+                return { synced: true };
+              }),
+            ),
+          ),
         currentState: Ref.get(currentStateRef),
         passiveEvents: Stream.fromPubSub(hub),
         events: Stream.empty,
@@ -207,5 +213,39 @@ describe("BoatCredentialSync", () => {
           assert.deepStrictEqual(harness.pushed[2]?.credentials, []);
         }).pipe(Effect.provide(harness.fullLayer));
       }),
+  );
+  it.effect("a concurrent revocation is not overwritten by a checkout preparation", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const harness = yield* makeSyncHarness(
+        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      );
+      yield* Effect.gen(function* () {
+        const sync = yield* BoatCredentialSync.BoatCredentialSync;
+        const settings = yield* ServerSettingsService;
+        const preparation = yield* sync
+          .syncPreparedProject(originProject, "boat-live", ProjectId.make(destProject))
+          .pipe(Effect.forkScoped);
+        yield* Deferred.await(entered);
+        yield* harness.emitState({
+          machines: [
+            {
+              id: "boat-live",
+              state: "idle",
+              projects: [{ id: destProject, originProjectId: originProject, status: null }],
+            },
+          ],
+        });
+        yield* settings.updateSettings({
+          projectCredentialBookmarks: { [originProject]: { awsKey: null } },
+        });
+        const revocation = yield* sync.syncProject(originProject).pipe(Effect.forkScoped);
+        yield* Deferred.succeed(release, undefined);
+        assert.isTrue(yield* Fiber.join(preparation));
+        yield* Fiber.join(revocation);
+        assert.deepStrictEqual(harness.pushed.at(-1)?.credentials, []);
+      }).pipe(Effect.provide(harness.fullLayer));
+    }),
   );
 });

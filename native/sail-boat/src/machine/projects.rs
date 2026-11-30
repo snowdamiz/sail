@@ -163,23 +163,18 @@ impl MachineRuntime {
         self.kept_awake(async {
             let shell = self.shell_snapshot().await?;
             self.set_projects_from(&shell);
-            let prepared = if let Some(existing) = exact_project(&shell, project, &self.record().project_origins)? {
-                self.prepared(project, existing)?
-            } else {
-                // A sibling project in the same repository must not be relocated or cloned over.
-                let separate_checkout = projects::live(&shell).any(|p| {
-                    p["repositoryIdentity"]["canonicalKey"].as_str() == Some(project.repo_key.as_str())
-                });
-                self.begin_adding(project)?;
-                let result = self.prepare_clone(project, separate_checkout).await;
-                self.finish_adding(project).await;
-                result?
-            };
-            if let Some(configuration) = &project.configuration {
-                self.apply_project_configuration(&prepared.project_id, configuration).await?;
-                self.refresh_projects().await;
+            if let Some(existing) = exact_project(&shell, project, &self.record().project_origins)? {
+                anyhow::ensure!(existing["archivedAt"].is_null(), "existing checkout is archived");
+                return self.prepared(project, existing);
             }
-            Ok(prepared)
+            // A sibling project in the same repository must not be relocated or cloned over.
+            let separate_checkout = projects::live(&shell).any(|p| {
+                p["repositoryIdentity"]["canonicalKey"].as_str() == Some(project.repo_key.as_str())
+            });
+            self.begin_adding(project)?;
+            let result = self.prepare_clone(project, separate_checkout).await;
+            self.finish_adding(project).await;
+            result
         }).await
     }
 
@@ -213,7 +208,7 @@ impl MachineRuntime {
         }
         // The tracker publishes done before refreshing repository identity. Wait until the live
         // project is observable with its exact identity so the next prepare can reuse it.
-        tokio::time::timeout(Duration::from_secs(30), async {
+        let prepared = tokio::time::timeout(Duration::from_secs(30), async {
             loop {
                 let shell = self.shell_snapshot().await?;
                 if let Some(found) = projects::live(&shell).find(|p| p["id"] == project_id && project.matches(p)) {
@@ -222,7 +217,13 @@ impl MachineRuntime {
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
-        }).await.map_err(|_| anyhow::anyhow!("cloned project did not report the requested repository and directory"))?
+        }).await.map_err(|_| anyhow::anyhow!("cloned project did not report the requested repository and directory"))??;
+        if project_id == requested_id {
+            if let Some(configuration) = &project.configuration {
+                self.apply_project_configuration(&prepared.project_id, configuration).await?;
+            }
+        }
+        Ok(prepared)
     }
 
     async fn tracked_clone(&self, project: &ProjectDescriptor, requested_id: &str, separate_checkout: bool) -> Result<(String, String)> {
@@ -313,26 +314,6 @@ impl MachineRuntime {
             }),
         ).await?;
         Ok(())
-    }
-
-    pub async fn sync_project_configuration(
-        &self,
-        logical_project_id: &str,
-        project_id: &str,
-        configuration: &ProjectConfiguration,
-    ) -> Result<bool> {
-        configuration.validate()?;
-        anyhow::ensure!(!logical_project_id.trim().is_empty() && !project_id.trim().is_empty(), "invalid project association");
-        let _guard = self.preparing_project.lock().await;
-        if self.power() != Power::Running || self.is_stopping()
-            || self.upstream_url().is_empty() || self.upstream_token().is_empty()
-            || self.record().project_origins.get(project_id).map(String::as_str) != Some(logical_project_id)
-        {
-            return Ok(false);
-        }
-        self.apply_project_configuration(project_id, configuration).await?;
-        self.refresh_projects().await;
-        Ok(true)
     }
 
     /// Pushes scoped, authorized credentials for one project to a running machine over its
@@ -674,53 +655,32 @@ mod tests {
         assert_eq!(shell.lock().unwrap()["projects"][0], sibling);
         assert_eq!(requests.lock().unwrap().iter().map(|r| r["tag"].as_str().unwrap()).collect::<Vec<_>>(),
             ["server.getConfig", "projectClone.start", "subscribeProjectClones", "projects.mutate", "projects.mutate"]);
-        let configuration_json = json!({
-            "title": "Logical title", "icon": {"kind": "lucide", "name": "folder-code", "color": "blue"},
-            "pinned": true, "archived": true,
-            "scripts": [{"id": "check", "name": "Check", "command": "not executed", "icon": "test",
-                "runOnWorktreeCreate": true, "runOnSettle": true, "async": false}],
-        });
-        let mut configured = project.clone();
-        configured.configuration = Some(serde_json::from_value(configuration_json.clone()).unwrap());
-        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
-        // Re-preparing an archived linked checkout must reuse it rather than clone again.
-        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
+        // Editing a checkout after its first creation must not be undone when it is reused.
+        let local_scripts = json!([{"id": "local-check", "name": "Local check", "command": "not executed", "icon": "test", "runOnWorktreeCreate": false, "runOnSettle": false}]);
         {
-            let requests = requests.lock().unwrap();
-            let payload = &requests.last().unwrap()["payload"];
-            assert_eq!(payload["title"], configuration_json["title"]);
-            assert_eq!(payload["projectIcon"], configuration_json["icon"]);
-            assert_eq!(payload["pinned"], true);
-            assert_eq!(payload["archived"], true);
-            assert_eq!(payload["scripts"], configuration_json["scripts"]);
-            assert_eq!(payload["projectId"], first.project_id);
-            assert!(payload.get("workspaceRoot").is_none());
-            assert_eq!(requests.len(), 7);
+            let mut shell = shell.lock().unwrap();
+            shell["projects"][1]["title"] = json!("Local rename");
+            shell["projects"][1]["pinnedAt"] = json!("now");
+            shell["projects"][1]["scripts"] = local_scripts.clone();
         }
-        assert_eq!(shell.lock().unwrap()["projects"][1]["workspaceRoot"], first.cwd);
-        let cleared = serde_json::from_value(json!({
-            "title": "Unarchived", "icon": null, "pinned": false, "archived": false, "scripts": [],
-        })).unwrap();
-        assert!(!restored.sync_project_configuration("wrong-logical", &first.project_id, &cleared).await.unwrap());
-        assert!(!restored.sync_project_configuration(&project.id, "sibling", &cleared).await.unwrap());
-        assert!(!restored.sync_project_configuration(&project.id, "unknown", &cleared).await.unwrap());
-        assert!(restored.sync_project_configuration(&project.id, &first.project_id, invalid.configuration.as_ref().unwrap()).await.is_err());
-        assert_eq!(requests.lock().unwrap().len(), 7);
-        restored.set_power(Power::Stopped);
-        assert!(!restored.sync_project_configuration(&project.id, &first.project_id, &cleared).await.unwrap());
-        assert_eq!(requests.lock().unwrap().len(), 7);
-        restored.set_power(Power::Running);
-        assert!(restored.sync_project_configuration(&project.id, &first.project_id, &cleared).await.unwrap());
-        assert_eq!(requests.lock().unwrap().len(), 8);
-        let shell = shell.lock().unwrap();
-        assert_eq!(shell["projects"][0], sibling);
-        let updated = &shell["projects"][1];
-        assert_eq!(updated["title"], "Unarchived");
-        assert_eq!(updated["workspaceRoot"], first.cwd);
-        assert!(updated["projectIcon"].is_null());
-        assert!(updated["pinnedAt"].is_null());
-        assert!(updated["archivedAt"].is_null());
-        assert_eq!(updated["scripts"], json!([]));
+        let mut configured = project.clone();
+        configured.configuration = Some(serde_json::from_value(json!({
+            "title": "Catalog title", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
+        assert_eq!(requests.lock().unwrap().len(), 5);
+        {
+            let mut shell = shell.lock().unwrap();
+            assert_eq!(shell["projects"][0], sibling);
+            let updated = &mut shell["projects"][1];
+            assert_eq!(updated["title"], "Local rename");
+            assert_eq!(updated["workspaceRoot"], first.cwd);
+            assert_eq!(updated["scripts"], local_scripts);
+            assert_eq!(updated["pinnedAt"], "now");
+            updated["archivedAt"] = json!("now");
+        }
+        assert!(restored.prepare_project(&configured).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 5);
         server.abort();
     }
 

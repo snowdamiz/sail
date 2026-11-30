@@ -48,6 +48,16 @@ const source = {
   },
 };
 const logicalId = LogicalProjectId.make("source");
+const registeredProject = {
+  id: logicalId,
+  repository: {
+    canonicalKey: source.repositoryIdentity.canonicalKey,
+    remoteUrl: source.repositoryIdentity.locator.remoteUrl,
+    relativePath: "packages/web",
+  },
+  configuration: { title: source.title, icon: null, pinned: false, archived: false, scripts: [] },
+  checkouts: [{ environmentId: manager, projectId: source.id }],
+};
 const prepared = {
   environmentId: boat,
   projectId: ProjectId.make("boat-checkout"),
@@ -55,15 +65,36 @@ const prepared = {
 };
 
 it("requires preparation permission and additional import permission only for an unregistered local checkout", () => {
-  const bound = catalogCheckoutPlan(manager, source, [
-    { id: logicalId, checkouts: [{ environmentId: manager, projectId: source.id }] },
-  ]);
+  const bound = catalogCheckoutPlan(manager, source, [registeredProject]);
   const needsImport = catalogCheckoutPlan(manager, source, []);
+  expect(catalogCheckoutPlan(manager, source, [{ ...registeredProject, checkouts: [] }]).kind).toBe(
+    "import",
+  );
   expect(canCreateForCatalogCheckout(null, true, true)).toBe(false);
   expect(canCreateForCatalogCheckout(bound, false, true)).toBe(false);
   expect(canCreateForCatalogCheckout(bound, true, false)).toBe(true);
   expect(canCreateForCatalogCheckout(needsImport, true, false)).toBe(false);
   expect(canCreateForCatalogCheckout(needsImport, true, true)).toBe(true);
+});
+
+it("blocks paid creation for an archived project and a repository already registered under another identity", async () => {
+  const archived = {
+    ...registeredProject,
+    configuration: { ...registeredProject.configuration, archived: true },
+  };
+  const duplicate = { ...registeredProject, id: LogicalProjectId.make("other"), checkouts: [] };
+  for (const [project, reason] of [
+    [archived, "archived"],
+    [duplicate, "registered"],
+  ] as const) {
+    const plan = catalogCheckoutPlan(manager, source, [project]);
+    expect(plan).toEqual({ kind: "blocked", reason });
+    expect(canCreateForCatalogCheckout(plan, true, true)).toBe(false);
+    setup(null);
+    mock.query.mockResolvedValue(AsyncResult.success([project]));
+    await expect(prepareCatalogCheckout(manager, source, "machine")).rejects.toThrow();
+    expect(mock.command).not.toHaveBeenCalled();
+  }
 });
 
 function setup(
@@ -72,7 +103,7 @@ function setup(
   mock.query
     .mockReset()
     .mockResolvedValue(
-      AsyncResult.success(checkouts === null ? [] : [{ id: logicalId, checkouts }]),
+      AsyncResult.success(checkouts === null ? [] : [{ ...registeredProject, checkouts }]),
     );
   mock.readEnvironment
     .mockReset()

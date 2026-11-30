@@ -106,19 +106,6 @@ type PrepareProjectCommand = {
     };
   };
 };
-type SyncProjectConfigurationCommand = {
-  readonly command: "sync_project_configuration";
-  readonly args: {
-    readonly machineId: string;
-    readonly logicalProjectId: string;
-    readonly projectId: string;
-    readonly configuration: LogicalProjectConfiguration;
-  };
-};
-const decodeConfigurationSync = Schema.decodeUnknownEffect(
-  Schema.Struct({ synced: Schema.Boolean }),
-);
-
 export const BoatMachineProxyAccess = Schema.Struct({
   machineId: Schema.NonEmptyString,
   machineName: Schema.NonEmptyString,
@@ -304,9 +291,6 @@ export class BoatSupervisor extends Context.Service<
       project: LogicalProject,
       legacyOriginIds?: ReadonlyArray<string>,
     ) => Effect.Effect<PreparedLogicalProjectCheckout, BoatError>;
-    readonly syncProjectConfiguration?: (
-      input: SyncProjectConfigurationCommand["args"],
-    ) => Effect.Effect<{ readonly synced: boolean }, BoatError>;
     readonly syncProjectCredentials?: (input: {
       readonly machineId: string;
       readonly projectId: string;
@@ -679,7 +663,7 @@ const make = Effect.gen(function* () {
 
   const send = Effect.fn("BoatSupervisor.send")(function* (
     daemon: Daemon,
-    input: BoatInvokeInput | PrepareProjectCommand | SyncProjectConfigurationCommand,
+    input: BoatInvokeInput | PrepareProjectCommand,
     client: BoatClient | undefined,
   ) {
     const response = yield* httpClient
@@ -805,27 +789,6 @@ const make = Effect.gen(function* () {
       ServerMaintenanceBusy: (cause) => new BoatError({ message: cause.message }),
     }),
   );
-  const syncProjectConfiguration = Effect.fn("BoatSupervisor.syncProjectConfiguration")(function* (
-    input: SyncProjectConfigurationCommand["args"],
-  ) {
-    const current = yield* SynchronizedRef.get(lifecycle);
-    if (current._tag !== "Running") return { synced: false };
-    const reply = yield* send(
-      current.daemon,
-      { command: "sync_project_configuration", args: input },
-      undefined,
-    );
-    if (!reply.ok)
-      return yield* new BoatError({
-        message: "Could not synchronize project configuration to the Boat.",
-      });
-    return yield* decodeConfigurationSync(reply.data).pipe(
-      Effect.mapError(
-        () => new BoatError({ message: "Boat did not confirm the configuration update." }),
-      ),
-    );
-  });
-
   const subscribeWithCurrentStatus = SynchronizedRef.modifyEffect(lifecycle, (current) =>
     PubSub.subscribe(hub).pipe(
       Effect.map((subscription) => [[subscription, statusOf(current)] as const, current]),
@@ -1003,7 +966,6 @@ const make = Effect.gen(function* () {
   return BoatSupervisor.of({
     invoke,
     prepareProject,
-    syncProjectConfiguration,
     syncProjectCredentials,
     syncProviderAuth,
     getMachineProxyAccess,

@@ -40,11 +40,13 @@ type Request =
 export function BoatSessionPickerDialog({
   manager,
   canCreateForProject,
+  creationBlockReason,
   onClose,
   onSelect,
 }: {
   readonly manager: EnvironmentId;
   readonly canCreateForProject: boolean;
+  readonly creationBlockReason?: string | undefined;
   readonly onClose: () => void;
   readonly onSelect: (
     machine: MachineView & { environmentId: EnvironmentId },
@@ -75,6 +77,7 @@ export function BoatSessionPickerDialog({
             <ReadyPicker
               manager={manager}
               canCreateForProject={canCreateForProject}
+              creationBlockReason={creationBlockReason}
               state={page.state}
               request={request}
               setRequest={setRequest}
@@ -103,6 +106,7 @@ export function BoatSessionPickerDialog({
 function ReadyPicker({
   manager,
   canCreateForProject,
+  creationBlockReason,
   state,
   request,
   setRequest,
@@ -110,6 +114,7 @@ function ReadyPicker({
 }: {
   readonly manager: EnvironmentId;
   readonly canCreateForProject: boolean;
+  readonly creationBlockReason?: string | undefined;
   readonly state: UiState;
   readonly request: Request;
   readonly setRequest: (request: Request) => void;
@@ -314,7 +319,7 @@ function ReadyPicker({
       </Button>
       {!canCreateForProject ? (
         <p role="status" className="text-xs text-muted-foreground">
-          <T>Project setup permission is required to start a Boat.</T>
+          {creationBlockReason ?? <T>Project setup permission is required to start a Boat.</T>}
         </p>
       ) : null}
       {request.kind === "failed" ? (

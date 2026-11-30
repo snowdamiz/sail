@@ -705,23 +705,6 @@ impl Daemon {
                 self.refresh_mcp().await;
                 result.map(|_| Reply::default())
             }
-            "sync_project_configuration" => {
-                #[derive(Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Args {
-                    machine_id: String,
-                    logical_project_id: String,
-                    project_id: String,
-                    configuration: crate::projects::ProjectConfiguration,
-                }
-                let args: Args = parse_args(name, &body)?;
-                let machine = self.app()?.machine(&args.machine_id).map_err(err)?;
-                let synced = machine
-                    .sync_project_configuration(&args.logical_project_id, &args.project_id, &args.configuration)
-                    .await
-                    .map_err(err)?;
-                Reply::data(json!({ "synced": synced }))
-            }
             "sync_project_credentials" => {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "camelCase")]

@@ -32,6 +32,7 @@ import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject, useThreadShellsForProjectRefs, waitForProject } from "../state/entities";
 import {
   canCreateForCatalogCheckout,
+  catalogCheckoutBlockedMessage,
   catalogCheckoutPlan,
   prepareCatalogCheckout,
 } from "../lib/catalogCheckout";
@@ -804,6 +805,11 @@ export const BranchToolbar = memo(function BranchToolbar({
       <BoatSessionPickerDialog
         manager={boatManager}
         canCreateForProject={canCreateBoatForProject}
+        creationBlockReason={
+          checkoutPlan?.kind === "blocked"
+            ? catalogCheckoutBlockedMessage(checkoutPlan.reason)
+            : undefined
+        }
         onClose={() => setBoatPickerOpen(false)}
         onSelect={async (machine) => {
           if (machine.environmentId === environmentId) {

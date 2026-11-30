@@ -3132,6 +3132,8 @@
   "cde84b45d4aebd17": "No se pudo verificar el adjunto subido. Vuelve a intentarlo cuando el servidor se reconecte.",
   "3a69567de3069c41": "El adjunto aún se está subiendo",
   "475fcc23da6c9997": "Los adjuntos aún se están subiendo",
+  "3a68408a95102da2": "Desarchiva este proyecto antes de iniciar un Boat.",
+  "ff2088fba5d9f2fe": "Este repositorio ya está registrado. Selecciónalo en Proyectos.",
   "8a716fa4339878b4": "L{start} (antes)",
   "bb4924538fda7405": "L{start} a L{end} (antes)",
   "b0c4ffd6931493e9": "L{start} a L{end}",

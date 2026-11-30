@@ -885,6 +885,7 @@ function makeHarness(options: HarnessOptions = {}) {
         Effect.sync(() => {
           calls.credentialSyncedProjects.push(projectId);
         }),
+      syncPreparedProject: () => Effect.succeed(false),
       syncAllRunning: Effect.void,
     }),
   );

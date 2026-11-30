@@ -17,6 +17,8 @@ Set up your first coding project, give its agents access to the credentials they
 
 If **Add project** opens the managing server's Projects catalog, register a Git URL once or select an existing local project under **Import existing local projects**. Choose the project, authorize its credentials, and select **Run on Boat**, choose the machine size, and use a suitable existing Boat or select **Create new Boat**. Once it is ready and connected, select **Use this Boat** to prepare the project checkout. **Auto** uses a matching local checkout if available, otherwise a Boat. **Run locally** uses a project imported from the managing computer. If you already have a local checkout, import it instead of registering the same Git URL separately. If you need a new local checkout, use **Open a local folder or checkout** first.
 
+New Boat checkouts inherit the catalog's saved project configuration. Reusing an existing checkout preserves its local project settings and actions. Changes to project configuration on different machines are not yet synchronized bidirectionally.
+
 On clients without the project catalog:
 
 1. On Sail Desktop's Welcome page, select an existing project from your supported agent history. Select **Review all** if you do not see it. Select **Start** to import the checked projects and available conversations. You can reopen the page from **Settings → About → Welcome page**.

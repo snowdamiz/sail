@@ -11,7 +11,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectCredentials from "../secrets/ProjectCredentials.ts";
-import * as LogicalProjectCatalog from "../project/LogicalProjectCatalog.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { BoatSupervisor } from "./BoatSupervisor.ts";
 
@@ -66,6 +65,11 @@ export class BoatCredentialSync extends Context.Service<
   BoatCredentialSync,
   {
     readonly syncProject: (originProjectId: ProjectId) => Effect.Effect<void>;
+    readonly syncPreparedProject: (
+      originProjectId: ProjectId,
+      machineId: string,
+      destinationProjectId: ProjectId,
+    ) => Effect.Effect<boolean>;
     readonly syncAllRunning: Effect.Effect<void>;
   }
 >()("t3/boat/BoatCredentialSync") {}
@@ -75,10 +79,8 @@ const make = Effect.gen(function* () {
   const boatSupervisor = yield* BoatSupervisor;
   const serverSettings = yield* ServerSettingsService;
   const projectCredentials = yield* ProjectCredentials.ProjectCredentials;
-  const catalog = yield* Effect.serviceOption(LogicalProjectCatalog.LogicalProjectCatalog);
 
   const syncedFingerprints = new Map<string, string>();
-  const syncedConfigurationRevisions = new Map<string, number>();
   const lastStateRef = yield* Ref.make<Option.Option<unknown>>(Option.none());
   const syncLock = yield* Semaphore.make(1);
 
@@ -113,42 +115,6 @@ const make = Effect.gen(function* () {
         syncedFingerprints.delete(key);
       }
     }
-    for (const key of syncedConfigurationRevisions.keys()) {
-      const machineId = key.slice(0, key.indexOf("\0"));
-      if (!runningMachineIds.has(machineId)) syncedConfigurationRevisions.delete(key);
-    }
-
-    if (Option.isSome(catalog) && boatSupervisor.syncProjectConfiguration !== undefined) {
-      const logicalProjects = yield* catalog.value.list.pipe(Effect.orElseSucceed(() => []));
-      for (const logical of logicalProjects) {
-        if (
-          options?.filterOriginProjectIds !== undefined &&
-          !options.filterOriginProjectIds.has(ProjectId.make(logical.id))
-        )
-          continue;
-        for (const checkout of logical.checkouts) {
-          const machine = machines.find(
-            (candidate) =>
-              candidate.environmentId === checkout.environmentId &&
-              runningMachineIds.has(candidate.id),
-          );
-          if (machine === undefined) continue;
-          const key = syncKey(machine.id, checkout.projectId);
-          if (syncedConfigurationRevisions.get(key) === logical.revision) continue;
-          const synced = yield* boatSupervisor
-            .syncProjectConfiguration({
-              machineId: machine.id,
-              logicalProjectId: logical.id,
-              projectId: checkout.projectId,
-              configuration: logical.configuration,
-            })
-            .pipe(Effect.option);
-          if (Option.isSome(synced) && synced.value.synced)
-            syncedConfigurationRevisions.set(key, logical.revision);
-        }
-      }
-    }
-
     // Collect running targets grouped by originProjectId to resolve each project at most once.
     const targetsByOrigin = new Map<
       ProjectId,
@@ -246,6 +212,30 @@ const make = Effect.gen(function* () {
 
   const syncProject = (originProjectId: ProjectId): Effect.Effect<void> =>
     runSync({ filterOriginProjectIds: new Set([originProjectId]), forceEmptySync: true });
+  const syncPreparedProject = (
+    originProjectId: ProjectId,
+    machineId: string,
+    destinationProjectId: ProjectId,
+  ) =>
+    syncLock.withPermits(1)(
+      Effect.gen(function* () {
+        const syncRpc = boatSupervisor.syncProjectCredentials;
+        if (syncRpc === undefined) return false;
+        const { complete, credentials } =
+          yield* projectCredentials.resolveForBoatSync(originProjectId);
+        if (!complete) return false;
+        const result = yield* syncRpc({
+          machineId,
+          projectId: destinationProjectId,
+          credentials,
+        }).pipe(Effect.option);
+        if (Option.isNone(result) || !result.value.synced) return false;
+        const key = syncKey(machineId, destinationProjectId);
+        if (credentials.length === 0) syncedFingerprints.delete(key);
+        else syncedFingerprints.set(key, yield* fingerprintCredentials(digest, credentials));
+        return true;
+      }),
+    );
   const syncAllRunning: Effect.Effect<void> = runSync();
 
   if (boatSupervisor.passiveEvents !== undefined) {
@@ -300,6 +290,7 @@ const make = Effect.gen(function* () {
 
   return BoatCredentialSync.of({
     syncProject,
+    syncPreparedProject,
     syncAllRunning,
   });
 });

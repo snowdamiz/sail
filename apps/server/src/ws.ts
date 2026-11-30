@@ -3787,15 +3787,7 @@ export const layerWsRpc = (
                   Effect.fail(
                     new LogicalProjectError({ message: "The project catalog is unavailable." }),
                   ),
-                onSome: (catalog) =>
-                  catalog.update(input).pipe(
-                    Effect.tap(() =>
-                      Option.match(boatCredentialSyncOption, {
-                        onNone: () => Effect.void,
-                        onSome: (sync) => sync.syncProject(ProjectId.make(input.id)),
-                      }),
-                    ),
-                  ),
+                onSome: (catalog) => catalog.update(input),
               }),
         [WS_METHODS.logicalProjectsPrepare]: Effect.fn("LogicalProjects.prepare")(
           function* (input) {
@@ -3855,27 +3847,10 @@ export const layerWsRpc = (
                   message: "Import this local checkout before using it in the project catalog.",
                 });
               }
-              const shared = project.configuration;
-              yield* projectService
-                .update({
-                  commandId: CommandId.make(
-                    `logical-project-config:${project.id}:${project.revision}:${local.value.id}`,
-                  ),
-                  projectId: local.value.id,
-                  title: shared.title,
-                  projectIcon: shared.icon,
-                  pinned: shared.pinned,
-                  archived: shared.archived,
-                  scripts: shared.scripts,
-                })
-                .pipe(
-                  Effect.mapError(
-                    () =>
-                      new LogicalProjectError({
-                        message: "Could not apply project configuration locally.",
-                      }),
-                  ),
-                );
+              if (local.value.archivedAt != null)
+                return yield* new LogicalProjectError({
+                  message: "Unarchive the local checkout before opening it.",
+                });
               return checkout;
             }
             if (boats.prepareProject === undefined)
@@ -3895,36 +3870,19 @@ export const layerWsRpc = (
                 Effect.mapError((error) => new LogicalProjectError({ message: error.message })),
               );
             yield* catalog.bind(project.id, checkout);
-            if (
-              Option.isSome(projectCredentialsOption) &&
-              boats.syncProjectCredentials !== undefined
-            ) {
-              const credentials = yield* projectCredentialsOption.value.resolveForBoatSync(
-                ProjectId.make(project.id),
-              );
-              if (!credentials.complete)
+            if (Option.isSome(projectCredentialsOption)) {
+              const sync = Option.isSome(boatCredentialSyncOption)
+                ? boatCredentialSyncOption.value.syncPreparedProject
+                : undefined;
+              if (
+                sync === undefined ||
+                !(yield* sync(ProjectId.make(project.id), input.machineId, checkout.projectId))
+              ) {
                 return yield* new LogicalProjectError({
                   message:
-                    "Some project credentials could not be read. Check Secrets on the managing server and try again.",
+                    "Could not verify project credentials on the Boat. Check Secrets on the managing server and try again.",
                 });
-              const synced = yield* boats
-                .syncProjectCredentials({
-                  machineId: input.machineId,
-                  projectId: checkout.projectId,
-                  credentials: credentials.credentials,
-                })
-                .pipe(
-                  Effect.mapError(
-                    () =>
-                      new LogicalProjectError({
-                        message: "Could not synchronize project credentials to the Boat.",
-                      }),
-                  ),
-                );
-              if (!synced.synced)
-                return yield* new LogicalProjectError({
-                  message: "The Boat is not ready to receive project credentials. Try again.",
-                });
+              }
             }
             return checkout;
           },

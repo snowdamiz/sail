@@ -3134,6 +3134,8 @@
   "cde84b45d4aebd17": "Hochgeladener Anhang konnte nicht überprüft werden. Versuche es erneut, wenn der Server wieder verbunden ist.",
   "3a69567de3069c41": "Anhang wird noch hochgeladen",
   "475fcc23da6c9997": "Anhänge werden noch hochgeladen",
+  "3a68408a95102da2": "Hebe die Archivierung des Projekts auf, bevor du ein Boat startest.",
+  "ff2088fba5d9f2fe": "Dieses Repository ist bereits registriert. Wähle es unter Projekte aus.",
   "8a716fa4339878b4": "Z. {start} (vorher)",
   "bb4924538fda7405": "Z. {start} bis Z. {end} (vorher)",
   "b0c4ffd6931493e9": "Z. {start} bis Z. {end}",

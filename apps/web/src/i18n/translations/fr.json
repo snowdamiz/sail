@@ -3132,6 +3132,8 @@
   "cde84b45d4aebd17": "La pièce jointe envoyée n’a pas pu être vérifiée. Réessayez quand le serveur sera reconnecté.",
   "3a69567de3069c41": "Pièce jointe en cours d’envoi",
   "475fcc23da6c9997": "Pièces jointes en cours d’envoi",
+  "3a68408a95102da2": "Désarchivez ce projet avant de démarrer un Boat.",
+  "ff2088fba5d9f2fe": "Ce dépôt est déjà enregistré. Sélectionnez-le dans Projets.",
   "8a716fa4339878b4": "L{start} (avant)",
   "bb4924538fda7405": "L{start} à L{end} (avant)",
   "b0c4ffd6931493e9": "L{start} à L{end}",
