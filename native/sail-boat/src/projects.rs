@@ -35,9 +35,75 @@ pub struct ProjectDescriptor {
     pub remote_url: String,
     pub repo_key: String,
     pub subdirectory: String,
+    pub configuration: Option<ProjectConfiguration>,
+    #[serde(default)]
+    pub legacy_origin_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProjectConfiguration {
+    pub title: String,
+    pub icon: Value,
+    pub pinned: bool,
+    pub archived: bool,
+    pub scripts: Vec<Value>,
+}
+
+impl ProjectConfiguration {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        fn nonempty(value: &Value) -> bool {
+            value.as_str().is_some_and(|s| !s.trim().is_empty() && s == s.trim())
+        }
+        fn color(value: &Value) -> bool {
+            matches!(value.as_str(), Some(
+                "gray" | "red" | "orange" | "amber" | "yellow" | "lime" | "green" |
+                "emerald" | "teal" | "cyan" | "sky" | "blue" | "indigo" | "violet" |
+                "purple" | "fuchsia" | "pink" | "rose"
+            ))
+        }
+        fn short_text(value: &Value, max: usize) -> bool {
+            nonempty(value) && value.as_str().unwrap().encode_utf16().count() <= max
+        }
+        anyhow::ensure!(!self.title.trim().is_empty() && self.title == self.title.trim(), "invalid project configuration title");
+        let icon = &self.icon;
+        let valid_icon = icon.is_null() || icon.as_object().is_some_and(|fields| {
+            match icon["kind"].as_str() {
+                Some("lucide") => fields.len() == 3 && color(&icon["color"])
+                    && short_text(&icon["name"], 64)
+                    && icon["name"].as_str().unwrap().split('-').all(|part| {
+                        !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    }),
+                Some("emoji") => fields.len() == 2 && short_text(&icon["emoji"], 32),
+                Some("monogram") => fields.len() == 3 && color(&icon["color"])
+                    && short_text(&icon["text"], 32)
+                    && icon["text"].as_str().unwrap().chars().next().is_some_and(char::is_alphanumeric),
+                _ => false,
+            }
+        });
+        anyhow::ensure!(valid_icon, "invalid project configuration icon");
+        for script in &self.scripts {
+            let valid_script = script.as_object().is_some_and(|fields| {
+                ["id", "name", "command"].iter().all(|key| nonempty(&script[*key]))
+                    && matches!(script["icon"].as_str(), Some("play" | "test" | "lint" | "configure" | "build" | "debug"))
+                    && script["runOnWorktreeCreate"].is_boolean()
+                    && fields.iter().all(|(key, value)| match key.as_str() {
+                        "id" | "name" | "command" | "icon" | "runOnWorktreeCreate" => true,
+                        "runOnSettle" | "stopOnSettle" | "async" | "autoOpenPreview" => value.is_boolean(),
+                        "previewUrl" => nonempty(value),
+                        _ => false,
+                    })
+            });
+            anyhow::ensure!(valid_script, "invalid project configuration script");
+        }
+        Ok(())
+    }
 }
 
 impl ProjectDescriptor {
+    pub fn allows_origin(&self, origin: &str) -> bool {
+        origin == self.id || self.legacy_origin_ids.iter().any(|legacy| legacy == origin)
+    }
     pub fn validate(&self) -> anyhow::Result<()> {
         fn relative(path: &str) -> bool {
             !path.contains(['\\', '\0'])
@@ -50,6 +116,9 @@ impl ProjectDescriptor {
                 && (self.subdirectory.is_empty() || relative(&self.subdirectory)),
             "invalid project descriptor"
         );
+        if let Some(configuration) = &self.configuration {
+            configuration.validate()?;
+        }
         Ok(())
     }
 
@@ -74,6 +143,8 @@ impl From<&Project> for ProjectDescriptor {
             remote_url: project.remote_url.clone(),
             repo_key: project.repo_key.clone(),
             subdirectory: project.subdirectory.clone(),
+            configuration: None,
+            legacy_origin_ids: Vec::new(),
         }
     }
 }
@@ -216,6 +287,37 @@ mod tests {
             pinned: false,
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn rejects_invalid_logical_configuration() {
+        let valid = json!({
+            "title": "Project", "icon": {"kind": "emoji", "emoji": "🚢"}, "pinned": false, "archived": false,
+            "scripts": [{"id": "check", "name": "Check", "command": "cargo test", "icon": "test", "runOnWorktreeCreate": false}]
+        });
+        let validate = |value: Value| {
+            serde_json::from_value::<ProjectConfiguration>(value).and_then(|config| {
+                config.validate().map_err(serde::de::Error::custom)
+            }).is_ok()
+        };
+        assert!(validate(valid.clone()));
+        for (field, value) in [
+            ("title", json!(" ")), ("icon", json!("image.png")),
+            ("icon", json!({"kind":"lucide","name":"a/b","color":"blue"})),
+            ("icon", json!({"kind":"emoji","emoji":" "})),
+            ("pinned", json!("false")), ("archived", Value::Null),
+            ("scripts", json!([{"id":"check"}])),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[field] = value;
+            assert!(!validate(invalid), "{field}");
+        }
+        let mut invalid = valid.clone();
+        invalid["scripts"][0]["runOnSettle"] = json!("yes");
+        assert!(!validate(invalid));
+        let mut missing_icon = valid.clone();
+        missing_icon.as_object_mut().unwrap().remove("icon");
+        assert!(!validate(missing_icon));
     }
 
     #[test]

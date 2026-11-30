@@ -9,6 +9,7 @@ import {
   type LogicalProjectCheckout,
   type LogicalProjectRegisterInput,
   type LogicalProjectUpdateInput,
+  type RepositoryIdentity,
 } from "@t3tools/contracts";
 import {
   cloneUrlProtocol,
@@ -35,6 +36,9 @@ const decodeCheckoutRows = Schema.decodeUnknownEffect(
   Schema.Array(Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId })),
 );
 const decodeLogicalProject = Schema.decodeUnknownEffect(LogicalProject);
+const encodeRepository = Schema.encodeEffect(Schema.fromJsonString(LogicalProjectRepository));
+const encodeConfiguration = Schema.encodeEffect(Schema.fromJsonString(LogicalProjectConfiguration));
+const isLogicalProjectError = Schema.is(LogicalProjectError);
 const failure = (message: string) => new LogicalProjectError({ message });
 
 export class LogicalProjectCatalog extends Context.Service<
@@ -43,6 +47,8 @@ export class LogicalProjectCatalog extends Context.Service<
     readonly list: Effect.Effect<ReadonlyArray<LogicalProject>, LogicalProjectError>;
     readonly register: (
       input: LogicalProjectRegisterInput,
+      initialConfiguration?: LogicalProjectConfiguration,
+      sourceCheckout?: LogicalProjectCheckout,
     ) => Effect.Effect<LogicalProject, LogicalProjectError>;
     readonly update: (
       input: LogicalProjectUpdateInput,
@@ -80,6 +86,20 @@ export function repositorySource(
   return { remoteUrl, canonicalKey, relativePath };
 }
 
+export function matchesLogicalRepository(
+  repository: LogicalProjectRepository,
+  identity: RepositoryIdentity | null | undefined,
+  workspaceRoot: string,
+): boolean {
+  const root = identity?.rootPath?.replaceAll("\\", "/").replace(/\/$/u, "");
+  const cwd = workspaceRoot.replaceAll("\\", "/").replace(/\/$/u, "");
+  return (
+    identity?.canonicalKey === repository.canonicalKey &&
+    root !== undefined &&
+    cwd === (repository.relativePath === "" ? root : `${root}/${repository.relativePath}`)
+  );
+}
+
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const random = yield* SecureRandom.SecureRandom;
@@ -110,12 +130,14 @@ const make = Effect.gen(function* () {
 
   const register: LogicalProjectCatalog["Service"]["register"] = Effect.fn(
     "LogicalProjectCatalog.register",
-  )(function* (input) {
+  )(function* (input, initialConfiguration, sourceCheckout) {
     const repository = repositorySource(input);
     if (repository === null)
       return yield* failure("Enter a Git remote and a valid repository-relative project path.");
-    const id = LogicalProjectId.make(`logical-${yield* random.uuidV4().pipe(Effect.orDie)}`);
-    const configuration: LogicalProjectConfiguration = {
+    const id = LogicalProjectId.make(
+      sourceCheckout?.projectId ?? `logical-${yield* random.uuidV4().pipe(Effect.orDie)}`,
+    );
+    const configuration: LogicalProjectConfiguration = initialConfiguration ?? {
       title: input.title,
       icon: null,
       pinned: false,
@@ -127,7 +149,7 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           yield* sql`
         INSERT INTO logical_projects (logical_project_id, repository_key, relative_path, revision, repository_json, configuration_json)
-        VALUES (${id}, ${repository.canonicalKey}, ${repository.relativePath}, 0, ${JSON.stringify(repository)}, ${JSON.stringify(configuration)})
+        VALUES (${id}, ${repository.canonicalKey}, ${repository.relativePath}, 0, ${yield* encodeRepository(repository)}, ${yield* encodeConfiguration(configuration)})
         ON CONFLICT (repository_key, relative_path) DO NOTHING
       `;
           const rows = yield* sql<{ id: LogicalProjectId }>`
@@ -136,10 +158,32 @@ const make = Effect.gen(function* () {
       `;
           const existing = rows[0];
           if (existing === undefined) return yield* failure("Could not register logical project.");
+          if (sourceCheckout !== undefined) {
+            if (existing.id !== id) {
+              return yield* failure(
+                "This repository is already registered with another project identity.",
+              );
+            }
+            yield* sql`
+              INSERT INTO logical_project_checkouts (logical_project_id, environment_id, project_id)
+              VALUES (${id}, ${sourceCheckout.environmentId}, ${sourceCheckout.projectId})
+              ON CONFLICT (environment_id, project_id) DO NOTHING
+            `;
+            const bindings = yield* sql<{ id: LogicalProjectId }>`
+              SELECT logical_project_id AS id FROM logical_project_checkouts
+              WHERE environment_id = ${sourceCheckout.environmentId} AND project_id = ${sourceCheckout.projectId}
+            `;
+            if (bindings[0]?.id !== id)
+              return yield* failure("This checkout belongs to another logical project.");
+          }
           return yield* read(existing.id);
         }),
       )
-      .pipe(Effect.mapError(() => failure("Could not register logical project.")));
+      .pipe(
+        Effect.mapError((error) =>
+          isLogicalProjectError(error) ? error : failure("Could not register logical project."),
+        ),
+      );
   });
 
   const update: LogicalProjectCatalog["Service"]["update"] = Effect.fn(
@@ -149,7 +193,7 @@ const make = Effect.gen(function* () {
       .withTransaction(
         Effect.gen(function* () {
           const rows = yield* sql`
-        UPDATE logical_projects SET configuration_json = ${JSON.stringify(input.configuration)}, revision = revision + 1
+        UPDATE logical_projects SET configuration_json = ${yield* encodeConfiguration(input.configuration)}, revision = revision + 1
         WHERE logical_project_id = ${input.id} AND revision = ${input.expectedRevision}
         RETURNING revision
       `;
@@ -160,9 +204,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((error) =>
-          error instanceof LogicalProjectError
-            ? error
-            : failure("Could not update logical project."),
+          isLogicalProjectError(error) ? error : failure("Could not update logical project."),
         ),
       );
   });
@@ -189,9 +231,7 @@ const make = Effect.gen(function* () {
         )
         .pipe(
           Effect.mapError((error) =>
-            error instanceof LogicalProjectError
-              ? error
-              : failure("Could not bind project checkout."),
+            isLogicalProjectError(error) ? error : failure("Could not bind project checkout."),
           ),
         );
     },

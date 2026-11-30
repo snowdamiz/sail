@@ -14,6 +14,7 @@ import { Button } from "./ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
+import { openLogicalProjectsDialog, useLogicalProjectManager } from "./LogicalProjectsDialog";
 
 export function NoProjectsHero() {
   const gt = useGT();
@@ -31,6 +32,7 @@ export function NoProjectsHero() {
       !environmentSupportsLocalSessions(environment.serverConfig),
   );
   const needsBoat = !hasSessionHost && hasControlPlane;
+  const logicalProjectManager = useLogicalProjectManager();
 
   return (
     <SidebarInset
@@ -59,6 +61,12 @@ export function NoProjectsHero() {
               <div className="mt-6 flex justify-center gap-2">
                 {needsBoat ? (
                   <>
+                    {logicalProjectManager !== null ? (
+                      <Button size="sm" onClick={openLogicalProjectsDialog}>
+                        <PlusIcon className="size-4" />
+                        <T>Add project</T>
+                      </Button>
+                    ) : null}
                     <Button size="sm" render={<Link to="/boats" />}>
                       <SailBrandMark className="size-4" aria-hidden="true" />
                       <T>Open Boats</T>
@@ -73,7 +81,14 @@ export function NoProjectsHero() {
                   </>
                 ) : (
                   <>
-                    <Button size="sm" onClick={() => openCommandPalette({ open: "add-project" })}>
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        logicalProjectManager !== null
+                          ? openLogicalProjectsDialog()
+                          : openCommandPalette({ open: "add-project" })
+                      }
+                    >
                       <PlusIcon className="size-4" />
                       <T>Add project</T>
                     </Button>

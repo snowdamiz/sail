@@ -54,6 +54,7 @@ const state = vi.hoisted(() => ({
 vi.mock(import("../../state/boats"), async (original) => ({
   ...(await original()),
   boatsEnvironment: {
+    ...(await original()).boatsEnvironment,
     view: (({ environmentId }: { environmentId: EnvironmentId }) =>
       state.remoteViews.get(environmentId) ?? state.view) as never,
     invoke: {

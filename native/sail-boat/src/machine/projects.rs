@@ -3,7 +3,7 @@
 //! shows its progress in Sail, then the env files written in with `projects.writeFile`.
 
 use super::{MachineRuntime, Power};
-use crate::projects::{self, Project, ProjectDescriptor};
+use crate::projects::{self, Project, ProjectConfiguration, ProjectDescriptor};
 use crate::proxy::upstream;
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -39,16 +39,27 @@ fn exact_project<'a>(
     descriptor: &ProjectDescriptor,
     origins: &std::collections::HashMap<String, String>,
 ) -> Result<Option<&'a Value>> {
-    let matches: Vec<_> = projects::live(shell)
-        .filter(|p| descriptor.matches(p) && p["id"].as_str().is_some_and(|id| !id.is_empty()))
+    let matches: Vec<_> = shell["projects"].as_array().into_iter().flatten()
+        .filter(|p| p["deletedAt"].is_null() && descriptor.matches(p) && p["id"].as_str().is_some_and(|id| {
+            !id.is_empty() && (p["archivedAt"].is_null()
+                || (descriptor.configuration.is_some() && origins.get(id).is_some_and(|origin| descriptor.allows_origin(origin))))
+        }))
         .collect();
     let linked: Vec<_> = matches.iter().copied().filter(|p| {
-        origins.get(p["id"].as_str().unwrap()) == Some(&descriptor.id)
+        origins.get(p["id"].as_str().unwrap()).is_some_and(|origin| descriptor.allows_origin(origin))
     }).collect();
     match (linked.as_slice(), matches.as_slice()) {
         ([project], _) => Ok(Some(project)),
         ([], []) => Ok(None),
-        ([], [project]) if !origins.contains_key(project["id"].as_str().unwrap()) => Ok(Some(project)),
+        ([], [project]) if !origins.contains_key(project["id"].as_str().unwrap()) => {
+            if let Some(configuration) = &descriptor.configuration {
+                let has_conflicting_settings = (!project["projectIcon"].is_null() && project["projectIcon"] != configuration.icon)
+                    || (!project["pinnedAt"].is_null() && !configuration.pinned)
+                    || project["scripts"].as_array().is_some_and(|scripts| !scripts.is_empty() && scripts != &configuration.scripts);
+                anyhow::ensure!(!has_conflicting_settings, "existing checkout has different project settings: {}", descriptor.title);
+            }
+            Ok(Some(project))
+        },
         _ => bail!("ambiguous or already linked project: {}", descriptor.title),
     }
 }
@@ -152,24 +163,29 @@ impl MachineRuntime {
         self.kept_awake(async {
             let shell = self.shell_snapshot().await?;
             self.set_projects_from(&shell);
-            if let Some(existing) = exact_project(&shell, project, &self.record().project_origins)? {
-                return self.prepared(project, existing);
+            let prepared = if let Some(existing) = exact_project(&shell, project, &self.record().project_origins)? {
+                self.prepared(project, existing)?
+            } else {
+                // A sibling project in the same repository must not be relocated or cloned over.
+                let separate_checkout = projects::live(&shell).any(|p| {
+                    p["repositoryIdentity"]["canonicalKey"].as_str() == Some(project.repo_key.as_str())
+                });
+                self.begin_adding(project)?;
+                let result = self.prepare_clone(project, separate_checkout).await;
+                self.finish_adding(project).await;
+                result?
+            };
+            if let Some(configuration) = &project.configuration {
+                self.apply_project_configuration(&prepared.project_id, configuration).await?;
+                self.refresh_projects().await;
             }
-
-            // A sibling project in the same repository must not be relocated or cloned over.
-            let separate_checkout = projects::live(&shell).any(|p| {
-                p["repositoryIdentity"]["canonicalKey"].as_str() == Some(project.repo_key.as_str())
-            });
-            self.begin_adding(project)?;
-            let result = self.prepare_clone(project, separate_checkout).await;
-            self.finish_adding(project).await;
-            result
+            Ok(prepared)
         }).await
     }
 
     fn prepared(&self, descriptor: &ProjectDescriptor, project: &Value) -> Result<PreparedProject> {
         let project_id = project["id"].as_str().unwrap().to_owned();
-        if self.record().project_origins.get(&project_id).is_some_and(|origin| origin != &descriptor.id) {
+        if self.record().project_origins.get(&project_id).is_some_and(|origin| !descriptor.allows_origin(origin)) {
             bail!("project is already linked to another logical project");
         }
         self.record_project_origin(project_id.clone(), descriptor.id.clone());
@@ -284,6 +300,39 @@ impl MachineRuntime {
         self.update_record(|record| {
             record.project_origins.insert(destination_id, source_id);
         });
+    }
+
+    async fn apply_project_configuration(&self, project_id: &str, configuration: &ProjectConfiguration) -> Result<()> {
+        upstream::call(
+            &self.upstream_url(), &self.upstream_token(), "projects.mutate",
+            json!({
+                "type": "project.update", "commandId": uuid(), "projectId": project_id,
+                "title": configuration.title, "projectIcon": configuration.icon,
+                "pinned": configuration.pinned, "archived": configuration.archived,
+                "scripts": configuration.scripts,
+            }),
+        ).await?;
+        Ok(())
+    }
+
+    pub async fn sync_project_configuration(
+        &self,
+        logical_project_id: &str,
+        project_id: &str,
+        configuration: &ProjectConfiguration,
+    ) -> Result<bool> {
+        configuration.validate()?;
+        anyhow::ensure!(!logical_project_id.trim().is_empty() && !project_id.trim().is_empty(), "invalid project association");
+        let _guard = self.preparing_project.lock().await;
+        if self.power() != Power::Running || self.is_stopping()
+            || self.upstream_url().is_empty() || self.upstream_token().is_empty()
+            || self.record().project_origins.get(project_id).map(String::as_str) != Some(logical_project_id)
+        {
+            return Ok(false);
+        }
+        self.apply_project_configuration(project_id, configuration).await?;
+        self.refresh_projects().await;
+        Ok(true)
     }
 
     /// Pushes scoped, authorized credentials for one project to a running machine over its
@@ -475,7 +524,24 @@ mod tests {
         assert!(exact_project(&shell, &project, &origins).is_err());
         origins.insert("exact".into(), "logical".into());
         assert_eq!(exact_project(&shell, &project, &origins).unwrap().unwrap()["id"], "exact");
+        let mut migrating = descriptor("pkg");
+        origins.insert("exact".into(), "legacy-source".into());
+        assert!(exact_project(&shell, &migrating, &origins).is_err());
+        migrating.legacy_origin_ids.push("legacy-source".into());
+        assert_eq!(exact_project(&shell, &migrating, &origins).unwrap().unwrap()["id"], "exact");
         assert_eq!(exact_project(&shell, &descriptor(""), &origins).unwrap().unwrap()["id"], "root");
+    }
+
+    #[test]
+    fn prepare_does_not_overwrite_unassociated_checkout_settings() {
+        let mut project = descriptor("");
+        project.configuration = Some(serde_json::from_value(json!({
+            "title": "Project", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        let mut existing = checkout("existing", "/repo", "/repo");
+        existing["scripts"] = json!([{"id": "local-script"}]);
+        let shell = json!({"projects": [existing]});
+        assert!(exact_project(&shell, &project, &Default::default()).is_err());
     }
 
     #[test]
@@ -538,7 +604,18 @@ mod tests {
                                 assert_eq!(payload["projectId"], *clone_id.lock().unwrap());
                                 let mut shell = shell.lock().unwrap();
                                 let project = &mut shell["projects"][1];
-                                project["workspaceRoot"] = payload["workspaceRoot"].clone();
+                                if let Some(root) = payload.get("workspaceRoot") {
+                                    assert_eq!(payload.as_object().unwrap().len(), 4);
+                                    project["workspaceRoot"] = root.clone();
+                                } else {
+                                    assert_eq!(payload.as_object().unwrap().len(), 8);
+                                    for field in ["title", "projectIcon", "scripts"] {
+                                        project[field] = payload[field].clone();
+                                    }
+                                    for (field, timestamp) in [("pinned", "pinnedAt"), ("archived", "archivedAt")] {
+                                        project[timestamp] = if payload[field] == true { json!("now") } else { Value::Null };
+                                    }
+                                }
                                 project.clone()
                             }
                             tag => panic!("unexpected RPC: {tag}"),
@@ -561,12 +638,24 @@ mod tests {
         let mut record = old_machine_record();
         record.upstream_url = url.clone();
         record.watchdog_url = url;
+        record.upstream_token = "test-token".into();
         let machine = MachineRuntime::new(shared, record, dir.path().join("machine"));
         machine.set_power(Power::Running);
-        let project = descriptor("pkg");
-        let (first, second) = tokio::join!(machine.prepare_project(&project), machine.prepare_project(&project));
+        let mut project = descriptor("pkg");
+        project.configuration = Some(serde_json::from_value(json!({
+            "title": "Initial title", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap());
+        let mut invalid = project.clone();
+        invalid.configuration.as_mut().unwrap().title.clear();
+        assert!(machine.prepare_project(&invalid).await.is_err());
+        assert!(requests.lock().unwrap().is_empty());
+        let mut bare = project.clone();
+        bare.configuration = None;
+        let (first, second) = tokio::join!(machine.prepare_project(&project), machine.prepare_project(&bare));
         let first = first.unwrap();
         assert_eq!(first, second.unwrap());
+        assert_eq!(shell.lock().unwrap()["projects"][1]["title"], "Initial title");
+        project = bare;
         assert_eq!(first, machine.prepare_project(&project).await.unwrap());
         assert_eq!(first.environment_id, "environment");
         assert!(first.cwd.ends_with("/pkg"));
@@ -584,7 +673,54 @@ mod tests {
         });
         assert_eq!(shell.lock().unwrap()["projects"][0], sibling);
         assert_eq!(requests.lock().unwrap().iter().map(|r| r["tag"].as_str().unwrap()).collect::<Vec<_>>(),
-            ["server.getConfig", "projectClone.start", "subscribeProjectClones", "projects.mutate"]);
+            ["server.getConfig", "projectClone.start", "subscribeProjectClones", "projects.mutate", "projects.mutate"]);
+        let configuration_json = json!({
+            "title": "Logical title", "icon": {"kind": "lucide", "name": "folder-code", "color": "blue"},
+            "pinned": true, "archived": true,
+            "scripts": [{"id": "check", "name": "Check", "command": "not executed", "icon": "test",
+                "runOnWorktreeCreate": true, "runOnSettle": true, "async": false}],
+        });
+        let mut configured = project.clone();
+        configured.configuration = Some(serde_json::from_value(configuration_json.clone()).unwrap());
+        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
+        // Re-preparing an archived linked checkout must reuse it rather than clone again.
+        assert_eq!(restored.prepare_project(&configured).await.unwrap(), first);
+        {
+            let requests = requests.lock().unwrap();
+            let payload = &requests.last().unwrap()["payload"];
+            assert_eq!(payload["title"], configuration_json["title"]);
+            assert_eq!(payload["projectIcon"], configuration_json["icon"]);
+            assert_eq!(payload["pinned"], true);
+            assert_eq!(payload["archived"], true);
+            assert_eq!(payload["scripts"], configuration_json["scripts"]);
+            assert_eq!(payload["projectId"], first.project_id);
+            assert!(payload.get("workspaceRoot").is_none());
+            assert_eq!(requests.len(), 7);
+        }
+        assert_eq!(shell.lock().unwrap()["projects"][1]["workspaceRoot"], first.cwd);
+        let cleared = serde_json::from_value(json!({
+            "title": "Unarchived", "icon": null, "pinned": false, "archived": false, "scripts": [],
+        })).unwrap();
+        assert!(!restored.sync_project_configuration("wrong-logical", &first.project_id, &cleared).await.unwrap());
+        assert!(!restored.sync_project_configuration(&project.id, "sibling", &cleared).await.unwrap());
+        assert!(!restored.sync_project_configuration(&project.id, "unknown", &cleared).await.unwrap());
+        assert!(restored.sync_project_configuration(&project.id, &first.project_id, invalid.configuration.as_ref().unwrap()).await.is_err());
+        assert_eq!(requests.lock().unwrap().len(), 7);
+        restored.set_power(Power::Stopped);
+        assert!(!restored.sync_project_configuration(&project.id, &first.project_id, &cleared).await.unwrap());
+        assert_eq!(requests.lock().unwrap().len(), 7);
+        restored.set_power(Power::Running);
+        assert!(restored.sync_project_configuration(&project.id, &first.project_id, &cleared).await.unwrap());
+        assert_eq!(requests.lock().unwrap().len(), 8);
+        let shell = shell.lock().unwrap();
+        assert_eq!(shell["projects"][0], sibling);
+        let updated = &shell["projects"][1];
+        assert_eq!(updated["title"], "Unarchived");
+        assert_eq!(updated["workspaceRoot"], first.cwd);
+        assert!(updated["projectIcon"].is_null());
+        assert!(updated["pinnedAt"].is_null());
+        assert!(updated["archivedAt"].is_null());
+        assert_eq!(updated["scripts"], json!([]));
         server.abort();
     }
 

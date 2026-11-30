@@ -40,6 +40,7 @@ export const LogicalProjectRegisterInput = Schema.Struct({
   remoteUrl: TrimmedNonEmptyString,
   relativePath: Schema.String,
   title: TrimmedNonEmptyString,
+  sourceProjectId: Schema.optionalKey(ProjectId),
 });
 export type LogicalProjectRegisterInput = typeof LogicalProjectRegisterInput.Type;
 
@@ -50,10 +51,10 @@ export const LogicalProjectUpdateInput = Schema.Struct({
 });
 export type LogicalProjectUpdateInput = typeof LogicalProjectUpdateInput.Type;
 
-export const LogicalProjectPrepareInput = Schema.Struct({
-  id: LogicalProjectId,
-  machineId: TrimmedNonEmptyString,
-});
+export const LogicalProjectPrepareInput = Schema.Union([
+  Schema.Struct({ id: LogicalProjectId, machineId: TrimmedNonEmptyString }),
+  Schema.Struct({ id: LogicalProjectId, localProjectId: ProjectId }),
+]);
 export type LogicalProjectPrepareInput = typeof LogicalProjectPrepareInput.Type;
 
 export const PreparedLogicalProjectCheckout = Schema.Struct({

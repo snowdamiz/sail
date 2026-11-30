@@ -30,6 +30,40 @@ describe("logical project catalog", () => {
   });
 
   it.effect(
+    "imports a local project under the same credential identity and preserves its configuration",
+    () =>
+      Effect.gen(function* () {
+        const catalog = yield* LogicalProjectCatalog;
+        const checkout = {
+          environmentId: EnvironmentId.make("local"),
+          projectId: ProjectId.make("preexisting-checkout"),
+        };
+        const configuration = {
+          title: "Existing name",
+          icon: null,
+          pinned: true,
+          archived: false,
+          scripts: [],
+        };
+        const imported = yield* catalog.register(source, configuration, checkout);
+        expect(imported.id).toBe(checkout.projectId);
+        expect(imported.checkouts).toEqual([checkout]);
+        expect(imported.configuration).toEqual(configuration);
+        expect(
+          yield* catalog.register(source, { ...configuration, title: "Stale name" }, checkout),
+        ).toEqual(imported);
+        expect(
+          (yield* Effect.flip(
+            catalog.register(source, configuration, {
+              ...checkout,
+              projectId: ProjectId.make("different-checkout"),
+            }),
+          )).message,
+        ).toContain("another project identity");
+      }).pipe(Effect.provide(catalogLayer)),
+  );
+
+  it.effect(
     "registers without a checkout, prevents stale edits, and keeps distinct physical bindings",
     () =>
       Effect.gen(function* () {

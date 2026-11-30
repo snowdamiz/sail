@@ -1,4 +1,4 @@
-import type { ProjectId, SyncedProjectCredentialEntry } from "@t3tools/contracts";
+import { ProjectId, type SyncedProjectCredentialEntry } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -11,6 +11,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectCredentials from "../secrets/ProjectCredentials.ts";
+import * as LogicalProjectCatalog from "../project/LogicalProjectCatalog.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { BoatSupervisor } from "./BoatSupervisor.ts";
 
@@ -22,6 +23,7 @@ const BoatMachineProjectState = Schema.Struct({
 
 const BoatMachineState = Schema.Struct({
   id: Schema.String,
+  environmentId: Schema.optional(Schema.NullOr(Schema.String)),
   state: Schema.optional(Schema.String),
   projects: Schema.optional(Schema.Array(BoatMachineProjectState)),
 });
@@ -73,8 +75,10 @@ const make = Effect.gen(function* () {
   const boatSupervisor = yield* BoatSupervisor;
   const serverSettings = yield* ServerSettingsService;
   const projectCredentials = yield* ProjectCredentials.ProjectCredentials;
+  const catalog = yield* Effect.serviceOption(LogicalProjectCatalog.LogicalProjectCatalog);
 
   const syncedFingerprints = new Map<string, string>();
+  const syncedConfigurationRevisions = new Map<string, number>();
   const lastStateRef = yield* Ref.make<Option.Option<unknown>>(Option.none());
   const syncLock = yield* Semaphore.make(1);
 
@@ -107,6 +111,41 @@ const make = Effect.gen(function* () {
       const machineId = separator === -1 ? key : key.slice(0, separator);
       if (!runningMachineIds.has(machineId)) {
         syncedFingerprints.delete(key);
+      }
+    }
+    for (const key of syncedConfigurationRevisions.keys()) {
+      const machineId = key.slice(0, key.indexOf("\0"));
+      if (!runningMachineIds.has(machineId)) syncedConfigurationRevisions.delete(key);
+    }
+
+    if (Option.isSome(catalog) && boatSupervisor.syncProjectConfiguration !== undefined) {
+      const logicalProjects = yield* catalog.value.list.pipe(Effect.orElseSucceed(() => []));
+      for (const logical of logicalProjects) {
+        if (
+          options?.filterOriginProjectIds !== undefined &&
+          !options.filterOriginProjectIds.has(ProjectId.make(logical.id))
+        )
+          continue;
+        for (const checkout of logical.checkouts) {
+          const machine = machines.find(
+            (candidate) =>
+              candidate.environmentId === checkout.environmentId &&
+              runningMachineIds.has(candidate.id),
+          );
+          if (machine === undefined) continue;
+          const key = syncKey(machine.id, checkout.projectId);
+          if (syncedConfigurationRevisions.get(key) === logical.revision) continue;
+          const synced = yield* boatSupervisor
+            .syncProjectConfiguration({
+              machineId: machine.id,
+              logicalProjectId: logical.id,
+              projectId: checkout.projectId,
+              configuration: logical.configuration,
+            })
+            .pipe(Effect.option);
+          if (Option.isSome(synced) && synced.value.synced)
+            syncedConfigurationRevisions.set(key, logical.revision);
+        }
       }
     }
 
