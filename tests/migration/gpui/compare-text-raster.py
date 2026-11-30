@@ -10,10 +10,14 @@ from PIL import Image, ImageChops
 
 def compare(reference, masks, out, canvas=False):
     metadata = json.loads((reference / "cells.json").read_text())
-    assert metadata["fonts"] == [
-        {"familyName": "Menlo", "glyphCount": 1, "isCustomFont": False,
-         "postScriptName": "Menlo-Regular"}
-    ], "Electron must resolve the same Menlo font"
+    if metadata.get("font") == "system":
+        fonts = metadata["fonts"]
+        assert len(fonts) == 1 and fonts[0]["familyName"] == ".SF NS" and not fonts[0]["isCustomFont"] and fonts[0]["postScriptName"].startswith(".SFNS-Regular"), "Electron must resolve the regular macOS system font"
+    else:
+        assert metadata["fonts"] == [
+            {"familyName": "Menlo", "glyphCount": 1, "isCustomFont": False,
+             "postScriptName": "Menlo-Regular"}
+        ], "Electron must resolve the same Menlo font"
     reference_image = Image.open(reference / ("canvas-masks.png" if canvas else "electron.png")).convert("RGB")
     expected_height = 128 if canvas else metadata["height"] * 2
     assert reference_image.size == (metadata["width"] * 2, expected_height)
@@ -38,10 +42,9 @@ def compare(reference, masks, out, canvas=False):
         assert ImageChops.difference(red, blue).getbbox() is None
         row = by_glyph[(cell["character"], cell["subpixel"])]
         glyph = Image.frombytes("L", tuple(row["size"]), bytes(row["mask"]))
-        # CSS sets the origin to (8pt, 5pt), with 13px/20px Menlo.
-        # At 2x, the browser glyph baseline is (16px, 39px).
+        # Match the CSS tile origin and measured inline baseline at 2x.
         tile = Image.new("L", (64, 64))
-        tile.paste(glyph, (16 + row["origin"][0], 39 + row["origin"][1]))
+        tile.paste(glyph, (16 + row["origin"][0], round(metadata.get("baseline", 19.5) * 2) + row["origin"][1]))
         diff = ImageChops.difference(red, tile)
         receipts.append({
             "character": cell["character"],

@@ -14,6 +14,7 @@ pub mod markdown;
 pub mod notifications;
 pub mod palette;
 pub mod persistence;
+mod sampled_svg;
 pub mod source_editor;
 pub mod state;
 pub mod terminal;
@@ -39,6 +40,7 @@ pub mod ui_settings;
 pub mod wire;
 pub mod wire_p06;
 pub mod workspace_tree;
+pub mod workspace_tree_view;
 
 use std::borrow::Cow;
 

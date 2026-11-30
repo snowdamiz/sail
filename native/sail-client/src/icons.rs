@@ -148,7 +148,22 @@ pub const ICON_WRAP_TEXT: &str = "icons/wrap-text.svg";
 pub const ICON_WRENCH: &str = "icons/wrench.svg";
 pub const ICON_X: &str = "icons/x.svg";
 
+pub const ICON_TREE_CHEVRON_DOWN: &str = "icons/tree-chevron-down.svg";
+pub const ICON_TREE_CHEVRON_RIGHT: &str = "icons/tree-chevron-right.svg";
+pub const ICON_TREE_TYPESCRIPT: &str = "icons/tree-typescript.svg";
+pub const ICON_TREE_TEXT: &str = "icons/tree-text.svg";
+pub const ICON_TREE_NPM: &str = "icons/tree-npm.svg";
+pub const ICON_TREE_MARKDOWN: &str = "icons/tree-markdown.svg";
+pub const ICON_TREE_FILE: &str = "icons/tree-file.svg";
+
 const ALL_ICON_PATHS: &[&str] = &[
+    ICON_TREE_CHEVRON_DOWN,
+    ICON_TREE_CHEVRON_RIGHT,
+    ICON_TREE_TYPESCRIPT,
+    ICON_TREE_TEXT,
+    ICON_TREE_NPM,
+    ICON_TREE_MARKDOWN,
+    ICON_TREE_FILE,
     ICON_SAIL_CYAN,
     ICON_SAIL_WHITE,
     ICON_SUBMIT_ARROW,
@@ -233,8 +248,16 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_X,
 ];
 
-fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
+pub(crate) fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
     match path {
+        ICON_TREE_CHEVRON_DOWN => Some(include_bytes!("../../pierre-tree-icons/chevron-down.svg")),
+        ICON_TREE_CHEVRON_RIGHT => Some(include_bytes!("../../pierre-tree-icons/chevron-right.svg")),
+        ICON_TREE_TYPESCRIPT => Some(include_bytes!("../../pierre-tree-icons/typescript.svg")),
+        ICON_TREE_TEXT => Some(include_bytes!("../../pierre-tree-icons/text.svg")),
+        ICON_TREE_NPM => Some(include_bytes!("../../pierre-tree-icons/npm.svg")),
+        ICON_TREE_MARKDOWN => Some(include_bytes!("../../pierre-tree-icons/markdown.svg")),
+        ICON_TREE_FILE => Some(include_bytes!("../../pierre-tree-icons/file.svg")),
+
         ICON_CHEVRONS_UP_DOWN => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"##),
         ICON_CHEVRONS_DOWN_UP => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>"##),
         ICON_ROWS_3 => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg>"##),

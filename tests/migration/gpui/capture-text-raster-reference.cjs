@@ -9,7 +9,11 @@ app.setPath("userData", NodePath.join(out, "electron-state"));
 app.commandLine.appendSwitch("force-device-scale-factor", "2");
 
 async function capture() {
-  const characters = ["e", "x", "1", "f", "M", "g", "(", "λ"];
+  const systemFont = process.argv.includes("--system");
+  const characters = systemFont
+    ? ["s", "r", "c", "m", "W", "2", ".", "a"]
+    : ["e", "x", "1", "f", "M", "g", "(", "λ"];
+  const font = systemFont ? "12px/24px -apple-system,system-ui,sans-serif" : "13px/20px Menlo";
   const cells = [];
   for (const [background, colors] of [
     ["#000000", ["#ffffff", "#ff678d", "#9b9b9b"]],
@@ -43,7 +47,7 @@ async function capture() {
     backgroundColor: "#000000",
     webPreferences: { backgroundThrottling: false },
   });
-  const html = `<!doctype html><style>body{margin:0;background:#000;overflow:hidden}div{position:absolute;width:32px;height:32px}span{position:absolute;font:13px/20px Menlo;white-space:pre}</style>${cells.map((cell) => `<div style="left:${16 + cell.x}px;top:${48 + cell.y}px;background:${cell.background}"><span style="left:${8 + cell.subpixel / 8}px;top:5px;color:${cell.color};-webkit-font-smoothing:${cell.smoothing}">${cell.character}</span></div>`).join("")}`;
+  const html = `<!doctype html><style>body{margin:0;background:#000;overflow:hidden}div{position:absolute;width:32px;height:32px}span{position:absolute;font:${font};white-space:pre}</style>${cells.map((cell) => `<div style="left:${16 + cell.x}px;top:${48 + cell.y}px;background:${cell.background}"><span style="left:${8 + cell.subpixel / 8}px;top:5px;color:${cell.color};-webkit-font-smoothing:${cell.smoothing}">${cell.character}</span></div>`).join("")}`;
   await window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
   await window.webContents.executeJavaScript(
     "document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))",
@@ -66,6 +70,9 @@ async function capture() {
     nodeId,
   });
   window.webContents.debugger.detach();
+  const baseline = await window.webContents.executeJavaScript(
+    `(() => {const span=document.createElement('span');span.style.cssText='left:0;top:5px;visibility:hidden';span.textContent='x';const marker=document.createElement('i');marker.style.cssText='display:inline-block;height:0;width:0;vertical-align:baseline';span.append(marker);document.body.append(span);const result=marker.getBoundingClientRect().top;span.remove();return result;})()`,
+  );
   const rect = { x: 16, y: 48, width, height };
   const first = (await window.webContents.capturePage(rect)).toPNG({ scaleFactor: 2 });
   const second = (await window.webContents.capturePage(rect)).toPNG({ scaleFactor: 2 });
@@ -79,10 +86,10 @@ async function capture() {
     context.fillStyle = "#000";
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.scale(2, 2);
-    context.font = "13px Menlo";
+    context.font = ${JSON.stringify(systemFont ? "12px -apple-system,system-ui,sans-serif" : "13px Menlo")};
     context.fillStyle = "#fff";
     for (const cell of ${JSON.stringify(cells.slice(0, 32))}) {
-      context.fillText(cell.character, cell.x + 8 + cell.subpixel / 8, cell.y + 19.5);
+      context.fillText(cell.character, cell.x + 8 + cell.subpixel / 8, cell.y + ${baseline});
     }
     return canvas.toDataURL("image/png").split(",")[1];
   })()`);
@@ -129,6 +136,8 @@ print(ids[0])`,
         height,
         cells,
         fonts,
+        font: systemFont ? "system" : "menlo",
+        baseline,
         electron: process.versions.electron,
         chromium: process.versions.chrome,
       },

@@ -5,7 +5,13 @@ fn main() -> anyhow::Result<()> {
 
     let platform = gpui_platform::current_platform(true);
     let system = platform.text_system();
-    let font_id = system.font_id(&font("Menlo"))?;
+    let system_font = std::env::args().any(|arg| arg == "--system");
+    let font_id = system.font_id(&font(if system_font {
+        ".SystemUIFont"
+    } else {
+        "Menlo"
+    }))?;
+    let font_size = px(if system_font { 12. } else { 13. });
     let selected = if std::env::args().any(|argument| argument == "--canvas") {
         gpui_apple::with_canvas_text(|| system.glyph_dilation_for_color(gpui::rgb(0xffffff).into()))
     } else if std::env::args().any(|argument| argument == "--stock") {
@@ -14,7 +20,11 @@ fn main() -> anyhow::Result<()> {
         system.glyph_dilation_for_color(gpui::rgb(0xffffff).into())
     };
     let mut rasters = Vec::new();
-    for character in ['e', 'x', '1', 'f', 'M', 'g', '(', 'λ'] {
+    for character in if system_font {
+        ['s', 'r', 'c', 'm', 'W', '2', '.', 'a']
+    } else {
+        ['e', 'x', '1', 'f', 'M', 'g', '(', 'λ']
+    } {
         let glyph_id = system
             .glyph_for_char(font_id, character)
             .ok_or_else(|| anyhow::anyhow!("missing glyph {character}"))?;
@@ -23,7 +33,7 @@ fn main() -> anyhow::Result<()> {
             let params = RenderGlyphParams {
                 font_id,
                 glyph_id,
-                font_size: px(13.),
+                font_size,
                 subpixel_variant: point(subpixel_x, 0),
                 scale_factor: 2.,
                 is_emoji: false,

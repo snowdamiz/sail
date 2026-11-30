@@ -104,6 +104,18 @@ fn oklch_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
     })
 }
 
+// Preserve the default Tailwind OKLCH token precision through display blending.
+pub(crate) fn contrast_text_color(palette: ThemePalette, muted: bool) -> gpui::Hsla {
+    let [l, c, h] = match (palette.is_dark, muted) {
+        (true, false) => [0.97, 0., 0.],
+        (true, true) => [0.708, 0., 0.],
+        (false, false) => [0.21, 0.006, 285.885],
+        (false, true) => [0.552, 0.016, 285.938],
+    };
+    let [r, g, b] = oklch_srgb(l, c, h).map(|v| v as f32);
+    gpui::Rgba { r, g, b, a: 1. }.into()
+}
+
 pub(crate) fn added_diff_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
     // Emerald-500, passed through the two nested CSS mixes in StyledDiffCodeView.
     let green = oklch_srgb(0.696, 0.17, 162.48);
