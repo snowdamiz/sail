@@ -15,7 +15,14 @@ Set up your first coding project, give its agents access to the credentials they
 
 ## Import your first project
 
-If **Add project** opens the managing server's Projects catalog, register a Git URL once or select an existing local project under **Import existing local projects**. Choose the project, authorize its credentials, and select **Run on Boat**, choose the machine size, and use a suitable existing Boat or select **Create new Boat**. Once it is ready and connected, select **Use this Boat** to prepare the project checkout. **Auto** uses a matching local checkout if available, otherwise a Boat. **Run locally** uses a project imported from the managing computer. If you already have a local checkout, import it instead of registering the same Git URL separately. If you need a new local checkout, use **Open a local folder or checkout** first.
+If you use a personal Sail server, you can add a project before you have a Boat.
+
+1. Select **Add project** and paste your Git repository URL. Sail suggests a name from the URL. For an existing local checkout, use **Import existing local projects** instead.
+2. If the project needs credentials, open **Project settings** and authorize them before starting.
+3. Select **Start on Boat**. Choose an existing Boat, or pick a size and select **Create new Boat**. Connect the machine if prompted, then select **Use this Boat**.
+4. Once Sail prepares the checkout, start your thread. A project with no checkout remains available under **Saved projects**.
+
+If you imported a checkout from the managing computer, choose **Start locally** to use it instead. To open a different checkout or create a local repository, select **Open a local folder or checkout**.
 
 New Boat checkouts inherit the catalog's saved project configuration. Reusing an existing checkout preserves its local project settings and actions. Changes to project configuration on different machines are not yet synchronized bidirectionally.
 
@@ -27,7 +34,7 @@ On clients without the project catalog:
 
 To move a local thread to a managed Boat, choose **Move to Boat** from the thread menu. Sail can clone the missing checkout and record the source project association automatically. If you want to prepare a checkout before starting or moving a thread, open **Boats**, select the machine, and use **Add a project…** under **Projects**. You do not need to use that machine-level action before moving a thread.
 
-On a Fly-only setup without a local source checkout, connect the Boat first and add the project directly on that environment. See the credential setup below for the difference between a direct clone and a managed project clone.
+On older Fly-only clients without the project catalog, connect a Boat first and add the project on that environment. See the credential setup below for the difference between a direct clone and a managed project clone.
 
 ## Set up project environment variables
 
@@ -47,7 +54,7 @@ Sail stores the token in its private secret store and syncs the service account 
 
 ### Authorize credentials for the project
 
-1. Select your logical project in the Projects catalog to open its **Project credentials**, or, on clients without the catalog, select the project and managing environment in **Settings → Secrets**.
+1. Open the project's **Project settings** to find **Project credentials**. On clients without the catalog, select the project and managing environment in **Settings → Secrets**.
 2. Select **Link existing reference** to authorize a field already in 1Password. Copy its secret reference from 1Password, such as `op://Development/MyApp/database-url`. Alternatively, select **Save new to 1Password** and enter the vault and value in Sail's private form.
 3. Give the credential a descriptive name. Enter the exact **Environment variable** expected by your code, such as `DATABASE_URL`, and leave **Auto-use** enabled. Select **Save credential** or **Save to 1Password**. Repeat for each variable. Leave the variable name empty if the credential is only meant to answer matching secret requests.
 4. Start a fresh agent session or open a new integrated terminal in the project. Sail supplies the authorized variables to those processes. A process that is already running may still have its old environment.

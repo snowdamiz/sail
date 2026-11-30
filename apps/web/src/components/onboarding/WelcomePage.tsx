@@ -169,13 +169,14 @@ export function WelcomePage({
   const isControlPlane =
     welcomeAgents.serverConfig !== null &&
     !environmentSupportsLocalSessions(welcomeAgents.serverConfig);
+  const projectFirst = isControlPlane && welcomeAgents.serverConfig?.logicalProjectCatalog === true;
   const hasSessionEnvironment = environments.some(
     (environment) =>
       environment.entry?.enabled &&
       environment.connection?.phase === "connected" &&
       environmentSupportsLocalSessions(environment.serverConfig),
   );
-  const readyToStart = isControlPlane ? hasSessionEnvironment : agentReady;
+  const readyToStart = isControlPlane ? projectFirst || hasSessionEnvironment : agentReady;
   // The phone and `t3` on PATH belong to the primary computer, so only it offers them.
   const isPrimary = usePrimaryEnvironmentId() === environmentId;
   // The same access Settings → Sharing & access checks.
@@ -320,7 +321,9 @@ export function WelcomePage({
               <T>Welcome to Sail</T>
             </h1>
             <p className="mt-1.5 text-sm text-muted-foreground">
-              {isControlPlane ? (
+              {projectFirst ? (
+                <T>Set up your agents, then choose a project and where to run it.</T>
+              ) : isControlPlane ? (
                 <T>
                   Setting up{" "}
                   <span className="text-foreground">
@@ -361,7 +364,9 @@ export function WelcomePage({
               </div>
             ) : null}
             <div className="mt-10 border-t border-border/60">
-              {isControlPlane ? <BoatsSection environmentId={environmentId} /> : null}
+              {isControlPlane ? (
+                <BoatsSection environmentId={environmentId} projectFirst={projectFirst} />
+              ) : null}
               <AgentsSection
                 environmentId={environmentId}
                 label={label}
@@ -408,7 +413,9 @@ export function WelcomePage({
                         )
                       : selected.length > 0
                         ? gt("Import threads and start")
-                        : gt("Start", { $context: "verb, finishes setup" })}
+                        : projectFirst
+                          ? gt("Continue to projects")
+                          : gt("Start", { $context: "verb, finishes setup" })}
                 </Button>
               </div>
             </div>
@@ -457,7 +464,13 @@ function RowIcon({ children }: { readonly children: ReactNode }) {
   );
 }
 
-function BoatsSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+function BoatsSection({
+  environmentId,
+  projectFirst,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectFirst: boolean;
+}) {
   const gt = useGT();
   const { page, retry } = useBoatsPage(environmentId);
   const allowed = useAtomValue(boatCommandsAllowedAtom(environmentId));
@@ -492,6 +505,10 @@ function BoatsSection({ environmentId }: { readonly environmentId: EnvironmentId
           </div>
         ) : page.kind === "setup" ? (
           <BoatsOnboardingSetup state={page.state} />
+        ) : projectFirst && page.state.machines.length === 0 ? (
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            <T>Your Boat account is connected. Choose a machine when you start a project.</T>
+          </p>
         ) : (
           <BoatsOnboardingReady state={page.state} />
         )}

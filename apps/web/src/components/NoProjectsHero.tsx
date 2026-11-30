@@ -2,7 +2,7 @@ import { canCreateProjectInEnvironment } from "@t3tools/client-runtime/operation
 import { environmentSupportsLocalSessions } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { MessageSquareDashedIcon, PlusIcon } from "lucide-react";
+import { FolderGit2Icon, MessageSquareDashedIcon, PlusIcon } from "lucide-react";
 
 import { openCommandPalette } from "../commandPaletteBus";
 import { isElectron } from "../env";
@@ -14,7 +14,12 @@ import { Button } from "./ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
-import { openLogicalProjectsDialog, useLogicalProjectManager } from "./LogicalProjectsDialog";
+import {
+  openLogicalProjectsDialog,
+  openLogicalProjectStart,
+  useLogicalProjectManager,
+  useLogicalProjects,
+} from "./LogicalProjectsDialog";
 
 export function NoProjectsHero() {
   const gt = useGT();
@@ -33,6 +38,9 @@ export function NoProjectsHero() {
   );
   const needsBoat = !hasSessionHost && hasControlPlane;
   const logicalProjectManager = useLogicalProjectManager();
+  const logicalProjects = useLogicalProjects(logicalProjectManager);
+  const savedProjects =
+    logicalProjects.data?.filter((project) => !project.configuration.archived) ?? [];
 
   return (
     <SidebarInset
@@ -47,30 +55,30 @@ export function NoProjectsHero() {
           <div className="w-full max-w-lg px-8 py-12">
             <EmptyHeader className="max-w-none">
               <EmptyTitle>
-                {needsBoat ? <T>Connect a Boat to start</T> : <T>What should we work on?</T>}
+                <T>What should we work on?</T>
               </EmptyTitle>
               <EmptyDescription>
-                {needsBoat
-                  ? gt(
-                      "This server manages Boats and synced settings. Launch or connect a Boat machine to run sessions.",
-                    )
+                {savedProjects.length > 0
+                  ? gt("Choose a saved project or add another.")
                   : scratchTargetEnvironmentId === null
                     ? gt("Add a project to start your first thread.")
                     : gt("Add a project, or start without one.")}
               </EmptyDescription>
-              <div className="mt-6 flex justify-center gap-2">
+              <div className="mt-6 flex flex-wrap justify-center gap-2">
+                <Button
+                  size="sm"
+                  variant={savedProjects.length > 0 ? "outline" : "default"}
+                  onClick={() =>
+                    logicalProjectManager !== null
+                      ? openLogicalProjectsDialog(logicalProjectManager)
+                      : openCommandPalette({ open: "add-project" })
+                  }
+                >
+                  <PlusIcon className="size-4" />
+                  <T>Add project</T>
+                </Button>
                 {needsBoat ? (
                   <>
-                    {logicalProjectManager !== null ? (
-                      <Button size="sm" onClick={openLogicalProjectsDialog}>
-                        <PlusIcon className="size-4" />
-                        <T>Add project</T>
-                      </Button>
-                    ) : null}
-                    <Button size="sm" render={<Link to="/boats" />}>
-                      <SailBrandMark className="size-4" aria-hidden="true" />
-                      <T>Open Boats</T>
-                    </Button>
                     <Button
                       size="sm"
                       variant="outline"
@@ -78,33 +86,41 @@ export function NoProjectsHero() {
                     >
                       <T>Connect a computer</T>
                     </Button>
-                  </>
-                ) : (
-                  <>
-                    <Button
-                      size="sm"
-                      onClick={() =>
-                        logicalProjectManager !== null
-                          ? openLogicalProjectsDialog()
-                          : openCommandPalette({ open: "add-project" })
-                      }
-                    >
-                      <PlusIcon className="size-4" />
-                      <T>Add project</T>
+                    <Button size="sm" variant="ghost" render={<Link to="/boats" />}>
+                      <SailBrandMark className="size-4" aria-hidden="true" />
+                      <T>Open Boats</T>
                     </Button>
-                    {scratchTargetEnvironmentId === null ? null : (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
-                      >
-                        <MessageSquareDashedIcon className="size-4" />
-                        <T>Start without a project</T>
-                      </Button>
-                    )}
                   </>
+                ) : null}
+                {scratchTargetEnvironmentId === null ? null : (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
+                  >
+                    <MessageSquareDashedIcon className="size-4" />
+                    <T>Start without a project</T>
+                  </Button>
                 )}
               </div>
+              {logicalProjectManager !== null && savedProjects.length > 0 ? (
+                <div className="mt-6 flex w-full flex-col gap-2 border-t pt-4 text-start">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    <T>Saved projects</T>
+                  </p>
+                  {savedProjects.map((project) => (
+                    <Button
+                      key={project.id}
+                      variant="outline"
+                      className="justify-start"
+                      onClick={() => openLogicalProjectStart(logicalProjectManager, project)}
+                    >
+                      <FolderGit2Icon className="size-4 shrink-0" />
+                      <span className="truncate">{project.configuration.title}</span>
+                    </Button>
+                  ))}
+                </div>
+              ) : null}
             </EmptyHeader>
           </div>
         </Empty>

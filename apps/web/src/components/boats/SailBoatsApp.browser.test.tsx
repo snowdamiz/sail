@@ -9,6 +9,11 @@ import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/conn
 import {
   BOAT_COMMAND_SCOPES,
   EnvironmentId,
+  LogicalProjectId,
+  ProjectId,
+  type LogicalProject,
+  type LogicalProjectPrepareInput,
+  type LogicalProjectRegisterInput,
   type BoatCommand,
   type BoatInvokeInput,
 } from "@t3tools/contracts";
@@ -24,7 +29,9 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, fakeTimers, render } from "../../../test/render";
 import { environmentCatalog } from "../../connection/catalog";
+import { boatServerSelectionAtom } from "../../state/boats";
 import type { EnvironmentPresentation } from "../../state/environments";
+import { LogicalProjectsDialogHost, openLogicalProjectsDialog } from "../LogicalProjectsDialog";
 import { BoatAccessContext } from "./access";
 import { BoatSessionPickerDialog } from "./BoatSessionPickerDialog";
 import { useMachineDetails } from "./api";
@@ -48,6 +55,14 @@ const state = vi.hoisted(() => ({
   onHost: null as unknown as Atom.Atom<boolean>,
   replies: {} as Partial<Record<string, unknown>>,
   invoked: [] as BoatInvokeInput[],
+  logicalProjects: null as unknown as Atom.Writable<
+    AsyncResult.AsyncResult<readonly LogicalProject[]>
+  >,
+  catalogQuery: null as unknown as Atom.Atom<AsyncResult.AsyncResult<readonly LogicalProject[]>>,
+  registered: [] as LogicalProjectRegisterInput[],
+  prepared: [] as LogicalProjectPrepareInput[],
+  startThread: vi.fn(async () => "draft"),
+  waitForProject: vi.fn(async () => undefined),
   invokedOn: [] as EnvironmentId[],
   retryNow: vi.fn(),
   openExternal: vi.fn(async (_url: string) => undefined),
@@ -61,7 +76,16 @@ vi.mock(import("../../state/environments"), async (original) => {
     ...actual,
     useEnvironments: () => {
       const result = actual.useEnvironments();
-      return { ...result, environments: [...result.environments, ...state.connected] };
+      return {
+        ...result,
+        environments: [
+          ...result.environments.filter(
+            (environment) =>
+              !state.connected.some((entry) => entry.environmentId === environment.environmentId),
+          ),
+          ...state.connected,
+        ],
+      };
     },
   };
 });
@@ -70,6 +94,51 @@ vi.mock(import("../../state/boats"), async (original) => ({
   ...(await original()),
   boatsEnvironment: {
     ...(await original()).boatsEnvironment,
+    logicalProjects: () => state.catalogQuery,
+    registerLogicalProject: {
+      ...(await original()).boatsEnvironment.registerLogicalProject,
+      permissionAtom: () => Atom.make(true),
+      run: (
+        _registry: AtomRegistry.AtomRegistry,
+        { input }: { input: LogicalProjectRegisterInput },
+      ) =>
+        Effect.sync(() => {
+          state.registered.push(input);
+          return {
+            id: LogicalProjectId.make("registered"),
+            repository: {
+              remoteUrl: input.remoteUrl,
+              canonicalKey: "github.com/owner/repository",
+              relativePath: input.relativePath,
+            },
+            configuration: {
+              title: input.title,
+              icon: null,
+              pinned: false,
+              archived: false,
+              scripts: [],
+            },
+            revision: 0,
+            checkouts: [],
+          };
+        }),
+    },
+    prepareLogicalProject: {
+      ...(await original()).boatsEnvironment.prepareLogicalProject,
+      permissionAtom: () => Atom.make(true),
+      run: (
+        _registry: AtomRegistry.AtomRegistry,
+        { input }: { input: LogicalProjectPrepareInput },
+      ) =>
+        Effect.sync(() => {
+          state.prepared.push(input);
+          return {
+            environmentId: DORY_ENVIRONMENT,
+            projectId: ProjectId.make("prepared"),
+            cwd: "/workspace/repository",
+          };
+        }),
+    },
     view: (({ environmentId }: { environmentId: EnvironmentId }) =>
       state.remoteViews.get(environmentId) ?? state.view) as never,
     invoke: {
@@ -101,6 +170,14 @@ vi.mock(import("../../state/boats"), async (original) => ({
     } as never,
   },
   boatCommandsAllowedAtom: (() => state.allowed) as never,
+}));
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  waitForProject: state.waitForProject as never,
+}));
+vi.mock(import("../../hooks/useHandleNewThread"), async (original) => ({
+  ...(await original()),
+  useNewThreadHandler: (() => state.startThread) as never,
 }));
 vi.mock(import("../../state/clientHostEnvironment"), async () => {
   const { Atom } = await import("effect/reactivity");
@@ -258,6 +335,14 @@ function setup(input: {
   state.onHost = Atom.make(input.onHost ?? true);
   state.replies = {};
   state.invoked = [];
+  state.registered = [];
+  state.prepared = [];
+  state.startThread.mockClear();
+  state.waitForProject.mockClear();
+  state.logicalProjects = Atom.make<AsyncResult.AsyncResult<readonly LogicalProject[]>>(
+    AsyncResult.success([]),
+  ).pipe(Atom.keepAlive);
+  state.catalogQuery = Atom.make((get) => get(state.logicalProjects));
   state.invokedOn = [];
   state.openExternal.mockClear();
   state.pairFromLink.mockClear();
@@ -927,9 +1012,189 @@ it("lets a session choose its Boat size before creating a machine and shows crea
   await expect.element(screen.getByRole("button", { name: "Connect Boat" })).toBeEnabled();
 });
 
-it("offers a matching sleeping Boat instead of requiring another machine", async () => {
+it("registers a Git project, advances before the catalog refresh, and reopens the saved project without creating a Boat", async () => {
+  const savedProject: LogicalProject = {
+    id: LogicalProjectId.make("registered"),
+    repository: {
+      remoteUrl: "https://github.com/owner/repository.git",
+      canonicalKey: "github.com/owner/repository",
+      relativePath: "",
+    },
+    configuration: {
+      title: "repository",
+      icon: null,
+      pinned: false,
+      archived: false,
+      scripts: [],
+    },
+    revision: 0,
+    checkouts: [],
+  };
+  setup({
+    state: uiState({ machines: [machine({ name: "skiff", state: "asleep" })] }),
+  });
+  state.connected = [
+    {
+      environmentId: LOCAL_ENVIRONMENT,
+      label: "Local",
+      displayUrl: null,
+      relayManaged: false,
+      entry: {
+        target: new PrimaryConnectionTarget({
+          environmentId: LOCAL_ENVIRONMENT,
+          label: "Local",
+          httpBaseUrl: "http://localhost",
+          wsBaseUrl: "ws://localhost",
+        }),
+        profile: Option.none(),
+        enabled: true,
+      },
+      connection: { phase: "connected", error: null, traceId: null },
+      refusedRouteIds: [],
+      serverConfig: { logicalProjectCatalog: true } as EnvironmentPresentation["serverConfig"],
+    },
+  ];
+  await using _screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <LogicalProjectsDialogHost />
+    </RegistryContext.Provider>,
+    { router: "/" },
+  );
+
+  await act(() => openLogicalProjectsDialog(LOCAL_ENVIRONMENT));
+  await userEvent.fill(page.getByLabelText("Git URL"), "https://github.com/owner/repository.git");
+  await userEvent.click(page.getByRole("button", { name: "Add project" }));
+  await expect.element(page.getByRole("heading", { name: "repository" })).toBeVisible();
+  expect(state.registered).toEqual([
+    { remoteUrl: "https://github.com/owner/repository.git", title: "repository", relativePath: "" },
+  ]);
+  expect(state.invoked).toEqual([]);
+
+  await userEvent.click(page.getByRole("button", { name: "Start on Boat" }));
+  await expect.element(page.getByRole("heading", { name: "Run on Boat" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Use skiff" }));
+  await expect.element(page.getByRole("button", { name: "Wake Boat" })).toBeEnabled();
+  expect(state.invoked).toEqual([]);
+  await act(() =>
+    state.registry.set(
+      state.logicalProjects,
+      AsyncResult.success([
+        {
+          ...savedProject,
+          revision: 1,
+          configuration: { ...savedProject.configuration, archived: true },
+        },
+      ]),
+    ),
+  );
+  await userEvent.click(page.getByRole("button", { name: "Wake Boat" }));
+  await expect
+    .element(page.getByText("This project is archived or no longer available."))
+    .toBeVisible();
+  expect(state.invoked).toEqual([]);
+  await act(() =>
+    state.registry.set(
+      state.logicalProjects,
+      AsyncResult.success([{ ...savedProject, revision: 2 }]),
+    ),
+  );
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Start on Boat" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("button", { name: "Start on Boat" })).not.toBeInTheDocument();
+  await act(() => openLogicalProjectsDialog(LOCAL_ENVIRONMENT));
+  await userEvent.click(page.getByRole("button", { name: "Saved projects" }));
+  await userEvent.click(page.getByRole("button", { name: /repository/ }));
+  await expect.element(page.getByRole("button", { name: "Start on Boat" })).toBeVisible();
+  expect(state.registered).toHaveLength(1);
+  expect(state.invoked).toEqual([]);
+  state.connected.push({
+    environmentId: DORY_ENVIRONMENT,
+    label: "skiff",
+    displayUrl: null,
+    relayManaged: false,
+    entry: {
+      target: new BearerConnectionTarget({
+        environmentId: DORY_ENVIRONMENT,
+        label: "skiff",
+        connectionId: "boat-connection",
+      }),
+      profile: Option.none(),
+      enabled: true,
+    },
+    connection: { phase: "connected", error: null, traceId: null },
+    refusedRouteIds: [],
+    serverConfig: null,
+  });
+  await publish(
+    uiState({
+      machines: [machine({ name: "skiff", environmentId: DORY_ENVIRONMENT, paired: true })],
+    }),
+  );
+  const checkoutVisible = Promise.withResolvers<undefined>();
+  state.waitForProject.mockImplementationOnce(() => checkoutVisible.promise);
+  await userEvent.click(page.getByRole("button", { name: "Start on Boat" }));
+  await userEvent.click(page.getByRole("button", { name: "Use skiff" }));
+  await vi.waitFor(() => expect(state.waitForProject).toHaveBeenCalledOnce());
+  await publish(uiState({ setup: "signInBoat" }));
+  await expect.element(page.getByText("Connect your Boat account first.")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await act(async () => checkoutVisible.resolve(undefined));
+  expect(state.startThread).not.toHaveBeenCalled();
+  await publish(
+    uiState({
+      machines: [machine({ name: "skiff", environmentId: DORY_ENVIRONMENT, paired: true })],
+    }),
+  );
+  await expect.element(page.getByRole("button", { name: "Start on Boat" })).toBeEnabled();
+  await userEvent.click(page.getByRole("button", { name: "Start on Boat" }));
+  await userEvent.click(page.getByRole("button", { name: "Use skiff" }));
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  expect(state.prepared).toEqual([
+    { id: LogicalProjectId.make("registered"), machineId: "m-1" },
+    { id: LogicalProjectId.make("registered"), machineId: "m-1" },
+  ]);
+  expect(state.startThread).toHaveBeenCalledWith({
+    environmentId: DORY_ENVIRONMENT,
+    projectId: ProjectId.make("prepared"),
+  });
+  expect(state.invoked).toEqual([]);
+});
+
+it("can choose a Boat again after going offline during project verification", async () => {
+  const ready = uiState({});
+  setup({ state: ready });
+  const verification = Promise.withResolvers<void>();
+  const beforePaidAction = vi.fn(() => verification.promise);
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={LOCAL_ENVIRONMENT}
+        canCreateForProject
+        beforePaidAction={beforePaidAction}
+        onClose={vi.fn()}
+        onSelect={vi.fn()}
+      />
+    </RegistryContext.Provider>,
+    { router: "/boats" },
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Create new Boat" }));
+  expect(beforePaidAction).toHaveBeenCalledOnce();
+  await publish(uiState({ setup: "starting" }));
+  await expect.element(screen.getByText("Connect your Boat account first.")).toBeVisible();
+  await act(async () => verification.resolve());
+  await publish(ready);
+  await expect.element(screen.getByRole("button", { name: "Create new Boat" })).toBeEnabled();
+  expect(state.invoked).toEqual([]);
+});
+
+it("offers a sleeping Boat of another size instead of requiring another machine", async () => {
   const initial = uiState({
-    machines: [machine({ name: "skiff", state: "asleep", detail: "Asleep" })],
+    machines: [machine({ name: "skiff", size: "large", state: "asleep", detail: "Asleep" })],
+    sizes: [
+      { id: "default", spec: "4 vCPU · 8 GB", hourly: 0.036 },
+      { id: "large", spec: "8 vCPU · 16 GB", hourly: 0.072 },
+    ],
   });
   setup({ state: initial });
   await using screen = await render(
@@ -951,6 +1216,33 @@ it("offers a matching sleeping Boat instead of requiring another machine", async
   );
   publish({ ...initial, machines: [machine({ name: "skiff", state: "idle" })] });
   await expect.element(screen.getByRole("button", { name: "Connect Boat" })).toBeEnabled();
+});
+
+it("opens Boat setup on the requested server instead of reopening the project choice", async () => {
+  setup({
+    state: uiState({ setup: "signInBoat" }),
+    servers: [
+      { environmentId: FLY_ENVIRONMENT, label: "Fly", state: uiState({ setup: "signInBoat" }) },
+    ],
+  });
+  const onClose = vi.fn();
+  const onNavigateToSetup = vi.fn();
+  await using screen = await render(
+    <RegistryContext.Provider value={state.registry}>
+      <BoatSessionPickerDialog
+        manager={FLY_ENVIRONMENT}
+        canCreateForProject
+        onClose={onClose}
+        onNavigateToSetup={onNavigateToSetup}
+        onSelect={vi.fn()}
+      />
+    </RegistryContext.Provider>,
+    { router: "/" },
+  );
+  await userEvent.click(screen.getByText("Open Boats", { exact: true }));
+  expect(onNavigateToSetup).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(state.registry.get(boatServerSelectionAtom)).toBe(FLY_ENVIRONMENT);
 });
 
 it("blocks paid creation without project setup permission and allows keyboard cancellation", async () => {

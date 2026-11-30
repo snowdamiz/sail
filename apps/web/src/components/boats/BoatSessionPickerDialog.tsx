@@ -1,10 +1,14 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomSet, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import { useRef, useState } from "react";
 
-import { boatCommandsAllowedAtom, boatServerIdAtom } from "../../state/boats";
+import {
+  boatCommandsAllowedAtom,
+  boatServerIdAtom,
+  boatServerSelectionAtom,
+} from "../../state/boats";
 import { clientHostEnvironmentAtom } from "../../state/clientHostEnvironment";
 import { useEnvironments } from "../../state/environments";
 import { Button } from "../ui/button";
@@ -41,18 +45,23 @@ export function BoatSessionPickerDialog({
   manager,
   canCreateForProject,
   creationBlockReason,
+  beforePaidAction,
   onClose,
+  onNavigateToSetup,
   onSelect,
 }: {
   readonly manager: EnvironmentId;
   readonly canCreateForProject: boolean;
   readonly creationBlockReason?: string | undefined;
+  readonly beforePaidAction?: (() => Promise<void>) | undefined;
   readonly onClose: () => void;
+  readonly onNavigateToSetup?: (() => void) | undefined;
   readonly onSelect: (
     machine: MachineView & { environmentId: EnvironmentId },
   ) => void | Promise<void>;
 }) {
   const { page } = useBoatsPage(manager);
+  const selectServer = useAtomSet(boatServerSelectionAtom);
   const [request, setRequest] = useState<Request>({ kind: "select" });
   const busy =
     (request.kind === "creating" || request.kind === "preparing") && page.kind === "ready";
@@ -69,7 +78,7 @@ export function BoatSessionPickerDialog({
             <T>Run on Boat</T>
           </DialogTitle>
           <DialogDescription>
-            <T>Choose a machine size for your session.</T>
+            <T>Choose an existing Boat or create a new one.</T>
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
@@ -78,6 +87,7 @@ export function BoatSessionPickerDialog({
               manager={manager}
               canCreateForProject={canCreateForProject}
               creationBlockReason={creationBlockReason}
+              beforePaidAction={beforePaidAction}
               state={page.state}
               request={request}
               setRequest={setRequest}
@@ -92,7 +102,13 @@ export function BoatSessionPickerDialog({
               <p className="text-sm text-muted-foreground">
                 {page.kind === "offline" ? page.message : <T>Connect your Boat account first.</T>}
               </p>
-              <Button render={<Link to="/boats" />} onClick={onClose}>
+              <Button
+                render={<Link to="/boats" />}
+                onClick={() => {
+                  selectServer(manager);
+                  (onNavigateToSetup ?? onClose)();
+                }}
+              >
                 <T>Open Boats</T>
               </Button>
             </div>
@@ -107,6 +123,7 @@ function ReadyPicker({
   manager,
   canCreateForProject,
   creationBlockReason,
+  beforePaidAction,
   state,
   request,
   setRequest,
@@ -115,6 +132,7 @@ function ReadyPicker({
   readonly manager: EnvironmentId;
   readonly canCreateForProject: boolean;
   readonly creationBlockReason?: string | undefined;
+  readonly beforePaidAction?: (() => Promise<void>) | undefined;
   readonly state: UiState;
   readonly request: Request;
   readonly setRequest: (request: Request) => void;
@@ -143,10 +161,9 @@ function ReadyPicker({
             ? machine.id === request.id
             : machine.name === request.name,
         );
-  const matching = state.machines.filter(
+  const available = state.machines.filter(
     (machine) =>
-      machine.size === size &&
-      (machine.state === "idle" || machine.state === "working" || machine.state === "asleep"),
+      machine.state === "idle" || machine.state === "working" || machine.state === "asleep",
   );
   const connected = (
     machine: MachineView,
@@ -158,10 +175,10 @@ function ReadyPicker({
         environment.connection.phase === "connected",
     );
   const existing =
-    matching.find((machine) => machine.state === "idle" && connected(machine)) ??
-    matching.find((machine) => machine.state === "working" && connected(machine)) ??
-    matching.find((machine) => machine.state === "idle" || machine.state === "working") ??
-    matching[0];
+    available.find((machine) => machine.state === "idle" && connected(machine)) ??
+    available.find((machine) => machine.state === "working" && connected(machine)) ??
+    available.find((machine) => machine.state === "idle" || machine.state === "working") ??
+    available[0];
 
   const launch = async () => {
     if (!selectedSize || !canCreateForProject || !allowed.has("create_machine") || inFlight.current)
@@ -170,6 +187,11 @@ function ReadyPicker({
     const name = suggestName(state.machines.map((machine) => machine.name));
     setRequest({ kind: "creating", name });
     try {
+      await beforePaidAction?.();
+      if (!mounted.current) {
+        setRequest({ kind: "select" });
+        return;
+      }
       const reply = await invokeBoat(manager, "create_machine", { name, size, projects: [] });
       setRequest({ kind: "created", name });
       if (mounted.current) follow(reply.openUrl);
@@ -190,6 +212,8 @@ function ReadyPicker({
     setMachineAction(command === "pair_machine" ? "connect" : "wake");
     setConnectionError(null);
     try {
+      if (command === "wake_machine") await beforePaidAction?.();
+      if (!mounted.current) return;
       const reply = await invokeBoat(manager, command, { id: machine.id });
       if (mounted.current) follow(reply.openUrl, machine.environmentId ?? undefined);
     } catch (cause) {
@@ -291,24 +315,48 @@ function ReadyPicker({
   }
   return (
     <div className="space-y-4">
+      {existing ? (
+        <div className="space-y-2">
+          <p className="text-sm font-medium">
+            <T>Existing Boats</T>
+          </p>
+          {[existing, ...available.filter((machine) => machine !== existing)].map((machine) => (
+            <div key={machine.id} className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="truncate text-sm font-medium">{machine.name}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {machine.size} · {machine.detail}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant={machine === existing ? "default" : "outline"}
+                onClick={() => {
+                  if (
+                    (machine.state === "idle" || machine.state === "working") &&
+                    connected(machine)
+                  )
+                    void selectMachine(machine);
+                  else setRequest({ kind: "existing", id: machine.id, name: machine.name });
+                }}
+              >
+                {gt("Use {name}", { name: machine.name })}
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : null}
+      {existing ? (
+        <p className="border-t pt-4 text-sm font-medium">
+          <T>New Boat</T>
+        </p>
+      ) : null}
       <MachineSizePicker
         sizes={state.sizes}
         value={size}
         onChange={setSize}
         ariaLabel={gt("Size")}
       />
-      {existing ? (
-        <Button
-          className="w-full"
-          onClick={() => {
-            if ((existing.state === "idle" || existing.state === "working") && connected(existing))
-              void selectMachine(existing);
-            else setRequest({ kind: "existing", id: existing.id, name: existing.name });
-          }}
-        >
-          {gt("Use {name}", { name: existing.name })}
-        </Button>
-      ) : null}
       <Button
         className="w-full"
         variant={existing ? "outline" : "default"}

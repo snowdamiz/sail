@@ -844,6 +844,30 @@ it("shows the Boats onboarding step and omits local project scans on a control-p
   expect(startButton?.disabled).toBe(true);
 });
 
+it("continues to projects without a machine when the control plane has a project catalog", async () => {
+  using _now = setup();
+  appAtomRegistry.set(state.config as Atom.Writable<unknown>, {
+    cwd: "/data",
+    keybindings: [],
+    environment: {
+      environmentId: primaryId,
+      label: "sail.example.test",
+      platform: { os: "linux", arch: "x64" },
+      serverVersion: "0.0.0-test",
+      capabilities: { localSessions: false },
+    },
+    logicalProjectCatalog: true,
+    settings: { providerInstances: {} },
+  });
+
+  await using _screen = await mountWelcome();
+  expect(button("Continue to projects").disabled).toBe(false);
+  await click("Continue to projects");
+  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
+  expect(state.scan).not.toHaveBeenCalled();
+  expect(state.createProject).not.toHaveBeenCalled();
+});
+
 it("shows Sign in to your server on Desktop independent of local agent readiness and hides it on web", async () => {
   using _now = setup();
   // Even when no local agents are installed/ready, Desktop still offers direct server sign-in.

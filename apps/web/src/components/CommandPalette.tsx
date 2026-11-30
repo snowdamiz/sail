@@ -1,5 +1,12 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { decodeMsg, msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  openLogicalProjectStart,
+  openLogicalProjectsDialog,
+  unpreparedLogicalProjects,
+  useLogicalProjectManager,
+  useLogicalProjects,
+} from "./LogicalProjectsDialog";
 import { m, type MessageResolver } from "../i18n/messages";
 import { ThreadContextDragGhost } from "./chat/ThreadContextDragGhost";
 import { SailBrandMark } from "./SailBrandMark";
@@ -525,6 +532,9 @@ function OpenCommandPaletteDialog(props: {
   );
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
+  const logicalProjectManager = useLogicalProjectManager();
+  const { data: catalogProjects } = useLogicalProjects(logicalProjectManager);
+  const pendingProjects = unpreparedLogicalProjects(catalogProjects ?? [], projects);
   const referenceThreadRef =
     pathname === "/pull-requests"
       ? environments.some((environment) => environment.serverConfig !== null)
@@ -983,9 +993,23 @@ function OpenCommandPaletteDialog(props: {
       openingOrderThreadItems.filter((item) => item.value !== NEW_THREAD_NO_PROJECT_VALUE),
     ).map((item) => [item.value, item] as const),
   );
-  const projectThreadItems = openingOrderThreadItems.map(
-    (item) => projectJumpItems.get(item.value) ?? item,
-  );
+  const projectThreadItems = [
+    ...openingOrderThreadItems.map((item) => projectJumpItems.get(item.value) ?? item),
+    ...(logicalProjectManager === null
+      ? []
+      : pendingProjects.map((project): CommandPaletteActionItem => ({
+          kind: "action",
+          value: `logical-project:${project.id}`,
+          title: project.configuration.title,
+          description: project.repository.canonicalKey,
+          searchTerms: [project.configuration.title, project.repository.canonicalKey],
+          icon: <FolderGit2Icon className={ITEM_ICON_CLASS} />,
+          run: async () => {
+            setOpen(false);
+            openLogicalProjectStart(logicalProjectManager, project);
+          },
+        }))),
+  ];
 
   const {
     threadItems: allThreadItems,
@@ -1312,6 +1336,11 @@ function OpenCommandPaletteDialog(props: {
   );
 
   const openAddProjectFlow = () => {
+    if (logicalProjectManager !== null) {
+      setOpen(false);
+      openLogicalProjectsDialog(logicalProjectManager);
+      return;
+    }
     switch (addProjectEntry.kind) {
       case "connect-environment":
         if (hasControlPlaneServer) {
@@ -1405,7 +1434,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (projects.length > 0) {
+  if (projects.length > 0 || pendingProjects.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
       currentProject?.title ??
