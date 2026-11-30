@@ -1,0 +1,312 @@
+import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { T, useGT } from "gt-react";
+import { useRef, useState } from "react";
+
+import { boatCommandsAllowedAtom, boatServerIdAtom } from "../../state/boats";
+import { clientHostEnvironmentAtom } from "../../state/clientHostEnvironment";
+import { useEnvironments } from "../../state/environments";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
+import { invokeBoat, useBoatsPage, useFollowBoatLink } from "./api";
+import { MachineSizePicker } from "./components/MachineSizePicker";
+import { useIsMountedRef } from "./components/common";
+import { suggestName } from "./machine";
+import { errorText } from "./reply";
+import type { MachineView, UiState } from "./types";
+
+export function useSessionBoatManager(enabled: boolean): EnvironmentId | null {
+  const manager = useAtomValue(boatServerIdAtom);
+  const allowed = useAtomValue(boatCommandsAllowedAtom(enabled ? manager : null));
+  return enabled && allowed.has("create_machine") ? manager : null;
+}
+
+type Request =
+  | { kind: "select" }
+  | { kind: "existing"; id: string; name: string }
+  | { kind: "preparing"; id: string; name: string }
+  | { kind: "creating"; name: string }
+  | { kind: "created"; name: string }
+  | { kind: "failed"; name: string; message: string };
+
+export function BoatSessionPickerDialog({
+  manager,
+  onClose,
+  onSelect,
+}: {
+  readonly manager: EnvironmentId;
+  readonly onClose: () => void;
+  readonly onSelect: (
+    machine: MachineView & { environmentId: EnvironmentId },
+  ) => void | Promise<void>;
+}) {
+  const { page } = useBoatsPage(manager);
+  const [request, setRequest] = useState<Request>({ kind: "select" });
+  const busy =
+    (request.kind === "creating" || request.kind === "preparing") && page.kind === "ready";
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !busy) onClose();
+      }}
+    >
+      <DialogPopup className="max-w-xl" showCloseButton={!busy}>
+        <DialogHeader>
+          <DialogTitle>
+            <T>Run on Boat</T>
+          </DialogTitle>
+          <DialogDescription>
+            <T>Choose a machine size for your session.</T>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          {page.kind === "ready" ? (
+            <ReadyPicker
+              manager={manager}
+              state={page.state}
+              request={request}
+              setRequest={setRequest}
+              onSelect={onSelect}
+            />
+          ) : page.kind === "starting" ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              <T>Starting Sail Boats</T>
+            </p>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                {page.kind === "offline" ? page.message : <T>Connect your Boat account first.</T>}
+              </p>
+              <Button render={<Link to="/boats" />} onClick={onClose}>
+                <T>Open Boats</T>
+              </Button>
+            </div>
+          )}
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
+  );
+}
+
+function ReadyPicker({
+  manager,
+  state,
+  request,
+  setRequest,
+  onSelect,
+}: {
+  readonly manager: EnvironmentId;
+  readonly state: UiState;
+  readonly request: Request;
+  readonly setRequest: (request: Request) => void;
+  readonly onSelect: (
+    machine: MachineView & { environmentId: EnvironmentId },
+  ) => void | Promise<void>;
+}) {
+  const gt = useGT();
+  const allowed = useAtomValue(boatCommandsAllowedAtom(manager));
+  const onHost = useAtomValue(clientHostEnvironmentAtom(manager));
+  const follow = useFollowBoatLink(onHost);
+  const { environments } = useEnvironments();
+  const mounted = useIsMountedRef();
+  const inFlight = useRef(false);
+  const [size, setSize] = useState(
+    () => state.sizes.find((choice) => choice.id === "default")?.id ?? state.sizes[0]?.id ?? "",
+  );
+  const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [machineAction, setMachineAction] = useState<"connect" | "wake" | null>(null);
+  const selectedSize = state.sizes.find((choice) => choice.id === size);
+  const current =
+    request.kind === "select"
+      ? undefined
+      : state.machines.find((machine) =>
+          request.kind === "existing" || request.kind === "preparing"
+            ? machine.id === request.id
+            : machine.name === request.name,
+        );
+  const matching = state.machines.filter(
+    (machine) =>
+      machine.size === size &&
+      (machine.state === "idle" || machine.state === "working" || machine.state === "asleep"),
+  );
+  const connected = (
+    machine: MachineView,
+  ): machine is MachineView & { environmentId: EnvironmentId } =>
+    machine.environmentId !== null &&
+    environments.some(
+      (environment) =>
+        environment.environmentId === machine.environmentId &&
+        environment.connection.phase === "connected",
+    );
+  const existing =
+    matching.find((machine) => machine.state === "idle" && connected(machine)) ??
+    matching.find((machine) => machine.state === "working" && connected(machine)) ??
+    matching.find((machine) => machine.state === "idle" || machine.state === "working") ??
+    matching[0];
+
+  const launch = async () => {
+    if (!selectedSize || !allowed.has("create_machine") || inFlight.current) return;
+    inFlight.current = true;
+    const name = suggestName(state.machines.map((machine) => machine.name));
+    setRequest({ kind: "creating", name });
+    try {
+      const reply = await invokeBoat(manager, "create_machine", { name, size, projects: [] });
+      setRequest({ kind: "created", name });
+      if (mounted.current) follow(reply.openUrl);
+    } catch (cause) {
+      setRequest({ kind: "failed", name, message: errorText(cause) });
+    }
+    inFlight.current = false;
+  };
+
+  const machineCommand = async (machine: MachineView, command: "pair_machine" | "wake_machine") => {
+    if (inFlight.current || !allowed.has(command)) return;
+    inFlight.current = true;
+    setMachineAction(command === "pair_machine" ? "connect" : "wake");
+    setConnectionError(null);
+    try {
+      const reply = await invokeBoat(manager, command, { id: machine.id });
+      if (mounted.current) follow(reply.openUrl, machine.environmentId ?? undefined);
+    } catch (cause) {
+      if (mounted.current) setConnectionError(errorText(cause));
+    }
+    inFlight.current = false;
+    if (mounted.current) setMachineAction(null);
+  };
+
+  const selectMachine = async (machine: MachineView & { environmentId: EnvironmentId }) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setRequest({ kind: "preparing", id: machine.id, name: machine.name });
+    setConnectionError(null);
+    try {
+      await onSelect(machine);
+    } catch (cause) {
+      if (mounted.current) setConnectionError(errorText(cause));
+    }
+    inFlight.current = false;
+    setRequest({ kind: "existing", id: machine.id, name: machine.name });
+  };
+
+  if (request.kind !== "select" && (request.kind !== "failed" || current !== undefined)) {
+    const ready =
+      (request.kind === "created" || request.kind === "existing") &&
+      current !== undefined &&
+      (current.state === "idle" || current.state === "working");
+    return (
+      <div className="space-y-4">
+        <div role="status" className="rounded-lg border p-3">
+          <p className="font-medium">{request.name}</p>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {request.kind === "preparing"
+              ? gt("Preparing project…")
+              : current?.detail ||
+                (request.kind === "creating"
+                  ? gt("Creating Boat…")
+                  : request.kind === "existing"
+                    ? gt("Boat")
+                    : gt("Boat created"))}
+          </p>
+        </div>
+        {request.kind === "failed" ? (
+          <p role="alert" className="text-sm text-destructive-foreground">
+            {request.message}
+          </p>
+        ) : null}
+        {ready && current ? (
+          connected(current) ? (
+            <Button
+              className="w-full"
+              disabled={machineAction !== null}
+              onClick={() => void selectMachine(current)}
+            >
+              <T>Use this Boat</T>
+            </Button>
+          ) : (
+            <Button
+              className="w-full"
+              disabled={machineAction !== null || !allowed.has("pair_machine")}
+              onClick={() => void machineCommand(current, "pair_machine")}
+            >
+              <T>Connect Boat</T>
+            </Button>
+          )
+        ) : null}
+        {current?.state === "asleep" &&
+        (request.kind === "created" || request.kind === "existing") ? (
+          <Button
+            className="w-full"
+            disabled={machineAction !== null || !allowed.has("wake_machine")}
+            onClick={() => void machineCommand(current, "wake_machine")}
+          >
+            <T>Wake Boat</T>
+          </Button>
+        ) : null}
+        {connectionError ? (
+          <p role="alert" className="text-sm text-destructive-foreground">
+            {connectionError}
+          </p>
+        ) : null}
+        {request.kind !== "creating" && request.kind !== "preparing" && machineAction === null ? (
+          <Button
+            variant="outline"
+            className="w-full"
+            onClick={() => {
+              setConnectionError(null);
+              setRequest({ kind: "select" });
+            }}
+          >
+            <T>Back</T>
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      <MachineSizePicker
+        sizes={state.sizes}
+        value={size}
+        onChange={setSize}
+        ariaLabel={gt("Size")}
+      />
+      {existing ? (
+        <Button
+          className="w-full"
+          onClick={() => {
+            if ((existing.state === "idle" || existing.state === "working") && connected(existing))
+              void selectMachine(existing);
+            else setRequest({ kind: "existing", id: existing.id, name: existing.name });
+          }}
+        >
+          {gt("Use {name}", { name: existing.name })}
+        </Button>
+      ) : null}
+      <Button
+        className="w-full"
+        variant={existing ? "outline" : "default"}
+        disabled={!selectedSize || !allowed.has("create_machine")}
+        onClick={() => void launch()}
+      >
+        <T>Create new Boat</T>
+      </Button>
+      {request.kind === "failed" ? (
+        <p role="alert" className="text-sm text-destructive-foreground">
+          {request.message}
+        </p>
+      ) : null}
+      <p className="text-xs text-muted-foreground">
+        <T>Billed only while awake · sleeps 3 min after agents finish · resize anytime</T>
+      </p>
+    </div>
+  );
+}

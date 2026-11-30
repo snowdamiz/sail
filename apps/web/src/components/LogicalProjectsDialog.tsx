@@ -19,13 +19,14 @@ import { create } from "zustand";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import { m } from "../i18n/messages";
-import { boatServerIdAtom, boatsEnvironment } from "../state/boats";
+import { boatCommandsAllowedAtom, boatServerIdAtom, boatsEnvironment } from "../state/boats";
 import { useProjects, waitForProject } from "../state/entities";
 import { useEnvironments, usePrimaryEnvironmentId } from "../state/environments";
 import { useEnvironmentQuery } from "../state/query";
 import { useEnvironmentScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useBoatsPage } from "./boats/api";
+import { BoatSessionPickerDialog } from "./boats/BoatSessionPickerDialog";
 import { ProjectCredentialBookmarksSettings } from "./settings/ProjectCredentialBookmarksSettings";
 import { Button } from "./ui/button";
 import {
@@ -89,6 +90,8 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
   const canRunTerminal = useEnvironmentScope(manager, AuthTerminalOperateScope);
   const canImportSettings = canWriteSettings && canManageProviders && canRunTerminal;
   const { page } = useBoatsPage(manager);
+  const canCreateBoat = useAtomValue(boatCommandsAllowedAtom(manager)).has("create_machine");
+  const [boatPickerOpen, setBoatPickerOpen] = useState(false);
   const machines = page.kind === "ready" ? page.state.machines : [];
   const eligible = machines.filter(
     (machine) =>
@@ -222,12 +225,11 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
       query.refresh();
     });
 
-  const openOnBoat = (project: LogicalProject) =>
+  const openOnBoat = (project: LogicalProject, machineId: string) =>
     run(async () => {
-      if (preferredBoat === undefined) throw new Error(gt("Connect a Boat first."));
       const result = await prepare({
         environmentId: manager,
-        input: { id: project.id, machineId: preferredBoat.id },
+        input: { id: project.id, machineId },
       });
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const ref = scopeProjectRef(result.value.environmentId, result.value.projectId);
@@ -341,9 +343,9 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
                     busy ||
                     !canPrepare ||
                     selected.configuration.archived ||
-                    preferredBoat === undefined
+                    (preferredBoat === undefined && !canCreateBoat)
                   }
-                  onClick={() => void openOnBoat(selected)}
+                  onClick={() => setBoatPickerOpen(true)}
                 >
                   <T>Run on Boat</T>
                 </Button>
@@ -367,21 +369,32 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
                     busy ||
                     !canPrepare ||
                     selected.configuration.archived ||
-                    (localCheckout === undefined && preferredBoat === undefined)
+                    (localCheckout === undefined && preferredBoat === undefined && !canCreateBoat)
                   }
-                  onClick={() =>
-                    void (localCheckout === undefined
-                      ? openOnBoat(selected)
-                      : openLocally(selected))
-                  }
+                  onClick={() => {
+                    if (localCheckout !== undefined) void openLocally(selected);
+                    else if (preferredBoat !== undefined)
+                      void openOnBoat(selected, preferredBoat.id);
+                    else setBoatPickerOpen(true);
+                  }}
                 >
                   <T>Auto</T>
                 </Button>
               </div>
-              {preferredBoat === undefined ? (
+              {preferredBoat === undefined && !canCreateBoat ? (
                 <p className="text-xs text-muted-foreground">
                   <T>Connect a Boat to start a thread.</T>
                 </p>
+              ) : null}
+              {boatPickerOpen ? (
+                <BoatSessionPickerDialog
+                  manager={manager}
+                  onClose={() => setBoatPickerOpen(false)}
+                  onSelect={async (machine) => {
+                    await openOnBoat(selected, machine.id);
+                    setBoatPickerOpen(false);
+                  }}
+                />
               ) : null}
               <ProjectCredentialBookmarksSettings
                 key={selected.id}

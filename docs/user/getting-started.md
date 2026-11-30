@@ -5,7 +5,7 @@ Set up your first coding project, give its agents access to the credentials they
 ## Choose where your code runs
 
 - To work on your computer, [install Sail Desktop](../../README.md#install-on-macos-via-cli-no-app-signing-required) and open Sail. You can start without a cloud server.
-- To work in the cloud, open **Boats**. Follow the setup instructions to install or sign in to Boat if needed. Select **New machine**, choose a size, and wait for the machine to be ready. Select **Add to Sail** or **Connect** if prompted.
+- To work in the cloud, connect your Boat account in **Boats**. On clients with the session size picker, you can choose **Run on Boat** when starting a thread, choose a size, and reuse an existing machine or create a new one there. Connect the machine if prompted. Older clients use **Boats → New machine** instead.
 - To keep Sail available when your computer is off, [run a personal Sail server on Fly.io](self-host-fly.md). Sign in to its web address from your browser or Sail Desktop. The Fly server manages Boats and settings. Your code, agents, and terminals run on a connected Boat or computer instead.
 
 ## Connect your coding agent and Git account
@@ -15,7 +15,7 @@ Set up your first coding project, give its agents access to the credentials they
 
 ## Import your first project
 
-If **Add project** opens the managing server's Projects catalog, register a Git URL once or select an existing local project under **Import existing local projects**. Choose the project, authorize its credentials, and select **Run on Boat** to prepare a checkout on a connected Boat. **Auto** uses a matching local checkout if available, otherwise a Boat. **Run locally** uses a project imported from the managing computer. If you already have a local checkout, import it instead of registering the same Git URL separately. If you need a new local checkout, use **Open a local folder or checkout** first.
+If **Add project** opens the managing server's Projects catalog, register a Git URL once or select an existing local project under **Import existing local projects**. Choose the project, authorize its credentials, and select **Run on Boat**, choose the machine size, and use a suitable existing Boat or select **Create new Boat**. Once it is ready and connected, select **Use this Boat** to prepare the project checkout. **Auto** uses a matching local checkout if available, otherwise a Boat. **Run locally** uses a project imported from the managing computer. If you already have a local checkout, import it instead of registering the same Git URL separately. If you need a new local checkout, use **Open a local folder or checkout** first.
 
 On clients without the project catalog:
 

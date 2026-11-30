@@ -28,7 +28,9 @@ import { flushSync } from "react-dom";
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
-import { useProject, useThreadShellsForProjectRefs } from "../state/entities";
+import { useProject, useThreadShellsForProjectRefs, waitForProject } from "../state/entities";
+import { prepareCatalogCheckout } from "../lib/catalogCheckout";
+import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
@@ -47,6 +49,7 @@ import {
 } from "./BranchToolbarBranchSelector";
 import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
 import { openAddProjectToMachine } from "./AddProjectToMachineDialog";
+import { BoatSessionPickerDialog, useSessionBoatManager } from "./boats/BoatSessionPickerDialog";
 import { type AddProjectTarget, useAddProjectTargets } from "../hooks/useAddProjectTargets";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { PreviousWorktreeItemContent } from "./PreviousWorktreeItemContent";
@@ -179,6 +182,7 @@ interface RunContextSelectorProps {
   onUsePreviousWorktree: () => void;
   addTargets: readonly AddProjectTarget[];
   onAddToMachine: (environmentId: EnvironmentId) => void;
+  onRunOnBoat?: (() => void) | undefined;
 }
 
 const RunContextSelector = memo(function RunContextSelector({
@@ -203,6 +207,7 @@ const RunContextSelector = memo(function RunContextSelector({
   onUsePreviousWorktree,
   addTargets,
   onAddToMachine,
+  onRunOnBoat,
 }: RunContextSelectorProps) {
   const gt = useGT();
   const m = useMessages();
@@ -227,7 +232,7 @@ const RunContextSelector = memo(function RunContextSelector({
         : resolveCurrentWorkspaceLabel(activeWorktreePath, m);
   const isPanel = displayMode === "panel";
   const workspaceModesLocked = envModeLocked || !offersWorkspaceModes;
-  const isLocked = envLocked || (workspaceModesLocked && (!isPanel || !showEnvironmentPicker));
+  const isLocked = envLocked || (workspaceModesLocked && !showEnvironmentPicker);
   const workspacePath =
     forceNewWorktree || (effectiveEnvMode === "worktree" && !activeWorktreePath)
       ? null
@@ -355,7 +360,7 @@ const RunContextSelector = memo(function RunContextSelector({
         {...(!isPanel ? composerFloatingLayerProps : {})}
       >
         {availableEnvironments &&
-        ((showEnvironmentPicker && onEnvironmentChange) || addTargets.length > 0) ? (
+        ((showEnvironmentPicker && onEnvironmentChange) || addTargets.length > 0 || onRunOnBoat) ? (
           <>
             <MenuGroup>
               <MenuGroupLabel>
@@ -402,6 +407,14 @@ const RunContextSelector = memo(function RunContextSelector({
                   </MenuRadioItem>
                 ))}
               </MenuRadioGroup>
+              {onRunOnBoat ? (
+                <MenuItem disabled={envLocked} onClick={onRunOnBoat}>
+                  <span className="flex min-w-0 items-center gap-1.5">
+                    <PlusIcon aria-hidden="true" className="size-3" />
+                    <T>Run on Boat</T>
+                  </span>
+                </MenuItem>
+              ) : null}
               {addTargets.length > 0 ? (
                 <MenuSub>
                   <MenuSubTrigger>
@@ -721,11 +734,21 @@ export const BranchToolbar = memo(function BranchToolbar({
   );
 
   const addTargets = useAddProjectTargets(activeProject, availableEnvironments);
+  const boatManager = useSessionBoatManager(
+    draftId !== undefined &&
+      !isServerThread &&
+      !envLocked &&
+      activeProject?.repositoryIdentity != null,
+  );
+  const [boatPickerOpen, setBoatPickerOpen] = useState(false);
+  const onRunOnBoat = boatManager === null ? undefined : () => setBoatPickerOpen(true);
   const onAddToMachine = (targetEnvironmentId: EnvironmentId | null) =>
     openAddProjectToMachine({ projectRef: activeProjectRef, targetEnvironmentId });
   // A project on one machine still gets the picker when it can be added to another.
-  const hasMultipleEnvironments = (availableEnvironments?.length ?? 0) > 1 || addTargets.length > 0;
-  const showEnvironmentPicker = hasMultipleEnvironments && onEnvironmentChange !== undefined;
+  const hasMultipleEnvironments =
+    (availableEnvironments?.length ?? 0) > 1 || addTargets.length > 0 || onRunOnBoat !== undefined;
+  const showEnvironmentPicker =
+    hasMultipleEnvironments && (onEnvironmentChange !== undefined || onRunOnBoat !== undefined);
   const activeEnvironmentOption =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
   // Started threads get no handler but still show which machine they run on,
@@ -739,6 +762,53 @@ export const BranchToolbar = memo(function BranchToolbar({
 
   if (!activeProject) return null;
 
+  const boatPicker =
+    boatPickerOpen && boatManager !== null ? (
+      <BoatSessionPickerDialog
+        manager={boatManager}
+        onClose={() => setBoatPickerOpen(false)}
+        onSelect={async (machine) => {
+          if (machine.environmentId === environmentId) {
+            setBoatPickerOpen(false);
+            return;
+          }
+          const prepared = await prepareCatalogCheckout(boatManager, activeProject, machine.id);
+          if (prepared === null) {
+            setBoatPickerOpen(false);
+            if (
+              availableEnvironments?.some(
+                (environment) => environment.environmentId === machine.environmentId,
+              )
+            )
+              onEnvironmentChange?.(machine.environmentId);
+            else onAddToMachine(machine.environmentId);
+            return;
+          }
+          if (prepared.environmentId !== machine.environmentId)
+            throw new Error(m(msg("The selected machine changed. Try again.")));
+          await waitForProject(prepared, 20_000);
+          if (draftId) {
+            const store = useComposerDraftStore.getState();
+            const draft = store.getDraftSession(draftId);
+            if (
+              draft &&
+              !draft.promotedTo &&
+              draft.environmentId === environmentId &&
+              draft.projectId === projectId
+            ) {
+              store.setDraftThreadContext(draftId, {
+                projectRef: prepared,
+                environmentSelection: "manual",
+                loadBalancedEnvironmentId: null,
+              });
+              seedDraftModelSelection(draftId, prepared);
+            }
+          }
+          setBoatPickerOpen(false);
+        }}
+      />
+    ) : null;
+
   const startsNewWorktree =
     showGitControls && effectiveEnvMode === "worktree" && activeWorktreePath === null;
   const offersRepositoryChoice =
@@ -750,6 +820,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   if (layout === "panel") {
     return (
       <div className="flex w-full flex-col" data-thread-panel-run-context>
+        {boatPicker}
         {panelSection !== "branch" ? (
           <RunContextSelector
             displayMode="panel"
@@ -773,6 +844,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             onUsePreviousWorktree={onUsePreviousWorktree}
             addTargets={addTargets}
             onAddToMachine={onAddToMachine}
+            onRunOnBoat={onRunOnBoat}
           />
         ) : null}
         {panelSection !== "workspace" ? (
@@ -802,6 +874,7 @@ export const BranchToolbar = memo(function BranchToolbar({
       data-compact={labelsOverflow ? "" : undefined}
       className={cn("gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground")}
     >
+      {boatPicker}
       {showGitControls ? (
         <div className="contents @xl/composer-surface:hidden">
           <RunContextSelector
@@ -824,6 +897,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             onUsePreviousWorktree={onUsePreviousWorktree}
             addTargets={addTargets}
             onAddToMachine={onAddToMachine}
+            onRunOnBoat={onRunOnBoat}
           />
         </div>
       ) : null}
@@ -845,6 +919,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                 availableEnvironments={availableEnvironments}
                 {...(showEnvironmentPicker ? { onEnvironmentChange } : {})}
                 {...(addTargets.length > 0 ? { onAddToMachine: () => onAddToMachine(null) } : {})}
+                onRunOnBoat={onRunOnBoat}
               />
               {showGitControls ? (
                 <Separator
