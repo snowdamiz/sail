@@ -35,6 +35,9 @@ Then launch Sail from Terminal or Spotlight:
 sail
 ```
 
+See [Get started with Sail](docs/user/getting-started.md) to import your first project, connect a Boat, configure coding providers, and make project environment variables available through 1Password.
+For agent-assisted setup from a Sail checkout, use the [`deploy-sail` skill](.agents/skills/deploy-sail/SKILL.md).
+
 ## Run Sail on Fly.io
 
 Deploy your own always-on server and connect Sail from another device. See [Run a Sail server on Fly.io](docs/user/self-host-fly.md).

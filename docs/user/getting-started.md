@@ -1,0 +1,105 @@
+# Get started with Sail
+
+Set up your first coding project, give its agents access to the credentials they need, and run a thread on your computer or a Boat.
+
+## Choose where your code runs
+
+- To work on your computer, [install Sail Desktop](../../README.md#install-on-macos-via-cli-no-app-signing-required) and open Sail. You can start without a cloud server.
+- To work in the cloud, open **Boats**. Follow the setup instructions to install or sign in to Boat if needed. Select **New machine**, choose a size, and wait for the machine to be ready. Select **Add to Sail** or **Connect** if prompted.
+- To keep Sail available when your computer is off, [run a personal Sail server on Fly.io](self-host-fly.md). Sign in to its web address from your browser or Sail Desktop. The Fly server manages Boats and settings. Your code, agents, and terminals run on a connected Boat or computer instead.
+
+## Connect your coding agent and Git account
+
+1. Open **Settings → Providers** on the managing host. Enable a provider you use, such as Codex or Claude Code, and follow its setup or sign-in instructions. Supported provider credentials sync to managed Boats. Check that your provider is ready on the machine where the thread runs.
+2. Open **Settings → Source control & issues**. Configure your Git host account and select **Rescan**. To clone private repositories, the target machine must also have Git access to the repository. Boat's GitHub login must have permission to clone your private GitHub repositories. See [Source control](source-control.md) for other authentication options.
+
+## Import your first project
+
+1. On Sail Desktop's Welcome page, select an existing project from your supported agent history. Select **Review all** if you do not see it. Select **Start** to import the checked projects and available conversations. You can reopen the page from **Settings → About → Welcome page**.
+2. For a project that Sail has not found, select **Add project** from the empty workspace or command palette. Choose the machine where you want the checkout. Select **Local folder** to open an existing directory on that machine, **Git URL** or a Git host repository to clone, or **New project** to create a repository. Confirm the folder or clone destination.
+3. Check that the project appears in your project list. A private clone that fails with an authentication error needs repository access on the target machine, not another copy of your coding provider's API key.
+
+To use a local project on a managed Boat, first add it to the Sail host that manages that Boat. Make sure the repository has a Git remote and push the commits you want the Boat to use. Open **Boats**, choose the machine, and select **Add a project…** under **Projects**. Select your project. Sail clones its Git remote and records which host project the Boat checkout came from. This is the path to use for automatic project credential sync.
+
+On a Fly-only setup without a local source checkout, connect the Boat first and add the project directly on that environment. See the credential setup below for the difference between a direct clone and a managed project clone.
+
+## Set up project environment variables
+
+Decide which settings the project expects. Check its README, `.env.example`, and setup commands. Use the variable names the application expects, for example `DATABASE_URL` or `EXAMPLE_API_TOKEN`.
+
+- For non-secret configuration, commit defaults, an example environment file, and repeatable setup commands to the repository where appropriate. Provider environment settings under **Settings → Providers** are for the coding agent's own configuration, not your project's application configuration.
+- For project secrets that must be available to agents and terminals on multiple machines, use project credentials backed by 1Password. You do not need to put the secret values in `.env` files.
+- For tools that require an actual environment file, you can copy ignored files when adding a project to another machine. Sail selects small ignored `.env`, `.env.*`, `.envrc`, and `.dev.vars` files by default. The general **Add to another machine** dialog lets you review which files to copy. These copies are a snapshot of the source files, not continuous file sync. Your application's dotenv loader or setup command still needs to read the file. Only copy secrets to machines you trust. Do not commit the files containing secrets.
+
+### Connect 1Password
+
+1. In 1Password, create a Service Account under **Developer → Service Accounts**. Grant access only to the vaults that Sail needs. Grant write access if you also want Sail to create credentials in those vaults.
+2. Copy the service account token, which starts with `ops_`. On Sail Desktop, ensure that the `op` CLI is installed on the managing computer. The personal Sail server image already includes it.
+3. Open **Settings → Secrets**. Select **All projects** and the managing environment in the settings filter. Select **Add provider**, choose **Service account**, and paste the token into the private token field. Save the provider.
+
+Sail stores the token in its private secret store and syncs the service account between paired Desktop and personal Web servers. A **Local CLI account** uses your existing `op` sign-in on one machine only. It does not provide that cross-host sync. See [Secrets](secrets.md) for more on secret providers and references.
+
+### Authorize credentials for the project
+
+1. Still in **Settings → Secrets**, select your project and its managing environment in the settings filter. This shows **Project credentials** for that checkout.
+2. Select **Link existing reference** to authorize a field already in 1Password. Copy its secret reference from 1Password, such as `op://Development/MyApp/database-url`. Alternatively, select **Save new to 1Password** and enter the vault and value in Sail's private form.
+3. Give the credential a descriptive name. Enter the exact **Environment variable** expected by your code, such as `DATABASE_URL`, and leave **Auto-use** enabled. Select **Save credential** or **Save to 1Password**. Repeat for each variable. Leave the variable name empty if the credential is only meant to answer matching secret requests.
+4. Start a fresh agent session or open a new integrated terminal in the project. Sail supplies the authorized variables to those processes. A process that is already running may still have its old environment.
+
+For a Boat checkout added through its managing host's **Add a project…** flow, Sail sends the project's authorized credentials to the Boat when it is cloned, when it wakes, and when its credentials change. In the project-scoped **Settings → Secrets** on the Boat, look for **Synced from managing host**. Sail sends the authorized values, not your Service Account token or other projects' credentials.
+
+If you cloned directly on a Boat, the managing host may not have the source-project association needed for this sync. Check for **Synced from managing host** rather than assuming credentials arrived. For ongoing manager-side sync, use a Boat checkout associated with the managing host's project. To set up a standalone Boat checkout, select that Boat as the environment and follow the same secret-provider and project-credential steps if Secrets is available there. Install `op` on the Boat if necessary, and use a dedicated Service Account limited to that project's vault. Alternatively, supply individual credentials privately for the current task. Do not copy your main 1Password Service Account token onto a Boat just to make it work.
+
+When an agent needs another credential, it can use a private secret request card. Where offered, **Also save in 1Password for this project** authorizes it for future sessions. To stop automatic access, disable **Auto-use** or remove the project credential. Existing processes may still hold previously supplied values.
+
+### Verify environment variables without printing secrets
+
+Open a new integrated terminal in the project on the intended machine. For a POSIX shell, check a required variable like this:
+
+```sh
+if [ -n "${DATABASE_URL:-}" ]; then
+  echo 'DATABASE_URL is set'
+else
+  echo 'DATABASE_URL is missing'
+fi
+```
+
+Replace `DATABASE_URL` with the actual variable name. Never print the value or dump the entire environment. If a variable is missing, check the project and environment selection, credential reference, **Auto-use**, and, on a Boat, the source-project association and sync status. Open a new terminal after correcting the setup.
+
+## Make setup repeatable
+
+Use the project's existing instructions to install dependencies and run its development and test commands on the selected machine. Sail does not copy your local installed dependencies or uncommitted code as part of a Git clone.
+
+To reuse commands in Sail, add project actions under **Settings → Projects → Actions**, or declare shared scripts in `t3.json` at the repository root and import them into the project. For example, a Node project that already uses npm could declare:
+
+```json
+{
+  "scripts": [
+    {
+      "name": "Install dependencies",
+      "command": "npm ci",
+      "runOnWorktreeCreate": true,
+      "async": false
+    },
+    { "name": "Start dev server", "command": "npm run dev" },
+    { "name": "Run tests", "command": "npm test" }
+  ]
+}
+```
+
+Adapt these commands to your repository. A setup action marked `runOnWorktreeCreate` runs for new worktree threads after you import or configure it. Set `async` to `false` if the agent must wait for setup to finish. Do not store secret values in `t3.json` or scripts.
+
+## Start your first thread
+
+1. Create a new thread. Select your project, its intended machine, and a ready coding agent and model.
+2. Choose the existing checkout for changes you want in that directory, or a worktree for isolated changes. See [Project settings](project-settings.md) and [Worktrees for projects with several repositories](multi-repo-projects.md#worktree-threads).
+3. Ask the agent to inspect the project, verify that it can run its existing tests, and tell you what it found. Open the integrated terminal and diff to inspect the work.
+4. To continue on another device, [connect that device to the same Sail environment](remote-access.md). If a managed Boat sleeps, wake it from **Boats** before opening its thread. Push commits to your Git remote when you want the changes available from another checkout.
+
+## Keep working in Sail
+
+- Use the [integrated terminal](terminal.md) to run shell commands on the thread's machine.
+- Review changes and open pull requests with [source control](source-control.md).
+- Choose how much autonomy an agent has with [permission modes](permission-modes.md).
+- Connect a phone or browser and access remote development servers with [remote access](remote-access.md).
+- Set up recurring jobs with [scheduled tasks](project-settings.md#scheduled-tasks-on-mobile) or durable multi-step [workflows](workflows.md).

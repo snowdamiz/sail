@@ -1,7 +1,22 @@
 ---
 name: deploy-sail
-description: Deploy or upgrade a personal Sail server on Fly.io, configure GitHub Actions release CI so desktop and web release together, pair another device, or request a volume snapshot using deploy/fly/deploy.sh.
+description: Help users get started with Sail, including first-project import, Boats, providers, portable project environment variables, and 1Password. Also deploy or upgrade a personal Sail server on Fly.io, configure release CI, pair devices, or request volume snapshots using deploy/fly/deploy.sh.
 ---
+
+For a user getting started with Sail, read [Get started with Sail](../../../docs/user/getting-started.md). Guide them through the first successful project session even if Sail is already installed or deployed. Do not deploy a new server just to answer a setup question.
+
+## Help the user get started
+
+- Establish where the user wants to work. Sail Desktop can run sessions on their computer, and a personal Fly server manages Boats and paired computers. A Fly server cannot run coding sessions itself.
+- Help them sign in to at least one coding provider in **Settings → Providers**, connect a Boat if they want cloud sessions, and configure repository access in **Settings → Source control & issues**.
+- Import their first checkout from the Welcome page, or use **Add project** to open a folder, clone a repository, or create a new project on the selected machine. For a local project that needs portable credentials, use the managing host's **Boats → machine → Projects → Add a project…** flow to clone it onto the Boat.
+- Ask what environment variables the project actually needs. Keep ordinary configuration and reusable setup commands in the repository. For secrets, use the user's 1Password Service Account in **Settings → Secrets**, select the project and its managing environment, then authorize each credential with its exact environment variable name and **Auto-use** enabled. Explain that this sends only authorized project credentials to linked Boat checkouts, not the 1Password token.
+- Explain the difference between a one-time copy of ignored `.env` files and ongoing project credential sync. If a project was cloned directly on a Boat, do not promise managing-host credential sync unless the Boat has a recorded source project. Use the guide's alternatives for that case.
+- Help them start a thread on the intended machine and verify that a new project terminal has the required variables without printing their values. Explain how to run the project's setup, development, and test commands, use worktrees, and reach the same workspace from another device.
+
+Use private credential fields or `request_secret` if available. Never ask the user to paste secret values into chat. For detailed credential setup and troubleshooting, see [Secrets](../../../docs/user/secrets.md).
+
+## Deploy or manage a Fly server
 
 Use [the Fly deployment guide](../../../docs/user/self-host-fly.md) for prerequisites, pricing, and recovery. Run the script from the user's Sail checkout with their chosen app name.
 
@@ -26,3 +41,5 @@ When setting up a user's Sail project for the first time, immediately after depl
    - If a release already exists, show them the latest release URL and desktop install command (`curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install-desktop.sh | sh`) and ask whether they want to use it or publish a fresh release.
    - If the user asks you to run a release, trigger [`.github/workflows/release.yml`](../../../.github/workflows/release.yml) via `gh workflow run release.yml --ref main` (optionally passing `-f version=<version>`) or by pushing a `v<version>` tag (`git tag v<version> && git push origin v<version>`). Because `SAIL_FLY_APP` and `FLY_API_TOKEN` are configured, that single workflow run publishes the desktop artifacts, Linux CLI archives, and server container image, and deploys the new web version to `https://NAME.fly.dev`.
    - Once the release workflow finishes, give the user the GitHub Releases link (`https://github.com/<owner>/<repo>/releases/latest`), the `install-desktop.sh` download command (`curl -fsSL https://github.com/<owner>/<repo>/releases/latest/download/install-desktop.sh | sh`), and their updated Sail web URL (`https://NAME.fly.dev`).
+
+After deployment, continue with [Help the user get started](#help-the-user-get-started). Release CI and a working sign-in page do not mean the user has a usable coding project yet.
