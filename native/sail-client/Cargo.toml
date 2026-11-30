@@ -8,6 +8,28 @@ publish = false
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+ghostty-native = []
+
+[build-dependencies]
+cc = "1.12"
+
+[[example]]
+name = "terminal_input"
+required-features = ["ghostty-native"]
+
+[[example]]
+name = "terminal_selection_view"
+required-features = ["ghostty-native"]
+
+[[example]]
+name = "terminal_snapshot"
+required-features = ["ghostty-native"]
+
+[[example]]
+name = "terminal_viewport"
+required-features = ["ghostty-native"]
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
@@ -15,11 +37,27 @@ futures-channel = "0.3"
 futures-util = "0.3"
 gpui = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false }
+image = { version = "0.25.1", default-features = false }
+lyon_geom = "1.0"
+roxmltree = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+similar = { version = "2.7", default-features = false, features = ["wasm32_web_time"] }
+svgtypes = "0.16"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+usvg = { version = "0.49", default-features = false }
+unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 url = "2"
+wasmi = { version = "=2.0.4", default-features = false, features = [
+  "std",
+  "stable",
+  "validate",
+  "auto-dispatch",
+  "simd",
+] }
+web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
@@ -29,6 +67,9 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", features = [
+  "font-kit",
+] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "11e4141daab052916566e2f617f128b15b5b7d1c", default-features = false, features = [
   "font-kit",
   "runtime_shaders",
@@ -70,3 +111,6 @@ web-sys = { version = "0.3", features = [
 opt-level = "s"
 lto = "thin"
 strip = "debuginfo"
+
+[patch."https://github.com/zed-industries/zed"]
+gpui_apple = { path = "../gpui-apple" }

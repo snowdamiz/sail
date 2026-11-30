@@ -64,6 +64,8 @@ pub struct ClientLaunchConfig {
     #[serde(default)]
     pub open_workspace: Option<String>,
     #[serde(default)]
+    pub experimental_recorded_diff: bool,
+    #[serde(default)]
     pub start_revoked: Option<String>,
 }
 
@@ -465,6 +467,11 @@ pub enum TransportEvent {
     TurnItemLoaded {
         thread_id: String,
         item: Box<TurnItem>,
+    },
+    TurnItemLoadFailed {
+        thread_id: String,
+        item_id: String,
+        message: String,
     },
     OlderHistoryLoaded {
         thread_id: String,

@@ -146,6 +146,13 @@
       "sourceUrl": "https://github.com/ghostty-org/ghostty"
     },
     {
+      "bundles": ["desktop", "web"],
+      "license": "Apache-2.0",
+      "name": "Pierre file-tree icon vectors",
+      "noticeFiles": ["native/pierre-tree-icons/LICENSE.md", "native/pierre-tree-icons/NOTICE.md"],
+      "sourceUrl": "https://www.npmjs.com/package/@pierre/trees"
+    },
+    {
       "bundles": ["assets", "web"],
       "license": "MIT",
       "name": "Symbols Nerd Font Mono",

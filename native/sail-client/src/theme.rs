@@ -3,6 +3,169 @@
 
 use serde::{Deserialize, Serialize};
 
+fn lab_mix(foreground: [f64; 3], background: [f64; 3], foreground_weight: f64) -> gpui::Hsla {
+    const SRGB_TO_XYZ: [[f64; 3]; 3] = [
+        [0.436065674, 0.385147095, 0.143066406],
+        [0.222488403, 0.716873169, 0.060607910],
+        [0.013916016, 0.097076416, 0.714096069],
+    ];
+    const XYZ_TO_SRGB: [[f64; 3]; 3] = [
+        [3.134112151374599, -1.6173924597114968, -0.4906334036481286],
+        [-0.9787872938826594, 1.916279585479996, 0.033454713952008795],
+        [0.07198304248352326, -0.2289858493321844, 1.4053851325241447],
+    ];
+    const D50: [f64; 3] = [0.9642, 1., 0.8251];
+    let matrix = |m: [[f64; 3]; 3], v: [f64; 3]| {
+        m.map(|row| row.iter().zip(v).map(|(a, b)| a * b).sum::<f64>())
+    };
+    let decode = |v: f64| {
+        let magnitude = v.abs();
+        (if magnitude <= 0.04045 {
+            magnitude / 12.92
+        } else {
+            ((magnitude + 0.055) / 1.055).powf(2.4)
+        })
+        .copysign(v)
+    };
+    let encode = |v: f64| {
+        let magnitude = v.abs();
+        (if magnitude <= 0.0031308 {
+            magnitude * 12.92
+        } else {
+            1.055 * magnitude.powf(1. / 2.4) - 0.055
+        })
+        .copysign(v)
+    };
+    let to_lab = |color: [f64; 3]| {
+        let rgb = color.map(decode);
+        let xyz = matrix(SRGB_TO_XYZ, rgb);
+        let f = |value: f64| {
+            if value <= (6_f64 / 29.).powi(3) {
+                (841. / 108.) * value + 16. / 116.
+            } else {
+                value.cbrt()
+            }
+        };
+        let [x, y, z] = std::array::from_fn(|i| f(xyz[i] / D50[i]));
+        [116. * y - 16., 500. * (x - y), 200. * (y - z)]
+    };
+    let foreground = to_lab(foreground);
+    let background = to_lab(background);
+    let [l, a, b] = std::array::from_fn(|index| {
+        foreground[index] * foreground_weight + background[index] * (1. - foreground_weight)
+    });
+    let y = (l + 16.) / 116.;
+    let xyz = [y + a / 500., y, y - b / 200.];
+    let xyz = std::array::from_fn(|i| {
+        let v = xyz[i];
+        D50[i]
+            * (if v <= 6. / 29. {
+                (108. / 841.) * (v - 16. / 116.)
+            } else {
+                v * v * v
+            })
+    });
+    let [r, g, b] = matrix(XYZ_TO_SRGB, xyz).map(|v| encode(v) as f32);
+    gpui::Rgba { r, g, b, a: 1. }.into()
+}
+
+fn srgb_components(color: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| ((color >> shift) & 255) as f64 / 255.)
+}
+
+// Pierre's line-number color is a 65% CSS Lab mix, not an integer sRGB swatch.
+pub fn source_gutter_color(palette: ThemePalette) -> gpui::Hsla {
+    lab_mix(
+        srgb_components(if palette.is_dark { 0xfafafa } else { 0x0a0a0a }),
+        srgb_components(palette.bg_canvas),
+        0.65,
+    )
+}
+
+fn oklch_srgb(l: f64, c: f64, h: f64) -> [f64; 3] {
+    let a = c * h.to_radians().cos();
+    let b = c * h.to_radians().sin();
+    let ll = (l + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+    let mm = (l - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+    let ss = (l - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+    [
+        4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss,
+        -1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss,
+        -0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss,
+    ]
+    .map(|v| {
+        let magnitude = v.abs();
+        (if magnitude <= 0.0031308 {
+            12.92 * magnitude
+        } else {
+            1.055 * magnitude.powf(1. / 2.4) - 0.055
+        })
+        .copysign(v)
+    })
+}
+
+// Preserve the default Tailwind OKLCH token precision through display blending.
+pub(crate) fn contrast_text_color(palette: ThemePalette, muted: bool) -> gpui::Hsla {
+    let [l, c, h] = match (palette.is_dark, muted) {
+        (true, false) => [0.97, 0., 0.],
+        (true, true) => [0.708, 0., 0.],
+        (false, false) => [0.21, 0.006, 285.885],
+        (false, true) => [0.552, 0.016, 285.938],
+    };
+    let [r, g, b] = oklch_srgb(l, c, h).map(|v| v as f32);
+    gpui::Rgba { r, g, b, a: 1. }.into()
+}
+
+pub(crate) fn added_diff_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    // Emerald-500, passed through the two nested CSS mixes in StyledDiffCodeView.
+    let green = oklch_srgb(0.696, 0.17, 162.48);
+    let bg = srgb_components(palette.bg_canvas);
+    let mix = |weight| std::array::from_fn(|i| bg[i] * (1. - weight) + green[i] * weight);
+    let (gutter_weight, code_weight, gutter_lab, code_lab) = if palette.is_dark {
+        (0.4, 0.3, 0.15, 0.2)
+    } else {
+        (0.65, 0.5, 0.09, 0.12)
+    };
+    let accent = gpui::rgb(0x07c480).into();
+    (
+        lab_mix(mix(gutter_weight), bg, gutter_lab),
+        lab_mix(mix(code_weight), bg, code_lab),
+        accent,
+    )
+}
+
+pub(crate) fn selected_diff_colors(
+    palette: ThemePalette,
+) -> (gpui::Hsla, gpui::Hsla, gpui::Hsla, gpui::Hsla) {
+    let blue = srgb_components(0x009fff);
+    let bg = srgb_components(palette.bg_canvas);
+    let (gutter_weight, code_weight, gutter_lab, code_lab, text_weight) = if palette.is_dark {
+        (0.4, 0.3, 0.15, 0.2, 0.75)
+    } else {
+        (0.65, 0.5, 0.09, 0.12, 0.65)
+    };
+    let mix = |weight| std::array::from_fn(|i| bg[i] * (1. - weight) + blue[i] * weight);
+    (
+        lab_mix(mix(gutter_weight), bg, gutter_lab),
+        lab_mix(mix(code_weight), bg, code_lab),
+        lab_mix(
+            blue,
+            if palette.is_dark { [1.; 3] } else { [0.; 3] },
+            text_weight,
+        ),
+        gpui::rgb(0x009fff).into(),
+    )
+}
+
+pub(crate) fn diff_buffer_colors(palette: ThemePalette) -> (gpui::Hsla, gpui::Hsla) {
+    let mixer = if palette.is_dark { [1.; 3] } else { [0.; 3] };
+    let bg = srgb_components(palette.bg_canvas);
+    // Pierre's context-gutter mix is 45% of a 7.5% dark context tint
+    // (90% of 1.5% in light mode); the buffer stripe is an 8% Lab mix.
+    let gutter = lab_mix(mixer, bg, if palette.is_dark { 0.03375 } else { 0.0135 });
+    (gutter, lab_mix(mixer, bg, 0.08))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -64,6 +227,7 @@ pub struct ThemePalette {
     pub bg_elevated: u32,
     pub bg_message_user: u32,
     pub bg_code: u32,
+    pub bg_markdown_code: u32,
     pub bg_code_header: u32,
     pub bg_row_selected: u32,
     pub bg_row_hover: u32,
@@ -132,6 +296,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     bg_elevated: 0x111111,
     bg_message_user: 0x1e1e1e,
     bg_code: 0x0e0e0e,
+    bg_markdown_code: 0x090909,
     bg_code_header: 0x0e0e0e,
     bg_row_selected: 0x121212,
     bg_row_hover: 0x141414,
@@ -200,6 +365,7 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     bg_elevated: 0xf4f4f5,
     bg_message_user: 0xebebed,
     bg_code: 0xfafafa,
+    bg_markdown_code: 0xfafafa,
     bg_code_header: 0xfafafa,
     bg_row_selected: 0xffffff,
     bg_row_hover: 0xf4f4f5,

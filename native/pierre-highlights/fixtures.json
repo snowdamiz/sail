@@ -1,0 +1,1584 @@
+[
+  {
+    "language": "typescript",
+    "text": "export function sum(a: number, b: number) {\n  return a + b;\n}\n\nexport function clamp(value: number, min: number, max: number) {\n  return Math.min(Math.max(value, min), max);\n}\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "export ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "function ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "sum",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") {",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "  ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a ",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "+ ",
+          "color": 573679,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [],
+      [
+        {
+          "content": "export ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "function ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "clamp",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "value",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") {",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "  ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "Math",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ".",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "Math",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ".",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "value",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "typescript",
+    "text": "export function sum(a: number, b: number) {\n  return a + b;\n}\n\nexport function clamp(value: number, min: number, max: number) {\n  return Math.min(Math.max(value, min), max);\n}\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "export ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "function ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "sum",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") {",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "  ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a ",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "+ ",
+          "color": 26497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [],
+      [
+        {
+          "content": "export ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "function ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "clamp",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "value",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "number",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") {",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "  ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "Math",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ".",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "Math",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ".",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "value",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "min",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "max",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "typescript",
+    "text": "const café = \"🙂\";\r\n// comment\r\nlet λ = `a\n${café}`;\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "const ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "café ",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "= ",
+          "color": 573679,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"🙂\"",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "// comment",
+          "color": 7566195,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "let ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "λ ",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "= ",
+          "color": 573679,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "`a",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "${",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "café",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "`",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "typescript",
+    "text": "const café = \"🙂\";\r\n// comment\r\nlet λ = `a\n${café}`;\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "const ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "café ",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "= ",
+          "color": 26497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"🙂\"",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "// comment",
+          "color": 6052956,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "let ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "λ ",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "= ",
+          "color": 26497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "`a",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "${",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "café",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "`",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ";",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "rust",
+    "text": "pub fn sum(a: usize, b: usize) -> usize {\n    a + b\n}\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "pub ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "fn ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "sum",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "-> ",
+          "color": 573679,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize ",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "{",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "    ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a ",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "+ ",
+          "color": 573679,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "rust",
+    "text": "pub fn sum(a: usize, b: usize) -> usize {\n    a + b\n}\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "pub ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "fn ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "sum",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ") ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "-> ",
+          "color": 26497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "usize ",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "{",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "    ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "a ",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "+ ",
+          "color": 26497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "b",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "}",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "python",
+    "text": "def greet(name: str):\n    return f\"hello {name}\"\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "def ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "greet",
+          "color": 10316539,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "name",
+          "color": 10724259,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "str",
+          "color": 13986026,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ":",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "    ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "f\"hello ",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "{",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "name",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 16738189,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "python",
+    "text": "def greet(name: str):\n    return f\"hello {name}\"\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "def ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "greet",
+          "color": 6896335,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "(",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "name",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "str",
+          "color": 9513895,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ")",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ":",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      [
+        {
+          "content": "    ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "return ",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "f\"hello ",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "{",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "name",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 11608657,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "json",
+    "text": "{\"value\": 42, \"ok\": true, \"text\": \"héllo\"}\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "{",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"value\"",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "42",
+          "color": 6868466,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"ok\"",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "true",
+          "color": 6868466,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"text\"",
+          "color": 16753497,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"héllo\"",
+          "color": 6212721,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 6513507,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "json",
+    "text": "{\"value\": 42, \"ok\": true, \"text\": \"héllo\"}\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "{",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"value\"",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "42",
+          "color": 741991,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"ok\"",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "true",
+          "color": 741991,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ", ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"text\"",
+          "color": 9391639,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": ": ",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "\"héllo\"",
+          "color": 1075755,
+          "italic": false,
+          "bold": false
+        },
+        {
+          "content": "}",
+          "color": 4934475,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "typescript",
+    "text": "let value = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;\n",
+    "theme": "pierre-dark",
+    "rows": [
+      [
+        {
+          "content": "let value = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;",
+          "color": 16448250,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  },
+  {
+    "language": "typescript",
+    "text": "let value = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;\n",
+    "theme": "t3-light",
+    "rows": [
+      [
+        {
+          "content": "let value = xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx;",
+          "color": 657930,
+          "italic": false,
+          "bold": false
+        }
+      ],
+      []
+    ]
+  }
+]

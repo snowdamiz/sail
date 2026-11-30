@@ -81,6 +81,12 @@ pub const ICON_CHECK: &str = "icons/check.svg";
 pub const ICON_CHECK_CIRCLE: &str = "icons/check-circle.svg";
 pub const ICON_CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 pub const ICON_CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+pub const ICON_CHEVRONS_UP_DOWN: &str = "icons/chevrons-up-down.svg";
+pub const ICON_CHEVRONS_DOWN_UP: &str = "icons/chevrons-down-up.svg";
+pub const ICON_ROWS_3: &str = "icons/rows-3.svg";
+pub const ICON_COLUMNS_2: &str = "icons/columns-2.svg";
+pub const ICON_PILCROW: &str = "icons/pilcrow.svg";
+pub const ICON_MINIMIZE_2: &str = "icons/minimize-2.svg";
 pub const ICON_CIRCLE: &str = "icons/circle.svg";
 pub const ICON_CIRCLE_ARROW_UP: &str = "icons/circle-arrow-up.svg";
 pub const ICON_CIRCLE_DOT: &str = "icons/circle-dot.svg";
@@ -93,6 +99,7 @@ pub const ICON_CROWN: &str = "icons/crown.svg";
 pub const ICON_ELLIPSIS: &str = "icons/ellipsis.svg";
 pub const ICON_EXTERNAL_LINK: &str = "icons/external-link.svg";
 pub const ICON_FILE_DIFF: &str = "icons/file-diff.svg";
+pub const ICON_DIFF_MODIFIED: &str = "icons/diff-modified.svg";
 pub const ICON_FLASK: &str = "icons/flask.svg";
 pub const ICON_FOLDER: &str = "icons/folder.svg";
 pub const ICON_FOLDER_TREE: &str = "icons/folder-tree.svg";
@@ -114,6 +121,7 @@ pub const ICON_MIC: &str = "icons/mic.svg";
 pub const ICON_MOON: &str = "icons/moon.svg";
 pub const ICON_PALETTE: &str = "icons/palette.svg";
 pub const ICON_PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
+pub const ICON_PANEL_LEFT: &str = "icons/panel-left.svg";
 pub const ICON_PANEL_LEFT_CLOSE: &str = "icons/panel-left-close.svg";
 pub const ICON_PANEL_RIGHT: &str = "icons/panel-right.svg";
 pub const ICON_PANELS_TOP_LEFT: &str = "icons/panels-top-left.svg";
@@ -140,7 +148,22 @@ pub const ICON_WRAP_TEXT: &str = "icons/wrap-text.svg";
 pub const ICON_WRENCH: &str = "icons/wrench.svg";
 pub const ICON_X: &str = "icons/x.svg";
 
+pub const ICON_TREE_CHEVRON_DOWN: &str = "icons/tree-chevron-down.svg";
+pub const ICON_TREE_CHEVRON_RIGHT: &str = "icons/tree-chevron-right.svg";
+pub const ICON_TREE_TYPESCRIPT: &str = "icons/tree-typescript.svg";
+pub const ICON_TREE_TEXT: &str = "icons/tree-text.svg";
+pub const ICON_TREE_NPM: &str = "icons/tree-npm.svg";
+pub const ICON_TREE_MARKDOWN: &str = "icons/tree-markdown.svg";
+pub const ICON_TREE_FILE: &str = "icons/tree-file.svg";
+
 const ALL_ICON_PATHS: &[&str] = &[
+    ICON_TREE_CHEVRON_DOWN,
+    ICON_TREE_CHEVRON_RIGHT,
+    ICON_TREE_TYPESCRIPT,
+    ICON_TREE_TEXT,
+    ICON_TREE_NPM,
+    ICON_TREE_MARKDOWN,
+    ICON_TREE_FILE,
     ICON_SAIL_CYAN,
     ICON_SAIL_WHITE,
     ICON_SUBMIT_ARROW,
@@ -157,6 +180,12 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_CHECK_CIRCLE,
     ICON_CHEVRON_DOWN,
     ICON_CHEVRON_RIGHT,
+    ICON_CHEVRONS_UP_DOWN,
+    ICON_CHEVRONS_DOWN_UP,
+    ICON_ROWS_3,
+    ICON_COLUMNS_2,
+    ICON_PILCROW,
+    ICON_MINIMIZE_2,
     ICON_CIRCLE,
     ICON_ACP_REGISTRY,
     ICON_CIRCLE_ARROW_UP,
@@ -169,6 +198,7 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_ELLIPSIS,
     ICON_EXTERNAL_LINK,
     ICON_FILE_DIFF,
+    ICON_DIFF_MODIFIED,
     ICON_FLASK,
     ICON_FOLDER,
     ICON_FOLDER_TREE,
@@ -190,6 +220,7 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_MOON,
     ICON_PALETTE,
     ICON_PANEL_BOTTOM,
+    ICON_PANEL_LEFT,
     ICON_PANEL_LEFT_CLOSE,
     ICON_PANEL_RIGHT,
     ICON_PANELS_TOP_LEFT,
@@ -217,8 +248,22 @@ const ALL_ICON_PATHS: &[&str] = &[
     ICON_X,
 ];
 
-fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
+pub(crate) fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
     match path {
+        ICON_TREE_CHEVRON_DOWN => Some(include_bytes!("../../pierre-tree-icons/chevron-down.svg")),
+        ICON_TREE_CHEVRON_RIGHT => Some(include_bytes!("../../pierre-tree-icons/chevron-right.svg")),
+        ICON_TREE_TYPESCRIPT => Some(include_bytes!("../../pierre-tree-icons/typescript.svg")),
+        ICON_TREE_TEXT => Some(include_bytes!("../../pierre-tree-icons/text.svg")),
+        ICON_TREE_NPM => Some(include_bytes!("../../pierre-tree-icons/npm.svg")),
+        ICON_TREE_MARKDOWN => Some(include_bytes!("../../pierre-tree-icons/markdown.svg")),
+        ICON_TREE_FILE => Some(include_bytes!("../../pierre-tree-icons/file.svg")),
+
+        ICON_CHEVRONS_UP_DOWN => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>"##),
+        ICON_CHEVRONS_DOWN_UP => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></svg>"##),
+        ICON_ROWS_3 => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M21 9H3"/><path d="M21 15H3"/></svg>"##),
+        ICON_COLUMNS_2 => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M12 3v18"/></svg>"##),
+        ICON_PILCROW => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 4v16"/><path d="M17 4v16"/><path d="M19 4H9.5a4.5 4.5 0 0 0 0 9H13"/></svg>"##),
+        ICON_MINIMIZE_2 => Some(br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 10 7-7"/><path d="M20 10h-6V4"/><path d="m3 21 7-7"/><path d="M4 14h6v6"/></svg>"##),
         ICON_SAIL_CYAN => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="#000"><path d="M69.4 35.4C49.2 42.4 24.7 60.1 19 91.8C28.2 89.2 38.1 87.8 47.8 87.6C50.7 67.6 58.6 49.6 69.4 35.4Z"/><path d="M29.4 97.2C59.2 96.6 86.6 92.7 109.6 87.6L101.8 96.6C99.9 98.7 97.5 99.7 92.7 100.6C73.4 104.1 54.9 104.9 36.2 102.9C33.4 102.7 31.8 100.1 29.4 97.2Z"/></svg>"##,
         ),
@@ -227,6 +272,9 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ),
         ICON_SUBMIT_ARROW => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 14 14" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"/></svg>"##,
+        ),
+        ICON_PANEL_LEFT => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>"##,
         ),
         ICON_PANEL_LEFT_CLOSE => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/><path d="m16 15-3-3 3-3"/></svg>"##,
@@ -342,8 +390,11 @@ fn icon_svg_bytes(path: &str) -> Option<&'static [u8]> {
         ICON_TERMINAL => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg>"##,
         ),
+        ICON_DIFF_MODIFIED => Some(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="#000"><path d="M1.5 8c0 1.613.088 2.806.288 3.704.196.88.478 1.381.802 1.706s.826.607 1.706.802c.898.2 2.091.288 3.704.288s2.806-.088 3.704-.288c.88-.195 1.381-.478 1.706-.802s.607-.826.802-1.706c.2-.898.288-2.091.288-3.704s-.088-2.806-.288-3.704c-.195-.88-.478-1.381-.802-1.706s-.826-.606-1.706-.802C10.806 1.588 9.613 1.5 8 1.5s-2.806.088-3.704.288c-.88.196-1.381.478-1.706.802s-.606.826-.802 1.706C1.588 5.194 1.5 6.387 1.5 8M0 8c0-6.588 1.412-8 8-8s8 1.412 8 8-1.412 8-8 8-8-1.412-8-8m8 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6"/></svg>"##,
+        ),
         ICON_FILE_DIFF => Some(
-            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></svg>"##,
+            br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M9 10h6"/><path d="M12 13V7"/><path d="M9 17h6"/></svg>"##,
         ),
         ICON_SPARKLES => Some(
             br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>"##,

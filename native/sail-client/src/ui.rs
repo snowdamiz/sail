@@ -24,7 +24,7 @@ use crate::icons::{
     ICON_CHART_NO_AXES_COLUMN, ICON_CHECK, ICON_CHECK_CIRCLE, ICON_CHEVRON_RIGHT,
     ICON_CIRCLE_ARROW_UP, ICON_CIRCLE_DOT, ICON_COMPASS, ICON_CORNER_UP_RIGHT, ICON_CROWN,
     ICON_EXTERNAL_LINK, ICON_FOLDER, ICON_GIT_FORK, ICON_GIT_PULL_REQUEST_ARROW, ICON_GLOBE,
-    ICON_KEYBOARD, ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM,
+    ICON_KEYBOARD, ICON_LAPTOP, ICON_LOCK, ICON_MIC, ICON_MOON, ICON_PANEL_BOTTOM, ICON_PANEL_LEFT,
     ICON_PANEL_LEFT_CLOSE, ICON_PANEL_RIGHT, ICON_PAPERCLIP, ICON_PENCIL, ICON_SAILBOAT,
     ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SQUARE_FILL, ICON_SQUARE_MENU, ICON_SQUARE_PEN,
     ICON_SUBMIT_ARROW, ICON_SUN, ICON_X, icon, sail_brand_mark,
@@ -52,11 +52,42 @@ use crate::wire::{
     build_thread_runtime_mode_set_command, build_user_input_dismiss_command,
     incumbent_fallback_url,
 };
-use crate::{FONT, NextFocus, PreviousFocus};
+use crate::{CHAT_FONT, NextFocus, PreviousFocus};
 
 /// Matches `--workspace-topbar-height: 52px` in `apps/web/src/index.css`
 /// and `MACOS_WORKSPACE_TOPBAR_HEIGHT = 52` in `apps/desktop/src/window/DesktopWindow.ts`.
 const WORKSPACE_TOPBAR_HEIGHT: f32 = 52.0;
+const SIDEBAR_TRIGGER_SIZE: f32 = 28.0;
+
+fn sidebar_control_inset(macos: bool, fullscreen: bool) -> f32 {
+    if macos && !fullscreen { 90. } else { 12. }
+}
+
+fn sidebar_titlebar_positions(macos: bool, fullscreen: bool) -> (f32, f32) {
+    let inset = sidebar_control_inset(macos, fullscreen);
+    (inset + 1., inset + SIDEBAR_TRIGGER_SIZE + 12.)
+}
+
+fn sidebar_control_contains(
+    position: gpui::Point<gpui::Pixels>,
+    macos: bool,
+    fullscreen: bool,
+) -> bool {
+    let (left, _) = sidebar_titlebar_positions(macos, fullscreen);
+    let top = (WORKSPACE_TOPBAR_HEIGHT - SIDEBAR_TRIGGER_SIZE) / 2.;
+    position.x >= px(left)
+        && position.x < px(left + SIDEBAR_TRIGGER_SIZE)
+        && position.y >= px(top)
+        && position.y < px(top + SIDEBAR_TRIGGER_SIZE)
+}
+
+pub(crate) fn workspace_header_left(window: &Window, sidebar_collapsed: bool) -> gpui::Pixels {
+    if sidebar_collapsed {
+        px(sidebar_titlebar_positions(cfg!(target_os = "macos"), window.is_fullscreen()).1)
+    } else {
+        px(20.)
+    }
+}
 
 /// Mirrors `providerInstanceInitials` in `@t3tools/client-runtime/state/provider-instance-display`:
 /// first letter of up to two words (e.g. "Replay Demo" -> "RD"), or first two letters of a single word.
@@ -129,13 +160,28 @@ fn render_provider_instance_icon(
         .into_any_element()
 }
 
-fn handle_titlebar_mouse_down(event: &gpui::MouseDownEvent, window: &mut Window) {
+pub(crate) fn handle_titlebar_mouse_down(
+    event: &gpui::MouseDownEvent,
+    window: &mut Window,
+    has_sidebar_control: bool,
+) {
     if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    if has_sidebar_control
+        && sidebar_control_contains(
+            event.position,
+            cfg!(target_os = "macos"),
+            window.is_fullscreen(),
+        )
+    {
         return;
     }
     if cfg!(target_os = "macos") {
         if event.click_count == 2 {
             window.titlebar_double_click();
+        } else if event.click_count == 1 {
+            window.start_window_move();
         }
     } else if matches!(window.window_decorations(), Decorations::Client { .. }) {
         if event.click_count == 2 {
@@ -610,10 +656,29 @@ pub struct ChatApp {
     pub(crate) active_secret_field_index: usize,
     pub(crate) boats_subscribed: bool,
     pub(crate) scheduled_tasks_subscribed: bool,
+    pub(crate) recorded_diff_target: Option<crate::diff_panel::RecordedDiffTarget>,
+    pub(crate) recorded_diff_expanded: std::collections::HashSet<usize>,
+    pub(crate) recorded_diff_selection: crate::diff_selection::RecordedDiffSelection,
+    pub(crate) recorded_diff_copied_path: Option<(String, web_time::Instant)>,
+    pub(crate) recorded_diff_syntax: std::cell::RefCell<crate::diff_panel::RecordedDiffSyntaxCache>,
+    pub(crate) recorded_diff_error: Option<String>,
+    pub(crate) recorded_diff_layout: crate::diff_panel::RecordedDiffLayout,
+    pub(crate) recorded_diff_wrap: bool,
+    pub(crate) recorded_diff_ignore_whitespace: bool,
+    pub(crate) recorded_diff_file_tree: bool,
+    pub(crate) recorded_diff_tree_cache:
+        std::cell::RefCell<Option<crate::ui_diff::RecordedFileTreeCache>>,
+    pub(crate) recorded_diff_maximized: bool,
+    pub(crate) recorded_diff_scope_menu: bool,
+    pub(crate) recorded_diff_scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
 impl ChatApp {
+    pub(crate) fn experimental_recorded_diff_enabled(&self) -> bool {
+        self.config.experimental_recorded_diff
+    }
+
     pub fn new(config: ClientLaunchConfig, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let incumbent_base = config.parsed_incumbent_url();
         let initial_thread = config.thread_id.clone();
@@ -882,6 +947,20 @@ impl ChatApp {
             active_secret_field_index: 0,
             boats_subscribed: false,
             scheduled_tasks_subscribed: false,
+            recorded_diff_target: None,
+            recorded_diff_expanded: Default::default(),
+            recorded_diff_selection: Default::default(),
+            recorded_diff_copied_path: None,
+            recorded_diff_syntax: Default::default(),
+            recorded_diff_error: None,
+            recorded_diff_layout: Default::default(),
+            recorded_diff_wrap: true,
+            recorded_diff_ignore_whitespace: true,
+            recorded_diff_file_tree: false,
+            recorded_diff_tree_cache: Default::default(),
+            recorded_diff_maximized: false,
+            recorded_diff_scope_menu: false,
+            recorded_diff_scroll: ScrollHandle::new(),
             _subscriptions: vec![
                 sub_composer,
                 sub_credential,
@@ -1500,6 +1579,20 @@ impl ChatApp {
             }
             TransportEvent::TurnItemLoaded { thread_id, item } => {
                 self.state.apply_loaded_turn_item(&thread_id, *item);
+            }
+            TransportEvent::TurnItemLoadFailed {
+                thread_id,
+                item_id,
+                message,
+            } => {
+                if self.state.selected_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.state.loading_turn_items.remove(&item_id);
+                    if self.recorded_diff_target.as_ref().is_some_and(|target| {
+                        target.scope.thread_id == thread_id && target.item_id == item_id
+                    }) {
+                        self.recorded_diff_error = Some(message);
+                    }
+                }
             }
             TransportEvent::OlderHistoryLoaded {
                 thread_id,
@@ -2168,9 +2261,16 @@ impl ChatApp {
             return;
         };
         if self.state.loading_turn_items.insert(item_id.clone()) {
-            let _ = self
+            if self
                 .transport_tx
-                .unbounded_send(TransportCommand::LoadTurnItem { thread_id, item_id });
+                .unbounded_send(TransportCommand::LoadTurnItem {
+                    thread_id,
+                    item_id: item_id.clone(),
+                })
+                .is_err()
+            {
+                self.state.loading_turn_items.remove(&item_id);
+            }
             cx.notify();
         }
     }
@@ -2765,7 +2865,7 @@ impl ChatApp {
         )
     }
 
-    fn open_incumbent(&mut self, feature: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn open_incumbent(&mut self, feature: Option<&str>, cx: &mut Context<Self>) {
         let Some(url) = self.fallback_url(feature) else {
             self.state.error_banner = Some("No incumbent Sail URL is configured.".to_owned());
             cx.notify();
@@ -3464,7 +3564,6 @@ impl ChatApp {
             }
         }
 
-        let macos_traffic_light_inset = cfg!(target_os = "macos") && !window.is_fullscreen();
         let is_desktop = !cfg!(target_arch = "wasm32");
 
         div()
@@ -3481,39 +3580,15 @@ impl ChatApp {
                 div()
                     .h(px(WORKSPACE_TOPBAR_HEIGHT))
                     .flex_shrink_0()
-                    .pl(if macos_traffic_light_inset {
-                        px(78.)
-                    } else {
-                        px(12.)
-                    })
+                    .pl(workspace_header_left(window, true))
                     .pr_3()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        handle_titlebar_mouse_down(event, window);
+                        handle_titlebar_mouse_down(event, window, true);
                     })
                     .flex()
                     .items_center()
-                    .gap(if is_desktop { px(8.) } else { px(12.) })
-                    .child(
-                        div()
-                            .id("sidebar-toggle-btn")
-                            .role(Role::Button)
-                            .aria_label("Toggle sidebar")
-                            .w(px(28.))
-                            .h(px(28.))
-                            .rounded_lg()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
-                                cx.notify();
-                            }))
-                            .child(icon(ICON_PANEL_LEFT_CLOSE, 16., palette.fg_sidebar_icon)),
-                    )
+                    .gap_1()
                     .child(
                         div()
                             .flex()
@@ -3532,17 +3607,15 @@ impl ChatApp {
                     .when(is_desktop, |bar| {
                         bar.child(
                             div()
-                                .ml_auto()
                                 .flex()
                                 .items_center()
-                                .gap_0p5()
                                 .child(
                                     div()
                                         .id("nav-back-btn")
                                         .role(Role::Button)
                                         .aria_label("Back")
-                                        .w(px(24.))
-                                        .h(px(24.))
+                                        .w(px(28.))
+                                        .h(px(28.))
                                         .rounded_md()
                                         .flex()
                                         .items_center()
@@ -3555,15 +3628,15 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.navigate_back(window, cx);
                                         }))
-                                        .child(icon(ICON_ARROW_LEFT, 14., palette.fg_muted)),
+                                        .child(icon(ICON_ARROW_LEFT, 16., palette.fg_muted)),
                                 )
                                 .child(
                                     div()
                                         .id("nav-forward-btn")
                                         .role(Role::Button)
                                         .aria_label("Forward")
-                                        .w(px(24.))
-                                        .h(px(24.))
+                                        .w(px(28.))
+                                        .h(px(28.))
                                         .rounded_md()
                                         .flex()
                                         .items_center()
@@ -3576,7 +3649,7 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.navigate_forward(window, cx);
                                         }))
-                                        .child(icon(ICON_ARROW_RIGHT, 14., palette.fg_muted)),
+                                        .child(icon(ICON_ARROW_RIGHT, 16., palette.fg_muted)),
                                 ),
                         )
                     }),
@@ -5355,7 +5428,11 @@ impl ChatApp {
             .rounded_2xl()
             .border_1()
             .border_color(rgb(palette.border_card))
-            .bg(rgb(palette.bg_card))
+            .bg(if palette.is_dark {
+                rgba((palette.bg_card << 8) | 0xcc)
+            } else {
+                rgb(palette.bg_card)
+            })
             .when(!palette.is_dark, |el| {
                 el.shadow(vec![BoxShadow {
                     color: rgba(0x0000000d).into(),
@@ -6316,7 +6393,7 @@ impl ChatApp {
             .size_full()
             .flex()
             .flex_col()
-            .font_family(FONT)
+            .font_family(CHAT_FONT)
             .text_size(px(14.))
             .text_color(rgb(palette.fg_primary))
             .bg(rgb(palette.bg_canvas))
@@ -6333,7 +6410,7 @@ impl ChatApp {
                     .justify_end()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |event, window, _| {
-                        handle_titlebar_mouse_down(event, window);
+                        handle_titlebar_mouse_down(event, window, false);
                     })
                     .when_some(
                         self.render_window_controls(window, palette),
@@ -6523,6 +6600,54 @@ impl ChatApp {
             )
     }
 
+    fn render_sidebar_control(
+        &self,
+        id: &'static str,
+        window: &Window,
+        palette: ThemePalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let collapsed = self.state.sidebar_collapsed;
+        div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(if collapsed {
+                "Expand sidebar"
+            } else {
+                "Toggle sidebar"
+            })
+            .occlude()
+            .absolute()
+            .left(px(sidebar_titlebar_positions(
+                cfg!(target_os = "macos"),
+                window.is_fullscreen(),
+            )
+            .0))
+            .top(px((WORKSPACE_TOPBAR_HEIGHT - SIDEBAR_TRIGGER_SIZE) / 2.))
+            .w(px(SIDEBAR_TRIGGER_SIZE))
+            .h(px(SIDEBAR_TRIGGER_SIZE))
+            .rounded_lg()
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+            .cursor_pointer()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.sidebar_collapsed = !this.state.sidebar_collapsed;
+                cx.notify();
+            }))
+            .child(icon(
+                if collapsed {
+                    ICON_PANEL_LEFT
+                } else {
+                    ICON_PANEL_LEFT_CLOSE
+                },
+                16.,
+                palette.fg_primary,
+            ))
+    }
+
     pub(crate) fn render_window_controls(
         &self,
         window: &Window,
@@ -6621,6 +6746,7 @@ impl Render for ChatApp {
         }
 
         let palette = self.state.theme.palette();
+        let sidebar_collapsed = self.state.sidebar_collapsed;
         if let ConnectionPhase::Revoked { reason } = &self.state.connection {
             return self
                 .render_relink_screen(reason.clone(), window, palette, cx)
@@ -6648,6 +6774,8 @@ impl Render for ChatApp {
             .active_thread_shell()
             .is_some_and(|t| t.forked_from.is_some());
         let has_selection = self.state.transcript_selection.is_some();
+        let recorded_diff_maximized =
+            self.recorded_diff_maximized && self.recorded_diff().is_some();
         let any_text_input_focused = self.composer.read(cx).focus.is_focused(window)
             || self.custom_answer_input.read(cx).focus.is_focused(window)
             || self.secret_input.read(cx).focus.is_focused(window)
@@ -6670,7 +6798,7 @@ impl Render for ChatApp {
             .track_focus(&self.root_focus)
             .size_full()
             .flex()
-            .font_family(FONT)
+            .font_family(CHAT_FONT)
             .text_size(px(14.))
             .text_color(rgb(palette.fg_primary))
             .bg(rgb(palette.bg_canvas))
@@ -6745,7 +6873,9 @@ impl Render for ChatApp {
             .when(!self.state.sidebar_collapsed, |root| {
                 root.child(self.render_sidebar(window, palette, cx))
             })
-            .child(if self.state.workspace_view == WorkspaceView::Boats {
+            .child(if recorded_diff_maximized {
+                div().w_0().h_0().into_any_element()
+            } else if self.state.workspace_view == WorkspaceView::Boats {
                 self.render_boats_workspace(window, palette, cx)
             } else {
                 div()
@@ -6761,11 +6891,11 @@ impl Render for ChatApp {
                             .id("thread-header-bar")
                             .h(px(WORKSPACE_TOPBAR_HEIGHT))
                             .flex_shrink_0()
-                            .pl_5()
+                            .pl(workspace_header_left(window, self.state.sidebar_collapsed))
                             .pr(px(13.))
                             .window_control_area(WindowControlArea::Drag)
-                            .on_mouse_down(MouseButton::Left, |event, window, _| {
-                                handle_titlebar_mouse_down(event, window);
+                            .on_mouse_down(MouseButton::Left, move |event, window, _| {
+                                handle_titlebar_mouse_down(event, window, sidebar_collapsed);
                             })
                             .flex()
                             .items_center()
@@ -6774,43 +6904,18 @@ impl Render for ChatApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_1()
                                     .items_center()
                                     .gap_3()
                                     .min_w_0()
-                                    .when(self.state.sidebar_collapsed, |el| {
-                                        el.child(
-                                            div()
-                                                .id("sidebar-expand-btn")
-                                                .role(Role::Button)
-                                                .aria_label("Expand sidebar")
-                                                .w(px(28.))
-                                                .h(px(28.))
-                                                .rounded_lg()
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                                .cursor_pointer()
-                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                    cx.stop_propagation()
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.state.sidebar_collapsed = false;
-                                                    cx.notify();
-                                                }))
-                                                .child(icon(
-                                                    ICON_PANEL_LEFT_CLOSE,
-                                                    16.,
-                                                    palette.fg_muted,
-                                                )),
-                                        )
-                                    })
+                                    .overflow_hidden()
                                     .when_some(project_title, |el, proj| {
                                         el.child(
                                             div()
                                                 .flex()
                                                 .items_center()
                                                 .gap_1p5()
+                                                .min_w_0()
                                                 .child(render_project_monogram(
                                                     &proj,
                                                     14.,
@@ -6819,6 +6924,8 @@ impl Render for ChatApp {
                                                 ))
                                                 .child(
                                                     div()
+                                                        .min_w_0()
+                                                        .truncate()
                                                         .text_size(px(14.))
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(rgb(palette.fg_muted))
@@ -6837,6 +6944,8 @@ impl Render for ChatApp {
                                             .id("thread-heading")
                                             .role(Role::Heading)
                                             .aria_label(title.clone())
+                                            .min_w_0()
+                                            .truncate()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_size(px(14.))
                                             .text_color(rgb(palette.fg_primary))
@@ -6889,6 +6998,7 @@ impl Render for ChatApp {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_shrink_0()
                                     .items_center()
                                     .gap_1()
                                     .when(has_selection, |bar| {
@@ -6963,48 +7073,69 @@ impl Render for ChatApp {
                                             }))
                                             .child(icon(ICON_SQUARE_MENU, 16., palette.fg_muted)),
                                     )
-                                    .child(
-                                        div()
-                                            .id("header-terminal-btn")
-                                            .role(Role::Button)
-                                            .aria_label("Toggle terminal drawer")
-                                            .w(px(28.))
-                                            .h(px(28.))
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_incumbent(Some("terminal"), cx);
-                                            }))
-                                            .child(icon(ICON_PANEL_BOTTOM, 16., palette.fg_muted)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("header-diff-btn")
-                                            .role(Role::Button)
-                                            .aria_label("Toggle right panel")
-                                            .w(px(28.))
-                                            .h(px(28.))
-                                            .rounded_lg()
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .hover(|st| st.bg(rgb(palette.bg_row_hover)))
-                                            .cursor_pointer()
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_incumbent(Some("diff"), cx);
-                                            }))
-                                            .child(icon(ICON_PANEL_RIGHT, 16., palette.fg_muted)),
-                                    )
+                                    .when(self.recorded_diff().is_none(), |bar| {
+                                        bar.child(
+                                            div()
+                                                .id("header-terminal-btn")
+                                                .role(Role::Button)
+                                                .aria_label("Toggle terminal drawer")
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_incumbent(Some("terminal"), cx);
+                                                }))
+                                                .child(icon(
+                                                    ICON_PANEL_BOTTOM,
+                                                    16.,
+                                                    palette.fg_muted,
+                                                )),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("header-diff-btn")
+                                                .role(Role::Button)
+                                                .aria_label("Toggle right panel")
+                                                .w(px(28.))
+                                                .h(px(28.))
+                                                .rounded_lg()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .hover(|st| st.bg(rgb(palette.bg_row_hover)))
+                                                .cursor_pointer()
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if this.recorded_diff().is_some() {
+                                                        this.recorded_diff_target = None;
+                                                        this.recorded_diff_tree_cache
+                                                            .get_mut()
+                                                            .take();
+                                                        this.recorded_diff_selection.clear();
+                                                        this.recorded_diff_copied_path = None;
+                                                        this.recorded_diff_syntax.get_mut().clear();
+                                                        cx.notify();
+                                                    } else {
+                                                        this.open_incumbent(Some("diff"), cx);
+                                                    }
+                                                }))
+                                                .child(icon(
+                                                    ICON_PANEL_RIGHT,
+                                                    16.,
+                                                    palette.fg_muted,
+                                                )),
+                                        )
+                                    })
                                     .when_some(
                                         self.render_window_controls(window, palette),
                                         |bar, controls| bar.child(controls),
@@ -7065,6 +7196,11 @@ impl Render for ChatApp {
                     .into_any_element()
             })
             .when_some(
+                self.render_recorded_diff(window, palette, cx),
+                |root, panel| root.child(panel),
+            )
+            .child(self.render_sidebar_control("sidebar-toggle-btn", window, palette, cx))
+            .when_some(
                 self.render_notification_toasts(palette, cx),
                 |root, toasts| root.child(toasts),
             )
@@ -7117,6 +7253,28 @@ fn guess_mime_type(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collapsed_sidebar_reserves_native_titlebar_controls() {
+        assert_eq!(sidebar_titlebar_positions(true, false), (91., 130.));
+        assert_eq!(sidebar_titlebar_positions(true, true), (13., 52.));
+        assert_eq!(sidebar_titlebar_positions(false, false), (13., 52.));
+        assert!(sidebar_control_contains(
+            gpui::point(px(105.), px(26.)),
+            true,
+            false
+        ));
+        assert!(!sidebar_control_contains(
+            gpui::point(px(80.), px(26.)),
+            true,
+            false
+        ));
+        assert!(!sidebar_control_contains(
+            gpui::point(px(130.), px(26.)),
+            true,
+            false
+        ));
+    }
 
     #[test]
     fn detects_at_mentions_at_caret_boundaries() {

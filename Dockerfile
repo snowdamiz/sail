@@ -22,6 +22,9 @@ RUN --mount=type=cache,id=sail-cargo-registry,target=/usr/local/cargo/registry,s
     && locked="$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/"/, "", $3); print $3; exit }' native/sail-client/Cargo.lock)" \
     && cargo +"$channel" install wasm-bindgen-cli --version "$locked" --locked --root /opt/wasm-tools
 COPY native/sail-client native/sail-client
+COPY native/gpui-apple native/gpui-apple
+COPY native/pierre-highlights native/pierre-highlights
+COPY native/pierre-tree-icons native/pierre-tree-icons
 RUN --mount=type=cache,id=sail-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=sail-gpui-wasm-target,target=/src/native/sail-client/target,sharing=locked \
     mkdir -p /out/gpui \

@@ -690,6 +690,39 @@ pub struct ModelSelection {
     pub options: Option<Value>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ThreadWorkspace {
+    #[default]
+    Unknown,
+    Project,
+    Worktree(String),
+}
+
+impl ThreadWorkspace {
+    fn is_unknown(&self) -> bool {
+        matches!(self, Self::Unknown)
+    }
+}
+
+impl Serialize for ThreadWorkspace {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Worktree(path) => serializer.serialize_str(path),
+            Self::Unknown | Self::Project => serializer.serialize_none(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThreadWorkspace {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            None => Ok(Self::Project),
+            Some(path) if !path.trim().is_empty() => Ok(Self::Worktree(path)),
+            Some(_) => Err(serde::de::Error::custom("worktreePath must not be empty")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ThreadShell {
     #[serde(default, deserialize_with = "deserialize_null_default")]
@@ -730,6 +763,12 @@ pub struct ThreadShell {
     pub forked_from: Option<Value>,
     #[serde(default)]
     pub branch: Option<String>,
+    #[serde(
+        rename = "worktreePath",
+        default,
+        skip_serializing_if = "ThreadWorkspace::is_unknown"
+    )]
+    pub workspace: ThreadWorkspace,
     #[serde(default)]
     pub status: Option<String>,
     #[serde(rename = "latestRunCompletedAt", default)]
@@ -982,6 +1021,19 @@ pub struct WebSearchResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChangeDetail {
+    pub operation: String,
+    pub path: String,
+    #[serde(default)]
+    pub old_path: Option<String>,
+    #[serde(default)]
+    pub file_type: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TurnItem {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub id: String,
@@ -1058,6 +1110,8 @@ pub struct TurnItem {
     pub old_str: Option<String>,
     #[serde(rename = "newStr", default)]
     pub new_str: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub changes: Vec<FileChangeDetail>,
     // Search
     #[serde(default)]
     pub pattern: Option<String>,
@@ -1812,6 +1866,17 @@ pub fn incumbent_fallback_url(
     let mut url = incumbent_base.clone();
     url.set_query(None);
     url.set_fragment(None);
+    match feature {
+        Some("pull-requests") => {
+            url.set_path("/pull-requests");
+            return Some(url);
+        }
+        Some("issues") => {
+            url.set_path("/issues");
+            return Some(url);
+        }
+        _ => {}
+    }
     if let (Some(env_id), Some(tid)) = (environment_id, thread_id)
         && !env_id.is_empty()
         && !tid.is_empty()
@@ -1837,6 +1902,28 @@ pub fn incumbent_fallback_url(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_workspace_distinguishes_project_worktree_and_absent_metadata() {
+        for (value, expected) in [
+            (json!({}), ThreadWorkspace::Unknown),
+            (json!({"worktreePath": null}), ThreadWorkspace::Project),
+            (
+                json!({"worktreePath": "/fixture/worktree"}),
+                ThreadWorkspace::Worktree("/fixture/worktree".into()),
+            ),
+        ] {
+            let shell: ThreadShell = serde_json::from_value(value).unwrap();
+            assert_eq!(shell.workspace, expected);
+            let encoded = serde_json::to_value(&shell).unwrap();
+            match expected {
+                ThreadWorkspace::Unknown => assert!(encoded.get("worktreePath").is_none()),
+                ThreadWorkspace::Project => assert!(encoded["worktreePath"].is_null()),
+                ThreadWorkspace::Worktree(path) => assert_eq!(encoded["worktreePath"], path),
+            }
+        }
+        assert!(serde_json::from_value::<ThreadShell>(json!({"worktreePath": ""})).is_err());
+    }
 
     #[test]
     fn rpc_ws_url_forces_protocol_v2_and_optional_ticket() {
@@ -1899,6 +1986,22 @@ mod tests {
             diff_url.as_str(),
             "https://sail.example.test/env-1/thread-9?panel=diff"
         );
+    }
+
+    #[test]
+    fn incumbent_fallback_opens_forge_workspace_pages() {
+        let base = Url::parse("https://sail.example.test/gpui/?workspace=chat#preview").unwrap();
+        for (feature, destination) in [
+            ("pull-requests", "https://sail.example.test/pull-requests"),
+            ("issues", "https://sail.example.test/issues"),
+        ] {
+            let with_thread =
+                incumbent_fallback_url(&base, Some("env-1"), Some("thread-9"), Some(feature))
+                    .unwrap();
+            let without_thread = incumbent_fallback_url(&base, None, None, Some(feature)).unwrap();
+            assert_eq!(with_thread.as_str(), destination);
+            assert_eq!(without_thread.as_str(), destination);
+        }
     }
 
     #[test]

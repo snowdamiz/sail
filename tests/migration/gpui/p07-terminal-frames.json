@@ -1,0 +1,33 @@
+{
+  "cols": 12,
+  "rows": 4,
+  "cellWidth": 8,
+  "cellHeight": 16,
+  "foreground": 15658734,
+  "background": 526344,
+  "cursor": 11848703,
+  "palette": [
+    0, 13447473, 900217, 15066384, 2388680, 12337084, 1157325, 15066597, 6710886, 15813708, 2347403,
+    16119107, 3903210, 14053590, 2734299, 15066597
+  ],
+  "steps": [
+    { "kind": "snapshot" },
+    { "kind": "append", "data": "ready\r\n\u001b[31;1mred\u001b[0m 界é\r\n" },
+    { "kind": "snapshot" },
+    { "kind": "append", "data": "\u001b[48;2;22;33;44;38;2;255;200;120mcolor\u001b[0m\r\n" },
+    { "kind": "append", "data": "\u001b[2;3;4;7;9mstyle\u001b[0m" },
+    { "kind": "append", "data": "\u001b[2;5H\u001b[32" },
+    { "kind": "append", "data": "mOK\u001b[0m\u001b[4 q" },
+    { "kind": "resize", "cols": 8, "rows": 5 },
+    { "kind": "append", "data": "\u001b[?1049hALT\r\n123456789" },
+    { "kind": "append", "data": "\u001b[?1049l" },
+    { "kind": "append", "data": "\u001b]10;#778899\u0007\u001b]11;#121212\u0007" },
+    { "kind": "reset", "data": "fresh\r\n\u001b[?25l" },
+    { "kind": "snapshot" },
+    {
+      "kind": "reset",
+      "data": "\u001b[36m\ue0b0\ue0b1\ue0b2\ue0b3\ue0b4\ue0b5\ue0b6\ue0b7\r\n\ue0b8\ue0b9\ue0ba\ue0bb\ue0bc\ue0bd\ue0be\ue0bf\u001b[0m\u001b[6 q"
+    },
+    { "kind": "append", "data": "\r\n\u001b[1;3mwide 界\u001b[0m\u001b[1 q" }
+  ]
+}

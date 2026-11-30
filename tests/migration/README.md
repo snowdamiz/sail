@@ -42,6 +42,105 @@ python3 tests/migration/compare.py compare "$reference" "$candidate" \
 
 The command reports pixel differences and the positions of changed, added, or missing trace steps. Exit code `1` means a difference. Exit code `2` means the inputs could not be compared. The diff path must be new, so each check can retain its result. Compare a capture against its own surface and display profile.
 
+For a GPUI visual qualification, also export the incumbent component bounds and computed styles with `extractElectronStyleSpec` from `gpui/style-parity.mjs`. Save the returned object as `style-spec.json` and run:
+
+```sh
+python3 tests/migration/gpui/region-parity.py \
+  "$reference/capture.png" "$candidate/capture.png" \
+  --spec "$reference/style-spec.json" --out "$evidence_dir/regions"
+```
+
+The report counts exact differing pixels in the full frame and each incumbent component rectangle. Each region image shows the reference, candidate, and difference from left to right. Any differing pixel fails the audit, including those outside the recorded rectangles. A missing or invalid region specification is an error. The style/color audit and the capture receipt comparison above remain separate required checks.
+
+### Exercise the recorded tool-call diff on macOS
+
+Use an isolated Replay thread with a recorded file change. Open its tool-call diff in the Electron development fixture at 1100 by 780 points. The reference driver captures the collapsed, expanded, split, unwrapped, whitespace, file-tree, maximized, and scope-menu states and checks that the renderer and actual window have identical panel pixels. With the fixture session in `SAIL_ACCESS_TOKEN`, run:
+
+```sh
+swiftc tests/migration/gpui/native-chat-driver.swift -o "$scratch/native-chat-driver"
+node tests/migration/gpui/capture-p07-recorded-diff-reference.mjs \
+  --cdp "$fixture_cdp" --window-id "$electron_window_id" \
+  --thread "$thread_id" --file src/math.ts --out "$reference"
+node tests/migration/gpui/run-p07-recorded-diff.mjs \
+  --driver "$scratch/native-chat-driver" --native native/sail-client/target/debug/sail-client \
+  --server "$fixture_server" --incumbent "$fixture_incumbent" \
+  --environment "$environment_id" --thread "$thread_id" --file src/math.ts \
+  --reference "$reference" --spec "$reference/style-spec.json" --out "$scratch/recorded-diff"
+```
+
+The runner opens the recorded change, waits for the loaded file, exercises the view controls, and closes the panel. It checks exact Electron-to-GPUI pixels and same-client repeatability. The experimental view and this single lane do not qualify P07 on their own.
+
+### Compare terminal engine state
+
+Build the native adapter against the revision in `native/libghostty-vt/VERSION`, then compare the fixed terminal frames against the actual Electron development fixture (no PTY or shell is required):
+
+```sh
+export SAIL_GHOSTTY_VT_LIB_DIR="$(native/sail-client/build-ghostty.sh)"
+cargo build --locked --manifest-path native/sail-client/Cargo.toml \
+  --features ghostty-native --example terminal_snapshot
+node tests/migration/gpui/compare-p07-terminal-core.mjs \
+  --cdp "$fixture_cdp" --thread "$thread_id" \
+  --native native/sail-client/target/debug/examples/terminal_snapshot \
+  --out "$scratch/terminal-core"
+```
+
+This compares every viewport cell, resolved colors, text styles, wrapping, cursor and dirty-row state exactly. It is an engine-state check, not a terminal renderer pixel or interactive PTY qualification.
+
+For an isolated macOS renderer comparison, also build `--example terminal_viewport`, compile the native chat driver above, and add `--viewport native/sail-client/target/debug/examples/terminal_viewport --driver "$scratch/native-chat-driver"` to the comparison command. The Electron fixture draws the same frames using its Canvas renderer; the GPUI fixture draws them in an actual native window. Pass `--window-id "$electron_window_id"` to mount the reference Canvas in the isolated Electron window and compare actual window captures on both sides rather than the Canvas's sRGB export. The harness requires consecutive identical captures, extracts the fixed viewport rectangle, converts the native display ICC profile to sRGB, and checks every pixel and each frame region without a tolerance. This fixture does not qualify the interactive drawer or main-window parity.
+
+### Exercise the native source editor
+
+The source-editor fixture uses an in-memory document, the native editor input handler, and the editor draft state. It checks keyboard typing, undo/redo, cancellation of an incoming conflicting revision, preservation of the exact draft, and explicit discard. No filesystem or transport operation is involved.
+
+```sh
+cargo build --locked --manifest-path native/sail-client/Cargo.toml --example source_editor_fixture
+node tests/migration/gpui/run-p07-source-editor.mjs \
+  --native native/sail-client/target/debug/examples/source_editor_fixture \
+  --driver "$scratch/native-chat-driver" --out "$scratch/source-editor"
+node tests/migration/gpui/compare-p07-source-editor.mjs \
+  --cdp "$fixture_cdp" --thread "$thread_id" --captures "$scratch/source-editor" \
+  --out "$scratch/source-editor-pixels"
+```
+
+The reference uses the real incumbent file renderer and syntax highlighter inside the isolated Electron page. The comparison covers the full source viewport and the gutter and code regions in canonical sRGB, with no tolerance. On macOS, pass `--window-id "$electron_window_id"` for an additional actual-window reference: the fixture moves clear of the native controls and compares the settled window pixels rather than the CDP capture. It does not qualify the main-window file drawer, live persistence, or the rendered conflict controls.
+
+### Compare the shared macOS glyph rasterizer
+
+Run the installed, pinned Electron executable against the isolated glyph fixture and compare its white antialiased glyph masks to GPUI at the same font, size, scale, and fractional coordinates:
+
+```sh
+env -u ELECTRON_RUN_AS_NODE \
+  apps/desktop/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron \
+  tests/migration/gpui/capture-text-raster-reference.cjs "$scratch/glyph-reference" --actual-window
+cargo run --locked --manifest-path native/sail-client/Cargo.toml \
+  --example text_raster_probe > "$scratch/glyph-masks.json"
+python3 tests/migration/gpui/compare-text-raster.py \
+  --reference "$scratch/glyph-reference" --masks "$scratch/glyph-masks.json" \
+  --out "$scratch/glyph-audit"
+```
+
+The strict mask audit must report 32 exact matches and zero differing pixels; repeat with `--example text_raster_probe -- --stock` and a separate output path to verify the original GPUI raster mode fails. This isolates mask construction from color compositing, text layout, and UI drawing; the complete viewport comparisons remain separate gates.
+
+The actual-window glyph grid verifies the complete Metal draw path on both black and white backgrounds, using 192 tiles with matched fractional glyph positions. Compile the native chat driver as above, then run:
+
+```sh
+cargo build --locked --manifest-path native/sail-client/Cargo.toml --example text_render_fixture
+node tests/migration/gpui/compare-text-render.mjs \
+  --reference "$scratch/glyph-reference" \
+  --native native/sail-client/target/debug/examples/text_render_fixture \
+  --driver "$scratch/native-chat-driver" --out "$scratch/glyph-window-audit"
+```
+
+Both windows must produce consecutive identical captures. The comparator applies the recorded display profiles, compares all 786,432 pixels in the same viewport, and requires zero differences. This tests glyph rendering and compositing, not DOM layout or text shaping parity for an entire application.
+
+The native editor uses the same pinned Highlights WebAssembly lexer and resolved themes as the incumbent. After changing the incumbent Highlights dependency or syntax themes, regenerate its native assets and token oracle from the installed web dependencies:
+
+```sh
+node native/pierre-highlights/generate.mjs
+vp fmt native/pierre-highlights/manifest.json native/pierre-highlights/fixtures.json
+cargo test --locked --manifest-path native/sail-client/Cargo.toml highlights
+```
+
 Run the unit controls with `python3 -m unittest discover -s tests/migration -p 'test_*.py'`.
 To reproduce the [archived Replay controls](incumbent/observations/harness-controls/replay/comparisons.json), use Pillow 10.1 or newer and pass a new output directory.
 

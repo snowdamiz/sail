@@ -1,7 +1,13 @@
+mod code_line;
 pub mod composer;
 pub mod connection;
+mod css_paint;
 pub mod deeplink;
+pub mod diff_panel;
+pub mod diff_selection;
 pub mod dpop;
+pub mod file_editor;
+pub mod highlights;
 pub mod i18n;
 pub mod icons;
 pub mod keybindings;
@@ -9,18 +15,35 @@ pub mod markdown;
 pub mod notifications;
 pub mod palette;
 pub mod persistence;
+pub mod recorded_tree;
+mod sampled_svg;
+pub mod source_control;
+pub mod source_editor;
 pub mod state;
+pub mod terminal;
+#[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]
+pub mod terminal_native;
+#[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]
+pub mod terminal_render;
+#[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]
+pub mod terminal_selection;
+#[cfg(all(feature = "ghostty-native", not(target_arch = "wasm32")))]
+pub mod terminal_view;
 pub mod theme;
 pub mod transport;
 pub mod ui;
 pub mod ui_boats;
 pub mod ui_cards;
+mod ui_diff;
+pub use ui_diff::recorded_diff_row_surface;
 pub mod ui_p06;
 pub mod ui_palette;
 pub mod ui_projects;
 pub mod ui_settings;
 pub mod wire;
 pub mod wire_p06;
+pub mod workspace_tree;
+pub mod workspace_tree_view;
 
 use std::borrow::Cow;
 
@@ -38,6 +61,10 @@ const CHAT_TITLE: &str = "Sail";
 const PROJECT: &str = "Sail";
 const THREAD: &str = "Release checklist";
 pub(crate) const FONT: &str = "IBM Plex Sans";
+#[cfg(target_os = "macos")]
+pub(crate) const CHAT_FONT: &str = ".SystemUIFont";
+#[cfg(not(target_os = "macos"))]
+pub(crate) const CHAT_FONT: &str = FONT;
 pub(crate) const ACCENT: u32 = 0x8eb8ff;
 pub const RELEASE_VERSION: &str = match option_env!("SAIL_RELEASE_VERSION") {
     Some(version) if !version.is_empty() => version,
@@ -106,6 +133,7 @@ fn open_chat(
                 traffic_light_position: Some(point(px(16.), px(19.))),
             }),
             window_decorations: Some(WindowDecorations::Client),
+            app_owns_titlebar_drag: true,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("sail-client".into()),
             ..Default::default()
@@ -164,6 +192,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         .filter(|s| !s.is_empty());
     let mut window_width = None;
     let mut window_height = None;
+    let mut experimental_recorded_diff = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -181,6 +210,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
             "--state-dir" => state_dir = args.next(),
             "--url" | "--deep-link" => initial_deep_link = args.next(),
             "--open-workspace" | "--workspace" => open_workspace = args.next(),
+            "--experimental-recorded-diff" => experimental_recorded_diff = true,
             "--scopes" => {
                 scopes = args.next().map(|raw| {
                     raw.split([' ', ','])
@@ -226,6 +256,7 @@ fn parse_native_launch_config() -> Option<ClientLaunchConfig> {
         state_dir,
         initial_deep_link,
         open_workspace,
+        experimental_recorded_diff,
         start_revoked: None,
     })
 }
