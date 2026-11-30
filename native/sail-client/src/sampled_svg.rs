@@ -19,7 +19,7 @@ impl Span {
     }
 }
 
-type Key = (&'static str, u32, u32, u32);
+type Key = (&'static str, u32, u32, u32, u32, u32);
 thread_local! {
     static CACHE: RefCell<HashMap<Key, Rc<Vec<Span>>>> = RefCell::new(HashMap::new());
 }
@@ -270,6 +270,104 @@ fn arc_path_edges(source: &str, transform: Transform) -> Option<Vec<(SvgPoint, S
     Some(edges)
 }
 
+fn polygon_ring(points: &[SvgPoint], edges: &mut Vec<(SvgPoint, SvgPoint)>) {
+    if points.len() < 3 {
+        return;
+    }
+    for i in 0..points.len() {
+        edges.push((points[i], points[(i + 1) % points.len()]));
+    }
+}
+
+// For straight, round-joined strokes the browser tessellates a point stroke
+// into a regular polygon for each round cap, rather than a continuous circle.
+fn rounded_polyline_edges(
+    path: &Path,
+    transform: Transform,
+    stroke_width: f32,
+) -> Option<Vec<(SvgPoint, SvgPoint)>> {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    let map = |mut value: SvgPoint| {
+        transform.map_point(&mut value);
+        value
+    };
+    let zero = map(SvgPoint::from_xy(0., 0.));
+    let basis_x = map(SvgPoint::from_xy(1., 0.)) - zero;
+    let basis_y = map(SvgPoint::from_xy(0., 1.)) - zero;
+    let scale = basis_x.x.hypot(basis_x.y);
+    if scale == 0.
+        || (scale - basis_y.x.hypot(basis_y.y)).abs() > 1e-4
+        || (basis_x.x * basis_y.x + basis_x.y * basis_y.y).abs() > 1e-4
+    {
+        return None;
+    }
+    let radius = stroke_width * scale / 2.;
+    if radius <= 0. {
+        return None;
+    }
+    let radial = 0.5 / (1. - 0.25 / radius).max(-1.).acos();
+    let cap_count = 2 * (PI * radial).ceil().clamp(2., 64.) as usize;
+    let cap_angle = basis_y.y.atan2(basis_y.x);
+    let mut contours = Vec::<Vec<SvgPoint>>::new();
+    for segment in path.segments() {
+        match segment {
+            PathSegment::MoveTo(p) => contours.push(vec![map(p)]),
+            PathSegment::LineTo(p) => contours.last_mut()?.push(map(p)),
+            _ => return None,
+        }
+    }
+    let point_at = |center: SvgPoint, angle: f32| {
+        SvgPoint::from_xy(
+            center.x + radius * angle.cos(),
+            center.y + radius * angle.sin(),
+        )
+    };
+    let mut edges = Vec::new();
+    for points in contours {
+        let mut angles = Vec::new();
+        for pair in points.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            let v = b - a;
+            if v.x == 0. && v.y == 0. {
+                return None;
+            }
+            let angle = v.y.atan2(v.x);
+            angles.push(angle);
+            let n = SvgPoint::from_xy(-angle.sin() * radius, angle.cos() * radius);
+            polygon_ring(&[a + n, a - n, b - n, b + n], &mut edges);
+        }
+        if angles.is_empty() {
+            return None;
+        }
+        for center in [points[0], *points.last()?] {
+            let circle: Vec<_> = (0..cap_count)
+                .map(|i| point_at(center, cap_angle + TAU * i as f32 / cap_count as f32))
+                .collect();
+            polygon_ring(&circle, &mut edges);
+        }
+        for (i, pair) in angles.windows(2).enumerate() {
+            let delta = pair[1] - pair[0];
+            let turn = delta.sin().atan2(delta.cos());
+            if turn.abs() <= f32::EPSILON {
+                continue;
+            }
+            let (start, sweep) = if turn > 0. {
+                (pair[0] - FRAC_PI_2, turn)
+            } else {
+                (pair[0] + FRAC_PI_2 + turn, -turn)
+            };
+            let count = (sweep * radial).ceil().clamp(1., 64.) as usize;
+            let center = points[i + 1];
+            let mut arc = vec![center];
+            arc.extend(
+                (0..=count).map(|i| point_at(center, start + sweep * i as f32 / count as f32)),
+            );
+            polygon_ring(&arc, &mut edges);
+        }
+    }
+    Some(edges)
+}
+
 fn contains(edges: &[(SvgPoint, SvgPoint)], x: f32, y: f32, rule: FillRule) -> bool {
     let mut winding = 0i32;
     for &(a, b) in edges {
@@ -308,19 +406,39 @@ fn append_group<'a>(
                 append_group(group, root, width, height, opacity, coverage, source_paths)?
             }
             usvg::Node::Path(path) => {
-                let fill = path.fill()?;
-                if path.stroke().is_some() || !matches!(fill.paint(), usvg::Paint::Color(_)) {
-                    return None;
-                }
-                let rule = match fill.rule() {
-                    usvg::FillRule::NonZero => FillRule::Winding,
-                    usvg::FillRule::EvenOdd => FillRule::EvenOdd,
-                };
                 let transform = path.abs_transform().post_concat(root);
                 let source = source_paths.next()?;
-                let edges = arc_path_edges(source, transform)
-                    .unwrap_or_else(|| polygon_edges(path.data(), transform));
-                let alpha = opacity * fill.opacity().get();
+                let (edges, rule, alpha) = match (path.fill(), path.stroke()) {
+                    (Some(fill), None) if matches!(fill.paint(), usvg::Paint::Color(_)) => (
+                        arc_path_edges(source, transform)
+                            .unwrap_or_else(|| polygon_edges(path.data(), transform)),
+                        match fill.rule() {
+                            usvg::FillRule::NonZero => FillRule::Winding,
+                            usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+                        },
+                        opacity * fill.opacity().get(),
+                    ),
+                    (None, Some(stroke))
+                        if matches!(stroke.paint(), usvg::Paint::Color(_))
+                            && stroke.dasharray().is_none() =>
+                    {
+                        let edges = if stroke.linecap() == usvg::LineCap::Round
+                            && stroke.linejoin() == usvg::LineJoin::Round
+                        {
+                            rounded_polyline_edges(path.data(), transform, stroke.width().get())
+                        } else {
+                            None
+                        };
+                        let edges = if let Some(edges) = edges {
+                            edges
+                        } else {
+                            let path = path.data().stroke(&stroke.to_tiny_skia(), 2.)?;
+                            polygon_edges(&path, transform)
+                        };
+                        (edges, FillRule::Winding, opacity * stroke.opacity().get())
+                    }
+                    _ => return None,
+                };
                 for y in 0..height {
                     for x in 0..width {
                         let pixel = &mut coverage[(y * width + x) as usize];
@@ -346,17 +464,39 @@ fn append_group<'a>(
     Some(())
 }
 
-fn sample(path: &'static str, scale: f32, x: f32, y: f32) -> Option<Vec<Span>> {
+#[derive(Clone, Copy)]
+pub(crate) struct SvgStyle {
+    pub width: Pixels,
+    pub stroke_width: Option<f32>,
+}
+
+fn sample(
+    path: &'static str,
+    scale: f32,
+    x: f32,
+    y: f32,
+    style: Option<SvgStyle>,
+) -> Option<Vec<Span>> {
     if !scale.is_finite() || !(0.5..=4.).contains(&scale) {
         return None;
     }
     let bytes = icon_svg_bytes(path)?;
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let options = usvg::Options {
+        style_sheet: style
+            .and_then(|style| style.stroke_width)
+            .map(|width| format!("svg {{ stroke-width: {width}; }}")),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_data(bytes, &options).ok()?;
     let doc = roxmltree::Document::parse(std::str::from_utf8(bytes).ok()?).ok()?;
     let mut source_paths = doc
         .descendants()
         .filter(|node| node.has_tag_name("path"))
         .filter_map(|node| node.attribute("d"));
+    let scale = scale * style.map_or(1., |style| style.width.as_f32() / tree.size().width());
+    if !scale.is_finite() || scale <= 0. {
+        return None;
+    }
     let width = (tree.size().width() * scale + x).ceil() as u32;
     let height = (tree.size().height() * scale + y).ceil() as u32;
     if width == 0 || height == 0 || width > 128 || height > 128 {
@@ -403,11 +543,35 @@ fn sample(path: &'static str, scale: f32, x: f32, y: f32) -> Option<Vec<Span>> {
     Some(spans)
 }
 
-/// Paint a filled, monochrome vector icon using the four device-space coverage samples.
+/// Paint a monochrome vector icon using the four device-space coverage samples.
 /// The source paths, fill rules and per-path opacity remain in the bundled SVG.
 pub(crate) fn paint(
     path: &'static str,
     origin: Point<Pixels>,
+    color: Hsla,
+    backdrop: Option<(Hsla, Hsla)>,
+    window: &mut Window,
+    cx: &App,
+) {
+    paint_vector(path, origin, None, color, backdrop, window, cx);
+}
+
+pub(crate) fn paint_sized(
+    path: &'static str,
+    origin: Point<Pixels>,
+    style: SvgStyle,
+    color: Hsla,
+    backdrop: Option<(Hsla, Hsla)>,
+    window: &mut Window,
+    cx: &App,
+) {
+    paint_vector(path, origin, Some(style), color, backdrop, window, cx);
+}
+
+fn paint_vector(
+    path: &'static str,
+    origin: Point<Pixels>,
+    style: Option<SvgStyle>,
     color: Hsla,
     _backdrop: Option<(Hsla, Hsla)>,
     window: &mut Window,
@@ -419,13 +583,23 @@ pub(crate) fn paint(
     let base_x = x.floor();
     let base_y = y.floor();
     let (fx, fy) = (x - base_x, y - base_y);
-    let key = (path, scale.to_bits(), fx.to_bits(), fy.to_bits());
+    let key = (
+        path,
+        scale.to_bits(),
+        fx.to_bits(),
+        fy.to_bits(),
+        style.map_or(0., |style| style.width.as_f32()).to_bits(),
+        style
+            .and_then(|style| style.stroke_width)
+            .unwrap_or(0.)
+            .to_bits(),
+    );
     let spans = CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
         if let Some(spans) = cache.get(&key) {
             return Some(spans.clone());
         }
-        let spans = Rc::new(sample(path, scale, fx, fy)?);
+        let spans = Rc::new(sample(path, scale, fx, fy, style)?);
         if cache.len() >= 256 {
             cache.clear();
         }
@@ -475,6 +649,46 @@ mod tests {
     };
 
     #[test]
+    fn sized_css_strokes_resolve_round_caps_without_expanding_past_viewport() {
+        use crate::icons::{ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN};
+        for icon in [ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN] {
+            let thin = sample(
+                icon,
+                2.,
+                0.,
+                0.,
+                Some(SvgStyle {
+                    width: px(14.),
+                    stroke_width: Some(1.75),
+                }),
+            )
+            .unwrap();
+            let thick = sample(
+                icon,
+                2.,
+                0.,
+                0.,
+                Some(SvgStyle {
+                    width: px(14.),
+                    stroke_width: Some(2.),
+                }),
+            )
+            .unwrap();
+            let area = |spans: &[Span]| {
+                spans
+                    .iter()
+                    .map(|s| s.length as f32 * s.opacity())
+                    .sum::<f32>()
+            };
+            assert!(area(&thin) > 0. && area(&thin) < area(&thick));
+            assert!(
+                thin.iter()
+                    .all(|s| s.x >= 0 && s.y >= 0 && s.x + s.length <= 28 && s.y < 28)
+            );
+        }
+    }
+
+    #[test]
     fn bundled_vector_assets_resolve_visible_bounded_device_spans() {
         for asset in [
             ICON_TREE_CHEVRON_DOWN,
@@ -486,7 +700,8 @@ mod tests {
             ICON_TREE_TYPESCRIPT,
         ] {
             for scale in [1., 2.] {
-                let spans = sample(asset, scale, 0.8, 0.6).expect("supported filled vector asset");
+                let spans =
+                    sample(asset, scale, 0.8, 0.6, None).expect("supported filled vector asset");
                 assert!(!spans.is_empty());
                 assert!(spans.iter().all(|s| s.x >= 0
                     && s.y >= 0

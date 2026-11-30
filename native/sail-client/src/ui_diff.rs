@@ -23,27 +23,21 @@ use crate::icons::{
     ICON_PILCROW, ICON_ROWS_3, ICON_WRAP_TEXT, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
+use crate::recorded_tree::{DiffTreeStatus, RecordedTreeFile, RecordedTreeModel};
 use crate::theme::{ThemePalette, added_diff_colors, source_gutter_color};
 use crate::ui::{ChatApp, handle_titlebar_mouse_down, workspace_header_left};
 use crate::ui_cards::MONO_FONT;
 use crate::wire::TurnItem;
-use crate::workspace_tree::{EntryKind, WorkspaceEntry, WorkspaceTree};
-use crate::workspace_tree_view::{DiffTreeStatus, WorkspaceTreeView};
+use crate::workspace_tree_view::{DiffTreeViewConfig, WorkspaceTreeView};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct RecordedTreeEntry {
-    index: usize,
-    path: String,
-    status: DiffTreeStatus,
-}
-
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct RecordedTreeKey {
     target: RecordedDiffTarget,
     palette: ThemePalette,
     locale: crate::i18n::Locale,
-    entries: Vec<RecordedTreeEntry>,
+    entries: Vec<RecordedTreeFile>,
     banner_offset: usize,
+    pane_width: f32,
 }
 
 pub(crate) struct RecordedFileTreeCache {
@@ -348,7 +342,7 @@ impl ChatApp {
             let paths = patches
                 .iter()
                 .enumerate()
-                .map(|(index, (file, _))| RecordedTreeEntry {
+                .map(|(index, (file, _))| RecordedTreeFile {
                     index,
                     path: workspace_relative_label(&file.path, self.state.active_thread_cwd()),
                     status: file_tree_status(file),
@@ -998,7 +992,7 @@ impl ChatApp {
 
     fn render_recorded_file_tree(
         &self,
-        paths: Vec<RecordedTreeEntry>,
+        paths: Vec<RecordedTreeFile>,
         banner_offset: usize,
         width: f32,
         palette: ThemePalette,
@@ -1014,19 +1008,12 @@ impl ChatApp {
             locale: self.state.locale,
             entries: paths,
             banner_offset,
+            pane_width: width,
         };
         let mut cache = self.recorded_diff_tree_cache.borrow_mut();
         if !cache.as_ref().is_some_and(|cache| cache.key == key) {
-            let entries = key
-                .entries
-                .iter()
-                .map(|entry| WorkspaceEntry {
-                    path: entry.path.clone(),
-                    kind: EntryKind::File,
-                    ignored: false,
-                })
-                .collect();
-            let Ok(mut tree) = WorkspaceTree::new(entries) else {
+            let Ok(RecordedTreeModel { tree, files }) = RecordedTreeModel::new(key.entries.clone())
+            else {
                 cache.take();
                 return div()
                     .w(px(width))
@@ -1046,17 +1033,11 @@ impl ChatApp {
                     )
                     .into_any_element();
             };
-            tree.order_by_paths(key.entries.iter().map(|entry| entry.path.clone()));
-            tree.expand_all();
-            let status = key
-                .entries
+            let indices: HashMap<_, _> = files
                 .iter()
-                .map(|entry| (entry.path.clone(), entry.status))
+                .map(|(path, decoration)| (path.clone(), decoration.index))
                 .collect();
-            let mut indices = HashMap::new();
-            for entry in &key.entries {
-                indices.entry(entry.path.clone()).or_insert(entry.index);
-            }
+            let status = files.into_iter().collect();
             let parent = cx.entity().downgrade();
             let on_select = Rc::new(move |path: &str, cx: &mut gpui::App| {
                 let Some(&index) = indices.get(path) else {
@@ -1071,18 +1052,22 @@ impl ChatApp {
                     }
                 });
             });
-            let messages = self.state.locale.recorded_diff();
+            let config = DiffTreeViewConfig {
+                palette,
+                pane_width: width,
+                status,
+                on_select,
+                messages: self.state.locale.recorded_diff(),
+            };
             let view = if let Some(prior) = cache
                 .as_ref()
                 .filter(|prior| prior.key.target == key.target)
             {
                 let view = prior.view.clone();
-                view.update(cx, |this, cx| {
-                    this.update_diff(tree, palette, status, on_select, messages, cx)
-                });
+                view.update(cx, |this, cx| this.update_diff(tree, config, cx));
                 view
             } else {
-                cx.new(|_| WorkspaceTreeView::for_diff(tree, palette, status, on_select, messages))
+                cx.new(|_| WorkspaceTreeView::for_diff(tree, config))
             };
             *cache = Some(RecordedFileTreeCache { key, view });
         }
@@ -1092,7 +1077,14 @@ impl ChatApp {
             .flex_shrink_0()
             .min_h_0()
             .border_l_1()
-            .border_color(rgb(palette.border_subtle).opacity(0.6))
+            .border_color(
+                rgb(if palette.is_dark {
+                    0x141414
+                } else {
+                    palette.border_subtle
+                })
+                .opacity(0.6),
+            )
             .child(cache.as_ref().expect("tree cached").view.clone())
             .into_any_element()
     }

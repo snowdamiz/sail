@@ -73,9 +73,113 @@ pub(crate) fn rounded_fill(
     }
 }
 
+// The analytic curved-edge ramp uses a circumscribed octagon. The outer
+// triangles interpolate the original local point and a one-device-pixel outset.
+fn circle_mesh_coverage(x: f32, y: f32, radius: f32) -> f32 {
+    let (x, y) = (x.abs(), y.abs());
+    let diagonal = std::f32::consts::FRAC_1_SQRT_2;
+    let tangent = radius * (std::f32::consts::SQRT_2 - 1.);
+    let (local_x, local_y, outset) = if x <= radius && y <= radius && x + y <= radius + tangent {
+        (x, y, 0.)
+    } else if x >= radius && y <= tangent && x <= radius + 1. {
+        (radius, y, x - radius)
+    } else if y >= radius && x <= tangent && y <= radius + 1. {
+        (x, radius, y - radius)
+    } else {
+        let a = [radius, tangent];
+        let b = [tangent, radius];
+        let vertices = [
+            ([radius + 1., tangent], a, 1.),
+            (a, a, 0.),
+            ([radius + diagonal, tangent + diagonal], a, 1.),
+            (b, b, 0.),
+            ([tangent + diagonal, radius + diagonal], b, 1.),
+            ([tangent, radius + 1.], b, 1.),
+        ];
+        let mut local = None;
+        for indices in [[0, 1, 2], [1, 2, 3], [2, 3, 4], [3, 4, 5]] {
+            let [a, b, c] = indices.map(|i| vertices[i]);
+            let d = (b.0[1] - c.0[1]) * (a.0[0] - c.0[0]) + (c.0[0] - b.0[0]) * (a.0[1] - c.0[1]);
+            let u = ((b.0[1] - c.0[1]) * (x - c.0[0]) + (c.0[0] - b.0[0]) * (y - c.0[1])) / d;
+            let v = ((c.0[1] - a.0[1]) * (x - c.0[0]) + (a.0[0] - c.0[0]) * (y - c.0[1])) / d;
+            let w = 1. - u - v;
+            if u >= -1e-6 && v >= -1e-6 && w >= -1e-6 {
+                local = Some((
+                    a.1[0] * u + b.1[0] * v + c.1[0] * w,
+                    a.1[1] * u + b.1[1] * v + c.1[1] * w,
+                    a.2 * u + b.2 * v + c.2 * w,
+                ));
+                break;
+            }
+        }
+        let Some(local) = local else { return 0. };
+        local
+    };
+    let distance_sq = local_x * local_x + local_y * local_y;
+    let curved = if distance_sq == 0. {
+        radius
+    } else {
+        (radius * radius - distance_sq) / (2. * distance_sq.sqrt())
+    };
+    (0.5 + curved.min(radius - local_x).min(radius - local_y) - outset).clamp(0., 1.)
+}
+
+pub(crate) fn circle_fill(
+    origin: gpui::Point<Pixels>,
+    diameter: Pixels,
+    color: Hsla,
+    backdrop: Option<(Hsla, Hsla)>,
+    window: &mut Window,
+    cx: &gpui::App,
+) {
+    let scale = window.scale_factor();
+    let radius = diameter.as_f32() * scale / 2.;
+    if !radius.is_finite() || radius <= 0. {
+        return;
+    }
+    let x = origin.x.as_f32() * scale + radius;
+    let y = origin.y.as_f32() * scale + radius;
+    #[cfg(target_os = "macos")]
+    let compositor = window
+        .display(cx)
+        .and_then(|d| gpui_apple::DisplaySampleCompositor::for_display(d.id()));
+    #[cfg(not(target_os = "macos"))]
+    let _ = (backdrop, cx);
+    for row in (y - radius - 0.5).floor() as i32..(y + radius + 0.5).ceil() as i32 {
+        for col in (x - radius - 0.5).floor() as i32..(x + radius + 0.5).ceil() as i32 {
+            let coverage = circle_mesh_coverage(col as f32 + 0.5 - x, row as f32 + 0.5 - y, radius);
+            if coverage == 0. {
+                continue;
+            }
+            let paint = color.opacity(coverage);
+            #[cfg(target_os = "macos")]
+            let paint = compositor
+                .and_then(|compositor| compositor.resolve(color, [coverage; 4], backdrop))
+                .unwrap_or(paint);
+            window.paint_quad(fill(
+                Bounds::new(
+                    point(px(col as f32 / scale), px(row as f32 / scale)),
+                    size(px(1. / scale), px(1. / scale)),
+                ),
+                paint,
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fractional_circle_coverage_preserves_symmetry_and_edge_ramp() {
+        assert_eq!(circle_mesh_coverage(0., 0., 6.), 1.);
+        assert_eq!(circle_mesh_coverage(6.25, 0., 6.), 0.25);
+        assert_eq!(circle_mesh_coverage(0., 6.6, 6.), 0.);
+        let coverage = circle_mesh_coverage(3.5, 4.288_666, 6.);
+        assert!((coverage - 0.983901).abs() < 1e-5);
+        assert_eq!(coverage, circle_mesh_coverage(-3.5, -4.288_666, 6.));
+    }
 
     #[test]
     fn circle_coverage_matches_analytic_pixel_center_distance() {

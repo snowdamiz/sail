@@ -15,6 +15,7 @@ pub mod markdown;
 pub mod notifications;
 pub mod palette;
 pub mod persistence;
+pub mod recorded_tree;
 mod sampled_svg;
 pub mod source_control;
 pub mod source_editor;

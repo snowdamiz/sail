@@ -366,6 +366,14 @@ impl WorkspaceTree {
         self.expansion_mut().clear();
     }
 
+    pub(crate) fn selected_path(&self) -> Option<&str> {
+        self.selected.map(|id| self.nodes[id].path.as_str())
+    }
+
+    pub(crate) fn restore_selection(&mut self, path: Option<&str>) {
+        self.selected = path.and_then(|path| self.node(path));
+    }
+
     pub fn select(&mut self, path: &str) -> bool {
         let Some(id) = self.node(path) else {
             return false;

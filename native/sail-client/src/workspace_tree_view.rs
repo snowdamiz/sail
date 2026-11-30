@@ -11,6 +11,7 @@ use crate::icons::{
     ICON_TREE_CHEVRON_DOWN, ICON_TREE_CHEVRON_RIGHT, ICON_TREE_FILE, ICON_TREE_MARKDOWN,
     ICON_TREE_NPM, ICON_TREE_TEXT, ICON_TREE_TYPESCRIPT,
 };
+use crate::recorded_tree::{DiffFileDecoration, DiffTreeStatus, remap_file_path};
 use crate::theme::{ThemePalette, contrast_text_color};
 use crate::workspace_tree::{EntryKind, TreeRow, WorkspaceTree};
 
@@ -37,20 +38,21 @@ pub struct WorkspaceTreeView {
     selected_file: Option<String>,
     hovered: Option<String>,
     tree_hovered: bool,
-    diff_status: Rc<HashMap<String, DiffTreeStatus>>,
+    diff_status: Rc<HashMap<String, DiffFileDecoration>>,
     changed_folders: Rc<HashSet<String>>,
     on_select: Option<FileSelection>,
     header: Option<&'static crate::i18n::RecordedDiffStrings>,
+    diff_pane_width: Option<f32>,
 }
 
 type FileSelection = Rc<dyn Fn(&str, &mut gpui::App)>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DiffTreeStatus {
-    Added,
-    Modified,
-    Deleted,
-    Renamed,
+pub(crate) struct DiffTreeViewConfig {
+    pub palette: ThemePalette,
+    pub pane_width: f32,
+    pub status: HashMap<String, DiffFileDecoration>,
+    pub on_select: FileSelection,
+    pub messages: &'static crate::i18n::RecordedDiffStrings,
 }
 
 impl DiffTreeStatus {
@@ -96,29 +98,20 @@ impl WorkspaceTreeView {
             changed_folders: Rc::new(HashSet::new()),
             on_select: None,
             header: None,
+            diff_pane_width: None,
         }
     }
 
-    pub(crate) fn for_diff(
-        tree: WorkspaceTree,
-        palette: ThemePalette,
-        diff_status: HashMap<String, DiffTreeStatus>,
-        on_select: FileSelection,
-        messages: &'static crate::i18n::RecordedDiffStrings,
-    ) -> Self {
-        let mut view = Self::new(tree, palette);
-        view.set_diff_metadata(diff_status, on_select, messages);
+    pub(crate) fn for_diff(tree: WorkspaceTree, config: DiffTreeViewConfig) -> Self {
+        let mut view = Self::new(tree, config.palette);
+        view.set_diff_metadata(config);
         view
     }
 
-    fn set_diff_metadata(
-        &mut self,
-        diff_status: HashMap<String, DiffTreeStatus>,
-        on_select: FileSelection,
-        messages: &'static crate::i18n::RecordedDiffStrings,
-    ) {
+    fn set_diff_metadata(&mut self, config: DiffTreeViewConfig) {
         self.changed_folders = Rc::new(
-            diff_status
+            config
+                .status
                 .keys()
                 .flat_map(|path| {
                     path.match_indices('/')
@@ -126,28 +119,30 @@ impl WorkspaceTreeView {
                 })
                 .collect(),
         );
-        self.diff_status = Rc::new(diff_status);
-        self.on_select = Some(on_select);
-        self.header = Some(messages);
+        self.diff_status = Rc::new(config.status);
+        self.on_select = Some(config.on_select);
+        self.header = Some(config.messages);
+        self.diff_pane_width = Some(config.pane_width);
+        self.palette = config.palette;
     }
 
     pub(crate) fn update_diff(
         &mut self,
         mut tree: WorkspaceTree,
-        palette: ThemePalette,
-        diff_status: HashMap<String, DiffTreeStatus>,
-        on_select: FileSelection,
-        messages: &'static crate::i18n::RecordedDiffStrings,
+        config: DiffTreeViewConfig,
         cx: &mut Context<Self>,
     ) {
+        let retained_path =
+            |old_path: &str| remap_file_path(&self.diff_status, &config.status, old_path);
         tree.restore_diff_presentation(&self.tree);
+        if let Some(old_path) = self.tree.selected_path()
+            && self.diff_status.contains_key(old_path)
+        {
+            tree.restore_selection(retained_path(old_path).as_deref());
+        }
+        self.selected_file = self.selected_file.as_deref().and_then(retained_path);
         self.tree = tree;
-        self.palette = palette;
-        self.selected_file = self
-            .selected_file
-            .take()
-            .filter(|path| diff_status.contains_key(path));
-        self.set_diff_metadata(diff_status, on_select, messages);
+        self.set_diff_metadata(config);
         self.refresh(cx);
     }
 
@@ -237,7 +232,7 @@ impl WorkspaceTreeView {
     }
 }
 
-fn file_icon(row: &TreeRow, palette: ThemePalette) -> (&'static str, u32) {
+fn file_icon(row: &TreeRow, name: &str, palette: ThemePalette) -> (&'static str, u32) {
     if row.kind == EntryKind::Directory {
         return (
             if row.is_expanded {
@@ -252,7 +247,6 @@ fn file_icon(row: &TreeRow, palette: ThemePalette) -> (&'static str, u32) {
             },
         );
     }
-    let name = row.segments.last().map(String::as_str).unwrap_or("");
     let lower = name.to_ascii_lowercase();
     let (path, color) = if lower == "package.json" {
         (ICON_TREE_NPM, palette.fg_muted)
@@ -305,18 +299,13 @@ fn split_name(name: &str) -> (&str, &str) {
     name.split_at(split)
 }
 
-fn shape_paint(
+fn shape_tree_text(
     text: &str,
-    x: Pixels,
-    bounds: Bounds<Pixels>,
+    face: gpui::Font,
     color: Hsla,
     window: &mut Window,
-) -> Pixels {
-    if text.is_empty() {
-        return px(0.);
-    }
-    let face = font(crate::CHAT_FONT);
-    let line = window.text_system().shape_line(
+) -> gpui::ShapedLine {
+    window.text_system().shape_line(
         text.to_owned().into(),
         px(FONT_SIZE),
         &[TextRun {
@@ -326,7 +315,16 @@ fn shape_paint(
             ..Default::default()
         }],
         None,
-    );
+    )
+}
+
+fn paint_tree_line(
+    line: &gpui::ShapedLine,
+    x: Pixels,
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+) -> Pixels {
     let baseline =
         bounds.top() + (bounds.size.height - line.ascent - line.descent) / 2. + line.ascent;
     let units = window.scale_factor() * gpui::SUBPIXEL_VARIANTS_X as f32;
@@ -348,6 +346,20 @@ fn shape_paint(
         }
     });
     width
+}
+
+fn shape_paint(
+    text: &str,
+    x: Pixels,
+    bounds: Bounds<Pixels>,
+    color: Hsla,
+    window: &mut Window,
+) -> Pixels {
+    if text.is_empty() {
+        return px(0.);
+    }
+    let line = shape_tree_text(text, font(crate::CHAT_FONT), color, window);
+    paint_tree_line(&line, x, bounds, color, window)
 }
 
 fn paint_guides(
@@ -390,24 +402,42 @@ fn paint_guides(
     }
 }
 
+struct RowPaint<'a> {
+    hovered: bool,
+    show_guides: bool,
+    decoration: Option<&'a DiffFileDecoration>,
+    changed_folder: bool,
+    expected_left: Option<Pixels>,
+}
+
 fn row_surface(
     row: &TreeRow,
     palette: ThemePalette,
     view: Entity<WorkspaceTreeView>,
-    hovered: bool,
-    show_guides: bool,
-    status: Option<DiffTreeStatus>,
-    changed_folder: bool,
+    paint: RowPaint<'_>,
 ) -> AnyElement {
+    let RowPaint {
+        hovered,
+        show_guides,
+        decoration,
+        changed_folder,
+        expected_left,
+    } = paint;
     let ident: gpui::SharedString = format!("tree:{}", row.path).into();
-    let label = if status.is_some() {
-        row.path.clone()
-    } else {
-        row.segments.join(" / ")
-    };
+    let label = decoration
+        .map(|value| value.real_path.clone())
+        .unwrap_or_else(|| row.segments.join(" / "));
+    let status = decoration.map(|value| value.status);
     let selected = row.is_selected;
     let depth = row.depth;
-    let (icon_path, icon_color) = file_icon(row, palette);
+    let mut segments = row.segments.clone();
+    if let Some(real) = decoration.and_then(|value| value.real_path.rsplit('/').next())
+        && let Some(last) = segments.last_mut()
+    {
+        *last = real.to_owned();
+    }
+    let name = segments.last().map(String::as_str).unwrap_or("");
+    let (icon_path, icon_color) = file_icon(row, name, palette);
     let icon_x = ICON_LEFT
         + INDENT * row.depth as f32
         + if row.kind == EntryKind::Directory && !row.is_expanded {
@@ -424,7 +454,6 @@ fn row_surface(
     let text_color = status.map_or(contrast_text_color(palette, row.ignored), |status| {
         status.color(palette)
     });
-    let segments = row.segments.clone();
     let icon_hsla: Hsla = rgb(icon_color).into();
     let action_row = row.clone();
     let hover_view = view.clone();
@@ -461,6 +490,14 @@ fn row_surface(
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
+                let bounds = if let Some(left) = expected_left {
+                    Bounds::new(
+                        point(left, bounds.top()),
+                        size(bounds.right() - left, bounds.size.height),
+                    )
+                } else {
+                    bounds
+                };
                 if let Some(highlight) = highlight {
                     crate::css_paint::rounded_fill(bounds, px(6.), highlight, window);
                 }
@@ -515,37 +552,31 @@ fn row_surface(
                     let color = status.color(palette);
                     let mut face = font(crate::CHAT_FONT);
                     face.weight = FontWeight::SEMIBOLD;
-                    let text = status.badge();
-                    let line = window.text_system().shape_line(
-                        text.into(),
-                        px(FONT_SIZE),
-                        &[TextRun {
-                            len: text.len(),
-                            font: face,
-                            color,
-                            ..Default::default()
-                        }],
-                        None,
+                    let line = shape_tree_text(status.badge(), face, color, window);
+                    let x = bounds.right()
+                        - px(12.4)
+                        - css_inline_width(line.width, window.scale_factor()) / 2.
+                        + sticky_layer_paint_offset(bounds.left(), window.scale_factor());
+                    paint_tree_line(&line, x, bounds, color, window);
+                } else if changed_folder {
+                    let face = window.text_system().resolve_font(&font(crate::CHAT_FONT));
+                    let x_height = window.text_system().x_height(face, px(FONT_SIZE));
+                    let scale = window.scale_factor();
+                    let layer_offset = sticky_layer_paint_offset(bounds.left(), scale);
+                    let origin_x = bounds.right() - px(15.4) + layer_offset;
+                    let origin = point(
+                        px((origin_x.as_f32() * scale).round() / scale),
+                        bounds.top() + px(6.) + x_height * 0.65,
                     );
-                    let x = bounds.right() - px(12.4) - line.width / 2.;
-                    let baseline = bounds.top()
-                        + (bounds.size.height - line.ascent - line.descent) / 2.
-                        + line.ascent;
-                    let _ = line.paint(
-                        point(x, baseline - line.ascent),
-                        px(ROW_HEIGHT),
-                        gpui::TextAlign::Left,
-                        None,
+                    let backdrop =
+                        highlight.map(|highlight| (rgb(palette.bg_canvas).into(), highlight));
+                    crate::css_paint::circle_fill(
+                        origin,
+                        px(6.),
+                        DiffTreeStatus::Modified.color(palette).opacity(0.5),
+                        backdrop,
                         window,
                         cx,
-                    );
-                } else if changed_folder {
-                    let origin = point(bounds.right() - px(15.4), bounds.top() + px(9.));
-                    crate::css_paint::rounded_fill(
-                        Bounds::new(origin, size(px(6.), px(6.))),
-                        px(3.),
-                        DiffTreeStatus::Modified.color(palette).opacity(0.5),
-                        window,
                     );
                 }
                 if right <= left {
@@ -591,12 +622,16 @@ fn row_surface(
 }
 
 impl Render for WorkspaceTreeView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.clone();
         let view = cx.entity();
         let palette = self.palette;
         let hovered = self.hovered.clone();
         let show_guides = self.tree_hovered;
+        let expected_root = self
+            .diff_pane_width
+            .map(|width| window.viewport_size().width - px(width) + px(1.));
+        let expected_left = expected_root.map(|left| left + px(ROW_MARGIN));
         let status = self.diff_status.clone();
         let changed_folders = self.changed_folders.clone();
         let tree_hover_view = view.clone();
@@ -628,10 +663,13 @@ impl Render for WorkspaceTreeView {
                                 &rows[index],
                                 palette,
                                 view.clone(),
-                                hovered.as_deref() == Some(rows[index].path.as_str()),
-                                show_guides,
-                                status.get(&rows[index].path).copied(),
-                                changed_folders.contains(&rows[index].path),
+                                RowPaint {
+                                    hovered: hovered.as_deref() == Some(rows[index].path.as_str()),
+                                    show_guides,
+                                    decoration: status.get(&rows[index].path),
+                                    changed_folder: changed_folders.contains(&rows[index].path),
+                                    expected_left,
+                                },
                             )
                         })
                         .collect::<Vec<_>>()
@@ -640,28 +678,67 @@ impl Render for WorkspaceTreeView {
             );
         }
         if let Some(messages) = self.header {
-            use crate::icons::{ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN, icon};
+            use crate::icons::{ICON_CHEVRONS_DOWN_UP, ICON_CHEVRONS_UP_DOWN};
             let expanded = self.all_directories_expanded();
+            let count = self.diff_status.len().to_string();
+            let has_folders = !self.changed_folders.is_empty();
+            let header_label = format!("{} {count}", messages.files);
             let mut header = div()
-                .h(px(40.))
+                .id("diff-tree-header")
+                .role(Role::Group)
+                .aria_label(header_label)
+                .relative()
+                .h(px(28.))
+                .mb(px(12.))
                 .flex_shrink_0()
                 .border_b_1()
-                .border_color(rgb(palette.border_subtle).opacity(0.6))
+                .border_color(gpui::rgba(0))
                 .px_2()
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_size(px(12.))
-                .text_color(rgb(palette.fg_muted))
                 .child(
-                    div()
-                        .px_1()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(palette.fg_primary))
-                        .child(messages.files),
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, (), window, cx| {
+                            let left = expected_root.unwrap_or(bounds.left());
+                            let bounds = Bounds::new(
+                                point(left, bounds.top()),
+                                size(bounds.right() - left, px(27.)),
+                            );
+                            let primary = contrast_text_color(palette, false);
+                            let muted = contrast_text_color(palette, true);
+                            #[cfg(target_os = "macos")]
+                            let (primary, muted) = window
+                                .display(cx)
+                                .and_then(|d| {
+                                    gpui_apple::DisplaySampleCompositor::for_display(d.id())
+                                })
+                                .map_or((primary, muted), |compositor| {
+                                    (
+                                        compositor.neutral_axis(primary),
+                                        compositor.neutral_axis(muted),
+                                    )
+                                });
+                            #[cfg(not(target_os = "macos"))]
+                            let _ = cx;
+                            let mut medium = font(crate::CHAT_FONT);
+                            medium.weight = FontWeight::MEDIUM;
+                            let line = shape_tree_text(messages.files, medium, primary, window);
+                            paint_tree_line(&line, left + px(12.), bounds, primary, window);
+                            let mut digits = font(crate::CHAT_FONT);
+                            digits.features =
+                                gpui::FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]));
+                            let line = shape_tree_text(&count, digits, muted, window);
+                            let right = bounds.right() - px(if has_folders { 36. } else { 8. });
+                            let x = right - css_inline_width(line.width, window.scale_factor());
+                            paint_tree_line(&line, x, bounds, muted, window);
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
                 )
-                .child(div().flex_1())
-                .child(self.diff_status.len().to_string());
+                .child(div().flex_1());
             if !self.changed_folders.is_empty() {
                 header = header.child(
                     div()
@@ -683,15 +760,31 @@ impl Render for WorkspaceTreeView {
                         .on_click(move |_, _, cx| {
                             header_view.update(cx, |this, cx| this.toggle_all_directories(cx))
                         })
-                        .child(icon(
-                            if expanded {
-                                ICON_CHEVRONS_DOWN_UP
-                            } else {
-                                ICON_CHEVRONS_UP_DOWN
-                            },
-                            14.,
-                            palette.fg_muted,
-                        )),
+                        .child(
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, (), window, cx| {
+                                    crate::sampled_svg::paint_sized(
+                                        if expanded {
+                                            ICON_CHEVRONS_DOWN_UP
+                                        } else {
+                                            ICON_CHEVRONS_UP_DOWN
+                                        },
+                                        bounds.origin,
+                                        crate::sampled_svg::SvgStyle {
+                                            width: px(14.),
+                                            stroke_width: Some(1.75),
+                                        },
+                                        rgb(palette.fg_muted).into(),
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                },
+                            )
+                            .w(px(14.))
+                            .h(px(14.)),
+                        ),
                 );
             }
             div()

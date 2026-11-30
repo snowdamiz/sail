@@ -87,10 +87,14 @@ async function waitFor(expression, description) {
 const button = (label) =>
   `Array.from(document.querySelectorAll('[aria-label]')).find(element => element.getAttribute('aria-label') === ${JSON.stringify(label)})`;
 async function click(label) {
+  await evaluate(
+    `(()=>{const e=${button(label)};if(!e)return false;const r=e.getBoundingClientRect();const top=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);if(!top||!e.contains(top))e.scrollIntoView({block:"nearest",inline:"nearest"});return true})()`,
+  );
   const target = await waitFor(
     `(()=>{const e=${button(label)};if(!e)return null;const r=e.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;const top=document.elementFromPoint(x,y);return top && e.contains(top)?{x,y}:null})()`,
     label,
   );
+  await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...target });
   await call("Input.dispatchMouseEvent", {
     type: "mousePressed",
     button: "left",
@@ -192,6 +196,7 @@ async function capture(state) {
   console.log(`Captured ${state}: ${spec.components[0].rect.width}pt panel, 2200×1560`);
 }
 try {
+  await call("Page.bringToFront");
   NodeAssert.ok(
     await evaluate(
       `document.querySelector('[data-surface-subheader]')?.innerText.includes('Tool call')`,
@@ -199,6 +204,7 @@ try {
     "Open the recorded tool-call diff first",
   );
   await waitForButton("Diff scope: Tool call");
+  if (await evaluate(has("Hide file tree"))) await click("Hide file tree");
   if (await evaluate(has(`Collapse ${args.file}`))) await click(`Collapse ${args.file}`);
   await waitForButton(`Expand ${args.file}`);
   await capture("collapsed");
@@ -247,10 +253,19 @@ try {
   await click("Restore panel size");
   await waitForButton("Maximize panel");
   await click("Diff scope: Tool call");
-  await waitFor(
-    `!!document.querySelector('[role="listbox"],[role="menu"],[role="dialog"]')`,
-    "open diff scope menu",
-  );
+  const scopeMenu = `!!document.querySelector('[role="listbox"],[role="menu"],[role="dialog"]')`;
+  try {
+    await waitFor(scopeMenu, "open diff scope menu");
+  } catch (error) {
+    if (
+      await evaluate(
+        `(${button("Diff scope: Tool call")})?.getAttribute('aria-expanded') === 'false'`,
+      )
+    ) {
+      await click("Diff scope: Tool call");
+      await waitFor(scopeMenu, "open diff scope menu after retry");
+    } else throw error;
+  }
   await capture("scope-menu");
   await call("Input.dispatchKeyEvent", {
     type: "keyDown",
