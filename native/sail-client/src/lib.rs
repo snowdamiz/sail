@@ -38,6 +38,7 @@ pub mod ui_projects;
 pub mod ui_settings;
 pub mod wire;
 pub mod wire_p06;
+pub mod workspace_tree;
 
 use std::borrow::Cow;
 

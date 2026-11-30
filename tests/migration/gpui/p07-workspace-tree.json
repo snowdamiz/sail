@@ -1,0 +1,33 @@
+{
+  "entries": [
+    { "path": "src", "kind": "directory" },
+    { "path": "src/math.ts", "kind": "file" },
+    { "path": "src/utils", "kind": "directory" },
+    { "path": "src/utils/format.ts", "kind": "file" },
+    { "path": "docs", "kind": "directory" },
+    { "path": "docs/guides", "kind": "directory" },
+    { "path": "docs/guides/intro.md", "kind": "file" },
+    { "path": "node_modules", "kind": "directory", "ignored": true },
+    { "path": "node_modules/package.json", "kind": "file", "ignored": true },
+    { "path": "README.md", "kind": "file" },
+    { "path": "package.json", "kind": "file" },
+    { "path": "item10.txt", "kind": "file" },
+    { "path": "item2.txt", "kind": "file" }
+  ],
+  "steps": [
+    { "kind": "snapshot" },
+    { "kind": "expand", "path": "src/" },
+    { "kind": "expand", "path": "src/utils/" },
+    { "kind": "select", "path": "src/math.ts" },
+    { "kind": "collapse", "path": "src/" },
+    { "kind": "reveal", "path": "src/utils/format.ts" },
+    { "kind": "search", "query": "intro" },
+    { "kind": "search", "query": "" },
+    { "kind": "expandAll" },
+    { "kind": "collapseAll" },
+    { "kind": "search", "query": "no matching entry" },
+    { "kind": "search", "query": "" },
+    { "kind": "select", "path": "README.md" },
+    { "kind": "search", "query": "item" }
+  ]
+}
