@@ -174,9 +174,8 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
       await operation();
     } catch (cause) {
       setError(thrownErrorMessage(cause, m) ?? gt("Could not update the project."));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   }
 
   const registerProject = () =>

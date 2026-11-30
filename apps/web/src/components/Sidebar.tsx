@@ -298,6 +298,9 @@ import {
 } from "./sidebar/SidebarListMarkers";
 
 let nextSidebarThreadMenuId = 0;
+function allocateSidebarThreadMenuId() {
+  return `sidebar-thread-menu:${++nextSidebarThreadMenuId}`;
+}
 
 function sameSidebarProviderEntries(
   left: ReadonlyMap<string, SidebarProviderEntry>,
@@ -2761,7 +2764,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           },
           snoozePresets,
         } as const;
-        const menuId = `sidebar-thread-menu:${++nextSidebarThreadMenuId}`;
+        const menuId = allocateSidebarThreadMenuId();
         let sessionTransferContext = resolveSessionTransferMenuContext(threadRef, {
           revalidate: true,
         });
