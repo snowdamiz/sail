@@ -97,7 +97,11 @@ fn file_icon(row: &TreeRow, palette: ThemePalette) -> (&'static str, u32) {
             } else {
                 ICON_TREE_CHEVRON_RIGHT
             },
-            palette.fg_muted,
+            if row.is_selected {
+                palette.fg_primary
+            } else {
+                palette.fg_muted
+            },
         );
     }
     let name = row.segments.last().map(String::as_str).unwrap_or("");
@@ -178,20 +182,24 @@ fn shape_paint(
     let baseline =
         bounds.top() + (bounds.size.height - line.ascent - line.descent) / 2. + line.ascent;
     let units = window.scale_factor() * gpui::SUBPIXEL_VARIANTS_X as f32;
-    for run in &line.runs {
-        for glyph in &run.glyphs {
-            let gx = x + glyph.position.x;
-            let gx = px((gx.as_f32() * units + 0.5).floor() / units);
-            let _ = window.paint_glyph(
-                point(gx, baseline + glyph.position.y),
-                run.font_id,
-                glyph.id,
-                px(FONT_SIZE),
-                color,
-            );
+    let width = css_inline_width(line.width, window.scale_factor());
+    let mask = Bounds::new(point(x, bounds.top()), size(width, bounds.size.height));
+    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
+        for run in &line.runs {
+            for glyph in &run.glyphs {
+                let gx = x + glyph.position.x;
+                let gx = px((gx.as_f32() * units + 0.5).floor() / units);
+                let _ = window.paint_glyph(
+                    point(gx, baseline + glyph.position.y),
+                    run.font_id,
+                    glyph.id,
+                    px(FONT_SIZE),
+                    color,
+                );
+            }
         }
-    }
-    css_inline_width(line.width, window.scale_factor())
+    });
+    width
 }
 
 fn row_surface(
@@ -232,11 +240,7 @@ fn row_surface(
         .on_click(move |_, _, cx| {
             view.update(cx, |this, cx| this.activate(&action_row, cx));
         });
-    if selected {
-        item = item
-            .bg(contrast_text_color(palette, false).opacity(0.12))
-            .rounded(px(6.));
-    } else {
+    if !selected {
         item = item.hover(|style| {
             style
                 .bg(contrast_text_color(palette, false).opacity(0.07))
@@ -252,7 +256,15 @@ fn row_surface(
     item = item.child(
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
+                if selected {
+                    crate::css_paint::rounded_fill(
+                        bounds,
+                        px(6.),
+                        contrast_text_color(palette, false).opacity(0.12),
+                        window,
+                    );
+                }
                 if paint_icon {
                     let scale = window.scale_factor();
                     let offset = sticky_layer_paint_offset(bounds.left(), scale);
@@ -270,8 +282,28 @@ fn row_surface(
                         layer_left + px((local * scale).round() / scale + nudge),
                         bounds.top() + px(icon_y),
                     );
-                    crate::sampled_svg::paint(icon_path, icon_origin, icon_color, window);
+                    let backdrop = selected.then(|| {
+                        (
+                            rgb(palette.bg_canvas).into(),
+                            contrast_text_color(palette, false).opacity(0.12),
+                        )
+                    });
+                    crate::sampled_svg::paint(
+                        icon_path,
+                        icon_origin,
+                        icon_color,
+                        backdrop,
+                        window,
+                        cx,
+                    );
                 }
+                #[cfg(target_os = "macos")]
+                let text_color = window
+                    .display(cx)
+                    .and_then(|display| {
+                        gpui_apple::DisplaySampleCompositor::for_display(display.id())
+                    })
+                    .map_or(text_color, |compositor| compositor.neutral_axis(text_color));
                 let left = bounds.left()
                     + px(label_x)
                     + sticky_layer_paint_offset(bounds.left(), window.scale_factor());

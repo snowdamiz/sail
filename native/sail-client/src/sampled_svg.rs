@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use gpui::{Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
+use gpui::{App, Bounds, Hsla, Pixels, Point, Window, fill, point, px, size};
 use tiny_skia::{FillRule, Path, PathSegment, Point as SvgPoint, Transform};
 
 use crate::icons::icon_svg_bytes;
@@ -10,7 +10,13 @@ struct Span {
     x: i32,
     y: i32,
     length: i32,
-    opacity: f32,
+    samples: [f32; 4],
+}
+
+impl Span {
+    fn opacity(&self) -> f32 {
+        self.samples.iter().sum::<f32>() / 4.
+    }
 }
 
 type Key = (&'static str, u32, u32, u32);
@@ -100,6 +106,170 @@ fn polygon_edges(path: &Path, transform: Transform) -> Vec<(SvgPoint, SvgPoint)>
     edges
 }
 
+// The browser preserves SVG elliptical arcs as rational conics instead of
+// converting them to cubic curves. Subdivide in device space before MSAA.
+fn conic_edges(
+    a: SvgPoint,
+    b: SvgPoint,
+    c: SvgPoint,
+    weight: f32,
+    edges: &mut Vec<(SvgPoint, SvgPoint)>,
+) {
+    let center = SvgPoint::from_xy(
+        (a.x.min(b.x).min(c.x) + a.x.max(b.x).max(c.x)) / 2.,
+        (a.y.min(b.y).min(c.y) + a.y.max(b.y).max(c.y)) / 2.,
+    );
+    let local = |p: SvgPoint| SvgPoint::from_xy(p.x - center.x, p.y - center.y);
+    let [pa, pb, pc] = [a, b, c].map(local);
+    let max_len = pa.x.hypot(pa.y).max(pb.x.hypot(pb.y)).max(pc.x.hypot(pc.y));
+    let dp = (pa.x + pc.x - 2. * weight * pb.x).hypot(pa.y + pc.y - 2. * weight * pb.y);
+    let dw = (2. - 2. * weight).abs();
+    let n = (((dp * 4. + (max_len * 4. - 1.).max(0.) * dw) / (4. * weight.min(1.)))
+        .sqrt()
+        .ceil()
+        .max(1.) as usize)
+        .next_power_of_two()
+        .min(64);
+    let mut last = a;
+    for i in 1..=n {
+        let t = i as f32 / n as f32;
+        let w0 = (1. - t) * (1. - t);
+        let w1 = 2. * weight * t * (1. - t);
+        let w2 = t * t;
+        let sum = w0 + w1 + w2;
+        let point = if i == n {
+            c
+        } else {
+            SvgPoint::from_xy(
+                (w0 * a.x + w1 * b.x + w2 * c.x) / sum,
+                (w0 * a.y + w1 * b.y + w2 * c.y) / sum,
+            )
+        };
+        edges.push((last, point));
+        last = point;
+    }
+}
+
+fn arc_path_edges(source: &str, transform: Transform) -> Option<Vec<(SvgPoint, SvgPoint)>> {
+    use svgtypes::PathSegment::*;
+    if !source.contains(['a', 'A']) {
+        return None;
+    }
+    let mut last = lyon_geom::point(0f64, 0f64);
+    let mut start = last;
+    let mut open = false;
+    let mapped = |point: lyon_geom::Point<f64>| {
+        let mut point = SvgPoint::from_xy(point.x as f32, point.y as f32);
+        transform.map_point(&mut point);
+        point
+    };
+    let mut edges = Vec::new();
+    for segment in svgtypes::PathParser::from(source) {
+        let at = |abs, x, y| {
+            if abs {
+                lyon_geom::point(x, y)
+            } else {
+                lyon_geom::point(last.x + x, last.y + y)
+            }
+        };
+        match segment.ok()? {
+            MoveTo { abs, x, y } => {
+                if open && start != last {
+                    edges.push((mapped(last), mapped(start)));
+                }
+                last = at(abs, x, y);
+                start = last;
+                open = true;
+            }
+            LineTo { abs, x, y } => {
+                let end = at(abs, x, y);
+                edges.push((mapped(last), mapped(end)));
+                last = end;
+            }
+            HorizontalLineTo { abs, x } => {
+                let end = lyon_geom::point(if abs { x } else { last.x + x }, last.y);
+                edges.push((mapped(last), mapped(end)));
+                last = end;
+            }
+            VerticalLineTo { abs, y } => {
+                let end = lyon_geom::point(last.x, if abs { y } else { last.y + y });
+                edges.push((mapped(last), mapped(end)));
+                last = end;
+            }
+            EllipticalArc {
+                abs,
+                rx,
+                ry,
+                x_axis_rotation,
+                large_arc,
+                sweep,
+                x,
+                y,
+            } => {
+                let end = at(abs, x, y);
+                let arc = lyon_geom::SvgArc {
+                    from: last,
+                    to: end,
+                    radii: lyon_geom::vector(rx, ry),
+                    x_rotation: lyon_geom::Angle::degrees(x_axis_rotation),
+                    flags: lyon_geom::ArcFlags { large_arc, sweep },
+                };
+                if arc.is_straight_line() {
+                    edges.push((mapped(last), mapped(end)));
+                } else {
+                    let arc = arc.to_arc();
+                    let sweep = arc.sweep_angle.radians;
+                    let pieces = ((sweep.abs() / std::f64::consts::FRAC_PI_2 - 1e-10)
+                        .ceil()
+                        .max(1.)) as usize;
+                    let delta = sweep / pieces as f64;
+                    let weight = (delta / 2.).cos();
+                    let at_angle = |angle: f64, scale: f64| {
+                        let x = arc.radii.x * angle.cos() * scale;
+                        let y = arc.radii.y * angle.sin() * scale;
+                        let (sin, cos) = arc.x_rotation.radians.sin_cos();
+                        lyon_geom::point(
+                            arc.center.x + x * cos - y * sin,
+                            arc.center.y + x * sin + y * cos,
+                        )
+                    };
+                    let mut from = last;
+                    for piece in 0..pieces {
+                        let angle = arc.start_angle.radians + delta * piece as f64;
+                        let control = at_angle(angle + delta / 2., 1. / weight);
+                        let to = if piece + 1 == pieces {
+                            end
+                        } else {
+                            at_angle(angle + delta, 1.)
+                        };
+                        conic_edges(
+                            mapped(from),
+                            mapped(control),
+                            mapped(to),
+                            weight as f32,
+                            &mut edges,
+                        );
+                        from = to;
+                    }
+                }
+                last = end;
+            }
+            ClosePath { .. } => {
+                if last != start {
+                    edges.push((mapped(last), mapped(start)));
+                }
+                last = start;
+                open = false;
+            }
+            _ => return None,
+        }
+    }
+    if open && last != start {
+        edges.push((mapped(last), mapped(start)));
+    }
+    Some(edges)
+}
+
 fn contains(edges: &[(SvgPoint, SvgPoint)], x: f32, y: f32, rule: FillRule) -> bool {
     let mut winding = 0i32;
     for &(a, b) in edges {
@@ -115,13 +285,14 @@ fn contains(edges: &[(SvgPoint, SvgPoint)], x: f32, y: f32, rule: FillRule) -> b
     }
 }
 
-fn append_group(
+fn append_group<'a>(
     group: &usvg::Group,
     root: Transform,
     width: u32,
     height: u32,
     inherited_opacity: f32,
     coverage: &mut [[f32; 4]],
+    source_paths: &mut impl Iterator<Item = &'a str>,
 ) -> Option<()> {
     let opacity = inherited_opacity * group.opacity().get();
     if group.clip_path().is_some() || group.mask().is_some() || !group.filters().is_empty() {
@@ -134,7 +305,7 @@ fn append_group(
     for node in group.children() {
         match node {
             usvg::Node::Group(group) => {
-                append_group(group, root, width, height, opacity, coverage)?
+                append_group(group, root, width, height, opacity, coverage, source_paths)?
             }
             usvg::Node::Path(path) => {
                 let fill = path.fill()?;
@@ -145,7 +316,10 @@ fn append_group(
                     usvg::FillRule::NonZero => FillRule::Winding,
                     usvg::FillRule::EvenOdd => FillRule::EvenOdd,
                 };
-                let edges = polygon_edges(path.data(), path.abs_transform().post_concat(root));
+                let transform = path.abs_transform().post_concat(root);
+                let source = source_paths.next()?;
+                let edges = arc_path_edges(source, transform)
+                    .unwrap_or_else(|| polygon_edges(path.data(), transform));
                 let alpha = opacity * fill.opacity().get();
                 for y in 0..height {
                     for x in 0..width {
@@ -176,7 +350,13 @@ fn sample(path: &'static str, scale: f32, x: f32, y: f32) -> Option<Vec<Span>> {
     if !scale.is_finite() || !(0.5..=4.).contains(&scale) {
         return None;
     }
-    let tree = usvg::Tree::from_data(icon_svg_bytes(path)?, &usvg::Options::default()).ok()?;
+    let bytes = icon_svg_bytes(path)?;
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let doc = roxmltree::Document::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    let mut source_paths = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("path"))
+        .filter_map(|node| node.attribute("d"));
     let width = (tree.size().width() * scale + x).ceil() as u32;
     let height = (tree.size().height() * scale + y).ceil() as u32;
     if width == 0 || height == 0 || width > 128 || height > 128 {
@@ -184,24 +364,38 @@ fn sample(path: &'static str, scale: f32, x: f32, y: f32) -> Option<Vec<Span>> {
     }
     let mut coverage = vec![[0.; 4]; (width * height) as usize];
     let root = Transform::from_row(scale, 0., 0., scale, x, y);
-    append_group(tree.root(), root, width, height, 1., &mut coverage)?;
+    append_group(
+        tree.root(),
+        root,
+        width,
+        height,
+        1.,
+        &mut coverage,
+        &mut source_paths,
+    )?;
+    if source_paths.next().is_some() {
+        return None;
+    }
+    for pixel in &mut coverage {
+        pixel.sort_by(f32::total_cmp);
+    }
     let mut spans = Vec::new();
     for y in 0..height {
-        let alpha = |x| coverage[(y * width + x) as usize].iter().sum::<f32>() / 4.;
+        let samples = |x| coverage[(y * width + x) as usize];
         let mut x = 0;
         while x < width {
-            let opacity = alpha(x);
+            let coverage = samples(x);
             let start = x;
             x += 1;
-            while x < width && alpha(x) == opacity {
+            while x < width && samples(x) == coverage {
                 x += 1;
             }
-            if opacity > 0. {
+            if coverage[3] > 0. {
                 spans.push(Span {
                     x: start as i32,
                     y: y as i32,
                     length: (x - start) as i32,
-                    opacity,
+                    samples: coverage,
                 });
             }
         }
@@ -211,7 +405,14 @@ fn sample(path: &'static str, scale: f32, x: f32, y: f32) -> Option<Vec<Span>> {
 
 /// Paint a filled, monochrome vector icon using the four device-space coverage samples.
 /// The source paths, fill rules and per-path opacity remain in the bundled SVG.
-pub(crate) fn paint(path: &'static str, origin: Point<Pixels>, color: Hsla, window: &mut Window) {
+pub(crate) fn paint(
+    path: &'static str,
+    origin: Point<Pixels>,
+    color: Hsla,
+    _backdrop: Option<(Hsla, Hsla)>,
+    window: &mut Window,
+    _cx: &App,
+) {
     let scale = window.scale_factor();
     let x = origin.x.as_f32() * scale;
     let y = origin.y.as_f32() * scale;
@@ -232,7 +433,26 @@ pub(crate) fn paint(path: &'static str, origin: Point<Pixels>, color: Hsla, wind
         Some(spans)
     });
     let Some(spans) = spans else { return };
+    #[cfg(target_os = "macos")]
+    let compositor = window
+        .display(_cx)
+        .and_then(|display| gpui_apple::DisplaySampleCompositor::for_display(display.id()));
+    #[cfg(target_os = "macos")]
+    let mut resolved = HashMap::new();
     for span in spans.iter() {
+        let paint = color.opacity(span.opacity());
+        #[cfg(target_os = "macos")]
+        let paint = if let Some(compositor) = compositor {
+            *resolved
+                .entry(span.samples.map(f32::to_bits))
+                .or_insert_with(|| {
+                    compositor
+                        .resolve(color, span.samples, _backdrop)
+                        .unwrap_or(paint)
+                })
+        } else {
+            paint
+        };
         window.paint_quad(fill(
             Bounds::new(
                 point(
@@ -241,7 +461,7 @@ pub(crate) fn paint(path: &'static str, origin: Point<Pixels>, color: Hsla, wind
                 ),
                 size(px(span.length as f32 / scale), px(1. / scale)),
             ),
-            color.opacity(span.opacity),
+            paint,
         ));
     }
 }
@@ -273,9 +493,9 @@ mod tests {
                     && s.x + s.length <= (16. * scale + 0.8).ceil() as i32
                     && s.y < (16. * scale + 0.6).ceil() as i32
                     && s.length > 0
-                    && s.opacity > 0.
-                    && s.opacity <= 1.));
-                assert!(spans.iter().any(|s| s.opacity == 1.));
+                    && s.opacity() > 0.
+                    && s.opacity() <= 1.));
+                assert!(spans.iter().any(|s| s.opacity() == 1.));
             }
         }
     }

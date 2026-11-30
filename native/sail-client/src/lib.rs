@@ -1,6 +1,7 @@
 mod code_line;
 pub mod composer;
 pub mod connection;
+mod css_paint;
 pub mod deeplink;
 pub mod diff_panel;
 pub mod diff_selection;

@@ -132,7 +132,7 @@ jobs:
             scripts/lib/cached-tests.ts scripts/lib/third-party-licenses.ts infra/task-cache/src/remoteCache.ts \
             third-party-licenses.config.json third-party-licenses/spdx \
             native/libghostty-vt/LICENSE apps/web/src/terminal/ghostty/fonts/LICENSE \
-            native/pierre-tree-icons/LICENSE.md native/pierre-tree-icons/NOTICE.md \
+            native/sail-client native/gpui-apple native/pierre-highlights native/pierre-tree-icons \
             apps/web/src/components/files/office/LICENSE.opencode \
             apps/server/scripts/cli.ts apps/server/scripts/cliErrors.ts \
             apps/server/src/testUtils/weightedShardSequencer.ts apps/server/src/testUtils/shardWeights.json \

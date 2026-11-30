@@ -23,6 +23,8 @@ mod text_system;
 use objc2::MainThreadMarker;
 
 pub use dispatcher::{AppleActivity, AppleDispatcher};
+#[cfg(target_os = "macos")]
+pub use display_color::DisplaySampleCompositor;
 #[cfg(feature = "font-kit")]
 pub use text_system::AppleTextSystem;
 #[cfg(all(feature = "font-kit", target_os = "macos"))]

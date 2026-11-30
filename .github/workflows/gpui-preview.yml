@@ -4,12 +4,18 @@ on:
   pull_request:
     paths:
       - native/sail-client/**
+      - native/gpui-apple/**
+      - native/pierre-highlights/**
+      - native/pierre-tree-icons/**
       - tests/migration/gpui/**
       - .github/workflows/gpui-preview.yml
   push:
     branches: [main]
     paths:
       - native/sail-client/**
+      - native/gpui-apple/**
+      - native/pierre-highlights/**
+      - native/pierre-tree-icons/**
       - tests/migration/gpui/**
       - .github/workflows/gpui-preview.yml
 
