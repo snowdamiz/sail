@@ -390,7 +390,7 @@ fn append_group<'a>(
     height: u32,
     inherited_opacity: f32,
     coverage: &mut [[f32; 4]],
-    source_paths: &mut impl Iterator<Item = &'a str>,
+    source_paths: &mut impl Iterator<Item = Option<&'a str>>,
 ) -> Option<()> {
     let opacity = inherited_opacity * group.opacity().get();
     if group.clip_path().is_some() || group.mask().is_some() || !group.filters().is_empty() {
@@ -410,7 +410,8 @@ fn append_group<'a>(
                 let source = source_paths.next()?;
                 let (edges, rule, alpha) = match (path.fill(), path.stroke()) {
                     (Some(fill), None) if matches!(fill.paint(), usvg::Paint::Color(_)) => (
-                        arc_path_edges(source, transform)
+                        source
+                            .and_then(|source| arc_path_edges(source, transform))
                             .unwrap_or_else(|| polygon_edges(path.data(), transform)),
                         match fill.rule() {
                             usvg::FillRule::NonZero => FillRule::Winding,
@@ -491,8 +492,14 @@ fn sample(
     let doc = roxmltree::Document::parse(std::str::from_utf8(bytes).ok()?).ok()?;
     let mut source_paths = doc
         .descendants()
-        .filter(|node| node.has_tag_name("path"))
-        .filter_map(|node| node.attribute("d"));
+        .filter(|node| {
+            [
+                "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+            ]
+            .iter()
+            .any(|name| node.has_tag_name(*name))
+        })
+        .map(|node| node.attribute("d"));
     let scale = scale * style.map_or(1., |style| style.width.as_f32() / tree.size().width());
     if !scale.is_finite() || scale <= 0. {
         return None;
@@ -553,7 +560,7 @@ pub(crate) fn paint(
     window: &mut Window,
     cx: &App,
 ) {
-    paint_vector(path, origin, None, color, backdrop, window, cx);
+    let _ = paint_vector(path, origin, None, color, backdrop, window, cx);
 }
 
 pub(crate) fn paint_sized(
@@ -564,8 +571,8 @@ pub(crate) fn paint_sized(
     backdrop: Option<(Hsla, Hsla)>,
     window: &mut Window,
     cx: &App,
-) {
-    paint_vector(path, origin, Some(style), color, backdrop, window, cx);
+) -> bool {
+    paint_vector(path, origin, Some(style), color, backdrop, window, cx)
 }
 
 fn paint_vector(
@@ -576,7 +583,7 @@ fn paint_vector(
     _backdrop: Option<(Hsla, Hsla)>,
     window: &mut Window,
     _cx: &App,
-) {
+) -> bool {
     let scale = window.scale_factor();
     let x = origin.x.as_f32() * scale;
     let y = origin.y.as_f32() * scale;
@@ -606,7 +613,10 @@ fn paint_vector(
         cache.insert(key, spans.clone());
         Some(spans)
     });
-    let Some(spans) = spans else { return };
+    let Some(spans) = spans else { return false };
+    if spans.is_empty() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     let compositor = window
         .display(_cx)
@@ -638,6 +648,7 @@ fn paint_vector(
             paint,
         ));
     }
+    true
 }
 
 #[cfg(test)]
@@ -685,6 +696,56 @@ mod tests {
                 thin.iter()
                     .all(|s| s.x >= 0 && s.y >= 0 && s.x + s.length <= 28 && s.y < 28)
             );
+        }
+    }
+
+    #[test]
+    fn toolbar_icons_have_visible_device_bounded_strokes() {
+        use crate::icons::{
+            ICON_CHEVRON_DOWN, ICON_COLUMNS_2, ICON_FILE_DIFF, ICON_FOLDER_TREE, ICON_MAXIMIZE_2,
+            ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT, ICON_PILCROW, ICON_PLUS,
+            ICON_ROWS_3, ICON_WRAP_TEXT, ICON_X,
+        };
+        for icon in [
+            ICON_CHEVRON_DOWN,
+            ICON_COLUMNS_2,
+            ICON_FILE_DIFF,
+            ICON_FOLDER_TREE,
+            ICON_MAXIMIZE_2,
+            ICON_MINIMIZE_2,
+            ICON_PANEL_BOTTOM,
+            ICON_PANEL_RIGHT,
+            ICON_PILCROW,
+            ICON_PLUS,
+            ICON_ROWS_3,
+            ICON_WRAP_TEXT,
+            ICON_X,
+        ] {
+            for scale in [1., 2.] {
+                let width = 14.;
+                let spans = sample(
+                    icon,
+                    scale,
+                    0.5,
+                    0.5,
+                    Some(SvgStyle {
+                        width: px(width),
+                        stroke_width: Some(1.75),
+                    }),
+                )
+                .expect(icon);
+                assert!(!spans.is_empty(), "{icon}");
+                let end = (width * scale + 0.5).ceil() as i32;
+                assert!(
+                    spans.iter().all(|s| s.x >= 0
+                        && s.y >= 0
+                        && s.x + s.length <= end
+                        && s.y < end
+                        && s.opacity() > 0.
+                        && s.opacity() <= 1.),
+                    "{icon}"
+                );
+            }
         }
     }
 

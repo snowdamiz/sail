@@ -20,7 +20,7 @@ use crate::icons::{
     ICON_CHECK, ICON_CHEVRON_DOWN, ICON_CHEVRON_RIGHT, ICON_CHEVRONS_DOWN_UP,
     ICON_CHEVRONS_UP_DOWN, ICON_COLUMNS_2, ICON_COPY, ICON_DIFF_MODIFIED, ICON_FILE_DIFF,
     ICON_FOLDER_TREE, ICON_MAXIMIZE_2, ICON_MINIMIZE_2, ICON_PANEL_BOTTOM, ICON_PANEL_RIGHT,
-    ICON_PILCROW, ICON_ROWS_3, ICON_WRAP_TEXT, icon,
+    ICON_PILCROW, ICON_PLUS, ICON_ROWS_3, ICON_WRAP_TEXT, ICON_X, icon,
 };
 use crate::markdown::{DiffLine, DiffLineKind};
 use crate::recorded_tree::{DiffTreeStatus, RecordedTreeFile, RecordedTreeModel};
@@ -393,16 +393,88 @@ impl ChatApp {
                         })
                         .child(
                             div()
-                                .h(px(24.))
-                                .rounded_md()
-                                .px_2()
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .bg(rgb(control_bg))
-                                .text_size(px(12.))
-                                .child(icon(ICON_FILE_DIFF, 12., palette.fg_primary))
-                                .child(messages.diff),
+                                .child(
+                                    div()
+                                        .id("recorded-diff-tab")
+                                        .group("recorded-diff-tab")
+                                        .h(px(24.))
+                                        .rounded_md()
+                                        .pl(px(6.))
+                                        .pr_2()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .bg(rgb(control_bg))
+                                        .text_size(px(12.))
+                                        .child(
+                                            div()
+                                                .id("recorded-diff-close-tab")
+                                                .role(Role::Button)
+                                                .aria_label(
+                                                    messages
+                                                        .close_tab
+                                                        .replace("{title}", messages.diff),
+                                                )
+                                                .size(px(16.))
+                                                .relative()
+                                                .rounded_sm()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .cursor_pointer()
+                                                .hover(|style| style.bg(rgb(palette.bg_row_hover)))
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.close_recorded_diff(cx)
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .opacity(1.)
+                                                        .group_hover("recorded-diff-tab", |style| {
+                                                            style.opacity(0.)
+                                                        })
+                                                        .child(css_lucide_icon(
+                                                            ICON_FILE_DIFF,
+                                                            12.,
+                                                            rgb(palette.fg_primary).into(),
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .absolute()
+                                                        .left(px(2.))
+                                                        .top(px(2.))
+                                                        .opacity(0.)
+                                                        .group_hover("recorded-diff-tab", |style| {
+                                                            style.opacity(1.)
+                                                        })
+                                                        .child(css_lucide_icon(
+                                                            ICON_X,
+                                                            12.,
+                                                            rgb(palette.fg_primary).into(),
+                                                        )),
+                                                ),
+                                        )
+                                        .child(messages.diff),
+                                )
+                                .child(recorded_toolbar_button(
+                                    (
+                                        "recorded-diff-add-surface",
+                                        messages.add_panel_surface,
+                                        ICON_PLUS,
+                                    ),
+                                    (24., 24., 14.),
+                                    None,
+                                    muted_icon,
+                                    palette,
+                                    cx,
+                                    |this, cx| this.open_incumbent(Some("diff"), cx),
+                                )),
                         )
                         .child(
                             div()
@@ -425,7 +497,7 @@ impl ChatApp {
                                     ),
                                     (28., 28., 16.),
                                     self.recorded_diff_maximized.then_some(control_bg),
-                                    muted_icon,
+                                    toggle_icon,
                                     palette,
                                     cx,
                                     |this, cx| {
@@ -453,7 +525,11 @@ impl ChatApp {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_incumbent(Some("terminal"), cx);
                                         }))
-                                        .child(icon(ICON_PANEL_BOTTOM, 16., palette.fg_muted)),
+                                        .child(css_lucide_icon(
+                                            ICON_PANEL_BOTTOM,
+                                            16.,
+                                            toggle_icon,
+                                        )),
                                 )
                                 .child(
                                     div()
@@ -472,17 +548,10 @@ impl ChatApp {
                                             cx.stop_propagation()
                                         })
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.recorded_diff_target = None;
-                                            this.recorded_diff_tree_cache.get_mut().take();
-                                            this.recorded_diff_selection.clear();
-                                            this.recorded_diff_copied_path = None;
-                                            this.recorded_diff_syntax.get_mut().clear();
-                                            this.recorded_diff_maximized = false;
-                                            this.recorded_diff_scope_menu = false;
-                                            cx.notify();
+                                            this.close_recorded_diff(cx)
                                         }))
                                         .bg(rgb(control_bg))
-                                        .child(icon(ICON_PANEL_RIGHT, 16., palette.fg_muted)),
+                                        .child(css_lucide_icon(ICON_PANEL_RIGHT, 16., toggle_icon)),
                                 ),
                         ),
                 )
@@ -507,10 +576,11 @@ impl ChatApp {
                                 )
                                 .h(px(24.))
                                 .rounded(px(8.))
-                                .px_2()
+                                .pl_2()
+                                .pr(px(6.))
                                 .flex()
                                 .items_center()
-                                .gap(px(6.))
+                                .gap_1()
                                 .flex_shrink_0()
                                 .cursor_pointer()
                                 .bg(rgb(scope_bg))
@@ -521,10 +591,11 @@ impl ChatApp {
                                     cx.notify();
                                 }))
                                 .child(messages.tool_call)
-                                .child(
-                                    icon(ICON_CHEVRON_DOWN, 14., palette.fg_primary)
-                                        .text_color(rgb(palette.fg_primary).opacity(0.7)),
-                                ),
+                                .child(css_lucide_icon(
+                                    ICON_CHEVRON_DOWN,
+                                    14.,
+                                    rgb(palette.fg_primary).opacity(0.7).into(),
+                                )),
                         )
                         .child(
                             div()
@@ -767,6 +838,17 @@ impl ChatApp {
                 })
                 .into_any_element(),
         )
+    }
+
+    fn close_recorded_diff(&mut self, cx: &mut Context<Self>) {
+        self.recorded_diff_target = None;
+        self.recorded_diff_tree_cache.get_mut().take();
+        self.recorded_diff_selection.clear();
+        self.recorded_diff_copied_path = None;
+        self.recorded_diff_syntax.get_mut().clear();
+        self.recorded_diff_maximized = false;
+        self.recorded_diff_scope_menu = false;
+        cx.notify();
     }
 
     fn copy_recorded_file_path(&mut self, path: String, cx: &mut Context<Self>) {
@@ -1090,6 +1172,39 @@ impl ChatApp {
     }
 }
 
+fn css_lucide_icon(path: &'static str, icon_size: f32, color: Hsla) -> AnyElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if !crate::sampled_svg::paint_sized(
+                path,
+                bounds.origin,
+                crate::sampled_svg::SvgStyle {
+                    width: px(icon_size),
+                    stroke_width: Some(1.75),
+                },
+                color,
+                None,
+                window,
+                cx,
+            ) {
+                let _ = window.paint_svg(
+                    bounds,
+                    path.into(),
+                    None,
+                    gpui::TransformationMatrix::default(),
+                    color,
+                    cx,
+                );
+            }
+        },
+    )
+    .w(px(icon_size))
+    .h(px(icon_size))
+    .flex_shrink_0()
+    .into_any_element()
+}
+
 fn recorded_toolbar_button(
     (id, label, path): (&'static str, &'static str, &'static str),
     (width, height, icon_size): (f32, f32, f32),
@@ -1115,7 +1230,7 @@ fn recorded_toolbar_button(
         .hover(|style| style.bg(rgb(palette.bg_row_hover)))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
-        .child(icon(path, icon_size, palette.fg_primary).text_color(foreground))
+        .child(css_lucide_icon(path, icon_size, foreground))
         .into_any_element()
 }
 

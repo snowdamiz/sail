@@ -112,7 +112,7 @@ const has = (label) => `!!(${button(label)})`;
 const waitForButton = (label) => waitFor(has(label), label);
 async function styleSpec() {
   const spec = await evaluate(
-    `(()=>{const rect=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}};const components=[['workspace.diff-panel','[data-preview-panel-mode="inline"]'],['workspace.diff-tabbar','[data-right-panel-tabbar]'],['workspace.diff-toolbar','[data-surface-subheader]']].map(([id,selector])=>({id,rect:rect(document.querySelector(selector))}));const tree=document.querySelector('[data-preview-panel-mode="inline"] aside[aria-label="File explorer"]');if(tree)components.push({id:'workspace.diff-tree',rect:rect(tree)});return{surface:'recorded-tool-call-diff',viewport:{width:innerWidth,height:innerHeight},components}})()`,
+    `(()=>{const rect=e=>{const r=e.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height}};const components=[['workspace.diff-panel','[data-preview-panel-mode="inline"]'],['workspace.diff-tabbar','[data-right-panel-tabbar]'],['workspace.diff-toolbar','[data-surface-subheader]']].map(([id,selector])=>({id,rect:rect(document.querySelector(selector))}));const tree=document.querySelector('[data-preview-panel-mode="inline"] aside[aria-label="File explorer"]');if(tree)components.push({id:'workspace.diff-tree',rect:rect(tree)});const menu=document.querySelector('[role="menu"][data-open]');if(menu)components.push({id:'workspace.diff-scope-menu',rect:rect(menu)});return{surface:'recorded-tool-call-diff',viewport:{width:innerWidth,height:innerHeight},components}})()`,
   );
   NodeAssert.deepEqual(spec.viewport, { width: 1100, height: 780 });
   return spec;
@@ -252,19 +252,35 @@ try {
   await capture("maximized");
   await click("Restore panel size");
   await waitForButton("Maximize panel");
+  // A pointer press can toggle this Base UI menu before the CDP release is delivered.
+  // Open via its real keyboard interaction if the pointer pair did not leave it open.
+  const scopeMenu = `document.querySelector('[aria-label="Diff scope: Tool call"]')?.getAttribute('aria-expanded') === 'true' && !!document.querySelector('[role="menu"][data-open]')`;
   await click("Diff scope: Tool call");
-  const scopeMenu = `!!document.querySelector('[role="listbox"],[role="menu"],[role="dialog"]')`;
-  try {
-    await waitFor(scopeMenu, "open diff scope menu");
-  } catch (error) {
-    if (
-      await evaluate(
-        `(${button("Diff scope: Tool call")})?.getAttribute('aria-expanded') === 'false'`,
-      )
-    ) {
-      await click("Diff scope: Tool call");
-      await waitFor(scopeMenu, "open diff scope menu after retry");
-    } else throw error;
+  if (!(await evaluate(scopeMenu))) {
+    await evaluate(
+      `document.querySelector('[aria-label="Diff scope: Tool call"]')?.focus({preventScroll:true});true`,
+    );
+    for (const type of ["keyDown", "keyUp"]) {
+      await call("Input.dispatchKeyEvent", {
+        type,
+        key: " ",
+        code: "Space",
+        windowsVirtualKeyCode: 32,
+      });
+    }
+  }
+  await waitFor(scopeMenu, "open diff scope menu");
+  // Normalize to the same unhighlighted visual state as the pointer-open native fixture.
+  if (await evaluate(`!!document.querySelector('[role="menu"][data-open] [data-highlighted]')`)) {
+    const target = await evaluate(
+      `(()=>{const e=document.querySelector('[role="menu"][data-open] [data-highlighted]');const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`,
+    );
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", ...target });
+    await call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1050, y: 700 });
+    await waitFor(
+      `!document.querySelector('[role="menu"][data-open] [data-highlighted]')`,
+      "unhighlighted scope menu",
+    );
   }
   await capture("scope-menu");
   await call("Input.dispatchKeyEvent", {
