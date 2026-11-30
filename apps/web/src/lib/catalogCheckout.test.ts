@@ -2,7 +2,11 @@ import { EnvironmentId, LogicalProjectId, ProjectId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { prepareCatalogCheckout } from "./catalogCheckout";
+import {
+  canCreateForCatalogCheckout,
+  catalogCheckoutPlan,
+  prepareCatalogCheckout,
+} from "./catalogCheckout";
 
 const mock = vi.hoisted(() => ({
   query: vi.fn(),
@@ -49,6 +53,18 @@ const prepared = {
   projectId: ProjectId.make("boat-checkout"),
   cwd: "/repo/packages/web",
 };
+
+it("requires preparation permission and additional import permission only for an unregistered local checkout", () => {
+  const bound = catalogCheckoutPlan(manager, source, [
+    { id: logicalId, checkouts: [{ environmentId: manager, projectId: source.id }] },
+  ]);
+  const needsImport = catalogCheckoutPlan(manager, source, []);
+  expect(canCreateForCatalogCheckout(null, true, true)).toBe(false);
+  expect(canCreateForCatalogCheckout(bound, false, true)).toBe(false);
+  expect(canCreateForCatalogCheckout(bound, true, false)).toBe(true);
+  expect(canCreateForCatalogCheckout(needsImport, true, false)).toBe(false);
+  expect(canCreateForCatalogCheckout(needsImport, true, true)).toBe(true);
+});
 
 function setup(
   checkouts: readonly { environmentId: EnvironmentId; projectId: ProjectId }[] | null,

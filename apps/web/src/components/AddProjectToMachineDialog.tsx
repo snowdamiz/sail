@@ -36,7 +36,7 @@ import {
   isDefaultCopiedFile,
 } from "../lib/addProjectToMachine";
 import { formatBytes } from "../lib/formatBytes";
-import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
+import { selectDraftCheckout } from "./chat/draftCheckoutSelection";
 import { newProjectId } from "../lib/utils";
 import { readProject, subscribeProject, useProject } from "../state/entities";
 import { useEnvironments } from "../state/environments";
@@ -204,12 +204,7 @@ function AddProjectToMachineDialog({ request }: { request: AddProjectToMachineRe
       draft.environmentId === request.projectRef.environmentId &&
       draft.projectId === request.projectRef.projectId
     ) {
-      drafts.setDraftThreadContext(draftId, {
-        projectRef: targetRef,
-        environmentSelection: "manual",
-        loadBalancedEnvironmentId: null,
-      });
-      seedDraftModelSelection(draftId, targetRef);
+      selectDraftCheckout(draftId, request.projectRef, targetRef);
       return;
     }
     void handleNewThread(targetRef);

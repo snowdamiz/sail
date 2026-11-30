@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { useAtomValue } from "@effect/atom-react";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import {
   ClipboardApiUnavailableError,
@@ -29,8 +30,15 @@ import { flushSync } from "react-dom";
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { useProject, useThreadShellsForProjectRefs, waitForProject } from "../state/entities";
-import { prepareCatalogCheckout } from "../lib/catalogCheckout";
-import { seedDraftModelSelection } from "../lib/seedDraftModelSelection";
+import {
+  canCreateForCatalogCheckout,
+  catalogCheckoutPlan,
+  prepareCatalogCheckout,
+} from "../lib/catalogCheckout";
+import { selectDraftCheckout } from "./chat/draftCheckoutSelection";
+import { boatsEnvironment } from "../state/boats";
+import { serverEnvironment } from "../state/server";
+import { useEnvironmentQuery } from "../state/query";
 import {
   ADD_TO_MACHINE_LABEL_CLASS,
   type EnvMode,
@@ -741,6 +749,35 @@ export const BranchToolbar = memo(function BranchToolbar({
       activeProject?.repositoryIdentity != null,
   );
   const [boatPickerOpen, setBoatPickerOpen] = useState(false);
+  const managerConfig = useAtomValue(serverEnvironment.configValueAtom(boatManager));
+  const catalogSupported = managerConfig?.logicalProjectCatalog === true;
+  const catalog = useEnvironmentQuery(
+    boatPickerOpen && boatManager !== null && catalogSupported
+      ? boatsEnvironment.logicalProjects({ environmentId: boatManager, input: {} })
+      : null,
+  );
+  const checkoutPlan =
+    !managerConfig || !activeProject || boatManager === null
+      ? null
+      : !catalogSupported
+        ? { kind: "legacy" as const }
+        : catalog.isSuccess && catalog.data !== null
+          ? catalogCheckoutPlan(boatManager, activeProject, catalog.data)
+          : null;
+  const canPrepareCheckout = useAtomValue(
+    boatsEnvironment.prepareLogicalProject.permissionAtom(boatManager),
+  );
+  const canImportCheckout = useAtomValue(
+    boatsEnvironment.registerLogicalProject.permissionAtom(
+      boatManager,
+      checkoutPlan?.kind === "import" ? checkoutPlan.input : undefined,
+    ),
+  );
+  const canCreateBoatForProject = canCreateForCatalogCheckout(
+    checkoutPlan,
+    canPrepareCheckout,
+    canImportCheckout,
+  );
   const onRunOnBoat = boatManager === null ? undefined : () => setBoatPickerOpen(true);
   const onAddToMachine = (targetEnvironmentId: EnvironmentId | null) =>
     openAddProjectToMachine({ projectRef: activeProjectRef, targetEnvironmentId });
@@ -766,9 +803,12 @@ export const BranchToolbar = memo(function BranchToolbar({
     boatPickerOpen && boatManager !== null ? (
       <BoatSessionPickerDialog
         manager={boatManager}
+        canCreateForProject={canCreateBoatForProject}
         onClose={() => setBoatPickerOpen(false)}
         onSelect={async (machine) => {
           if (machine.environmentId === environmentId) {
+            if (!draftId || !selectDraftCheckout(draftId, activeProjectRef, activeProjectRef))
+              throw new Error(m(msg("This draft is no longer available.")));
             setBoatPickerOpen(false);
             return;
           }
@@ -787,23 +827,8 @@ export const BranchToolbar = memo(function BranchToolbar({
           if (prepared.environmentId !== machine.environmentId)
             throw new Error(m(msg("The selected machine changed. Try again.")));
           await waitForProject(prepared, 20_000);
-          if (draftId) {
-            const store = useComposerDraftStore.getState();
-            const draft = store.getDraftSession(draftId);
-            if (
-              draft &&
-              !draft.promotedTo &&
-              draft.environmentId === environmentId &&
-              draft.projectId === projectId
-            ) {
-              store.setDraftThreadContext(draftId, {
-                projectRef: prepared,
-                environmentSelection: "manual",
-                loadBalancedEnvironmentId: null,
-              });
-              seedDraftModelSelection(draftId, prepared);
-            }
-          }
+          if (!draftId || !selectDraftCheckout(draftId, activeProjectRef, prepared))
+            throw new Error(m(msg("This draft is no longer available.")));
           setBoatPickerOpen(false);
         }}
       />

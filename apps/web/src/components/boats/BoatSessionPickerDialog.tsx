@@ -39,10 +39,12 @@ type Request =
 
 export function BoatSessionPickerDialog({
   manager,
+  canCreateForProject,
   onClose,
   onSelect,
 }: {
   readonly manager: EnvironmentId;
+  readonly canCreateForProject: boolean;
   readonly onClose: () => void;
   readonly onSelect: (
     machine: MachineView & { environmentId: EnvironmentId },
@@ -72,6 +74,7 @@ export function BoatSessionPickerDialog({
           {page.kind === "ready" ? (
             <ReadyPicker
               manager={manager}
+              canCreateForProject={canCreateForProject}
               state={page.state}
               request={request}
               setRequest={setRequest}
@@ -99,12 +102,14 @@ export function BoatSessionPickerDialog({
 
 function ReadyPicker({
   manager,
+  canCreateForProject,
   state,
   request,
   setRequest,
   onSelect,
 }: {
   readonly manager: EnvironmentId;
+  readonly canCreateForProject: boolean;
   readonly state: UiState;
   readonly request: Request;
   readonly setRequest: (request: Request) => void;
@@ -154,7 +159,8 @@ function ReadyPicker({
     matching[0];
 
   const launch = async () => {
-    if (!selectedSize || !allowed.has("create_machine") || inFlight.current) return;
+    if (!selectedSize || !canCreateForProject || !allowed.has("create_machine") || inFlight.current)
+      return;
     inFlight.current = true;
     const name = suggestName(state.machines.map((machine) => machine.name));
     setRequest({ kind: "creating", name });
@@ -169,7 +175,12 @@ function ReadyPicker({
   };
 
   const machineCommand = async (machine: MachineView, command: "pair_machine" | "wake_machine") => {
-    if (inFlight.current || !allowed.has(command)) return;
+    if (
+      inFlight.current ||
+      !allowed.has(command) ||
+      (command === "wake_machine" && !canCreateForProject)
+    )
+      return;
     inFlight.current = true;
     setMachineAction(command === "pair_machine" ? "connect" : "wake");
     setConnectionError(null);
@@ -245,7 +256,9 @@ function ReadyPicker({
         (request.kind === "created" || request.kind === "existing") ? (
           <Button
             className="w-full"
-            disabled={machineAction !== null || !allowed.has("wake_machine")}
+            disabled={
+              machineAction !== null || !canCreateForProject || !allowed.has("wake_machine")
+            }
             onClick={() => void machineCommand(current, "wake_machine")}
           >
             <T>Wake Boat</T>
@@ -294,11 +307,16 @@ function ReadyPicker({
       <Button
         className="w-full"
         variant={existing ? "outline" : "default"}
-        disabled={!selectedSize || !allowed.has("create_machine")}
+        disabled={!selectedSize || !canCreateForProject || !allowed.has("create_machine")}
         onClick={() => void launch()}
       >
         <T>Create new Boat</T>
       </Button>
+      {!canCreateForProject ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          <T>Project setup permission is required to start a Boat.</T>
+        </p>
+      ) : null}
       {request.kind === "failed" ? (
         <p role="alert" className="text-sm text-destructive-foreground">
           {request.message}

@@ -169,14 +169,20 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
     setEditTitle(project.configuration.title);
   }
 
-  async function run(operation: () => Promise<void>) {
-    if (busy) return;
+  async function run(operation: () => Promise<void>, propagateError = false) {
+    if (busy) {
+      if (propagateError) throw new Error(gt("Could not update the project."));
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
       await operation();
     } catch (cause) {
       setError(thrownErrorMessage(cause, m) ?? gt("Could not update the project."));
+      setBusy(false);
+      if (propagateError) throw cause;
+      return;
     }
     setBusy(false);
   }
@@ -225,7 +231,7 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
       query.refresh();
     });
 
-  const openOnBoat = (project: LogicalProject, machineId: string) =>
+  const openOnBoat = (project: LogicalProject, machineId: string, propagateError = false) =>
     run(async () => {
       const result = await prepare({
         environmentId: manager,
@@ -234,9 +240,9 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const ref = scopeProjectRef(result.value.environmentId, result.value.projectId);
       await waitForProject(ref, 20_000);
-      close();
       await handleNewThread(ref);
-    });
+      close();
+    }, propagateError);
 
   const openLocally = (project: LogicalProject) =>
     run(async () => {
@@ -389,9 +395,10 @@ function LogicalProjectsDialog({ manager }: { readonly manager: EnvironmentId })
               {boatPickerOpen ? (
                 <BoatSessionPickerDialog
                   manager={manager}
+                  canCreateForProject={canPrepare}
                   onClose={() => setBoatPickerOpen(false)}
                   onSelect={async (machine) => {
-                    await openOnBoat(selected, machine.id);
+                    await openOnBoat(selected, machine.id, true);
                     setBoatPickerOpen(false);
                   }}
                 />
